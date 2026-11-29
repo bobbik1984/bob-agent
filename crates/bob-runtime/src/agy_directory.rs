@@ -297,18 +297,22 @@ pub fn run_local_probe(arg_str: &str, timeout_secs: u64) -> Result<Vec<u8>, &'st
 }
 
 fn run_local_python(arg_str: &str, timeout_secs: u64, source: &str) -> Result<Vec<u8>, &'static str> {
+    // Pass arg_str on stdin (line 1 = base64(arg_str), remainder = Python source) instead of
+    // embedding it in `-c` argv, which overflows Windows CreateProcessW's 32,767-char limit
+    // whenever a prompt carries inline base64 attachments (> ~18 KB) or long text.
+    const BOOTSTRAP: &str = "import sys,base64;a=sys.stdin.readline().strip();s=sys.stdin.read();sys.argv=['probe',base64.b64decode(a).decode('utf-8')];exec(s,{'__name__':'__main__','__BOB_PROBE_SRC__':s})";
     let encoded = STANDARD.encode(arg_str.as_bytes());
-    let compacted = source.to_owned();
-    let py_code = format!(
-        "import sys,base64;s=sys.stdin.read();sys.argv=['probe',base64.b64decode('{encoded}').decode('utf-8')];exec(s,{{'__name__':'__main__','__BOB_PROBE_SRC__':s}})"
-    );
+    let mut stdin_payload = Vec::with_capacity(encoded.len() + 1 + source.len());
+    stdin_payload.extend_from_slice(encoded.as_bytes());
+    stdin_payload.push(b'\n');
+    stdin_payload.extend_from_slice(source.as_bytes());
     let (primary_py, fallback_py) = if cfg!(windows) {
         ("python", "python3")
     } else {
         ("python3", "python")
     };
     let mut child = Command::new(primary_py)
-        .args(["-c", &py_code])
+        .args(["-c", BOOTSTRAP])
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
@@ -317,7 +321,7 @@ fn run_local_python(arg_str: &str, timeout_secs: u64, source: &str) -> Result<Ve
         .spawn()
         .or_else(|_| {
             Command::new(fallback_py)
-                .args(["-c", &py_code])
+                .args(["-c", BOOTSTRAP])
                 .env("PYTHONUTF8", "1")
                 .env("PYTHONIOENCODING", "utf-8")
                 .stdin(Stdio::piped())
@@ -327,7 +331,7 @@ fn run_local_python(arg_str: &str, timeout_secs: u64, source: &str) -> Result<Ve
         })
         .map_err(|_| "AGY_HOST_UNAVAILABLE")?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(compacted.as_bytes());
+        let _ = stdin.write_all(&stdin_payload);
     }
     let stdout = child.stdout.take().ok_or("AGY_HOST_UNAVAILABLE")?;
     let reader = thread::spawn(move || {
@@ -405,14 +409,17 @@ fn run_host_python(ssh_target: &str, arg_str: &str, timeout_secs: u64, source: &
         return Err("AGY_CONFIG_INVALID");
     }
     let encoded=STANDARD.encode(arg_str.as_bytes());
-    let compacted=source.to_owned();
-    let remote_cmd=format!("python3 -c \"import sys,base64;s=sys.stdin.read();sys.argv=['probe',base64.b64decode('{encoded}').decode('utf-8')];exec(s,{{'__name__':'__main__','__BOB_PROBE_SRC__':s}})\"");
+    let mut stdin_payload=Vec::with_capacity(encoded.len()+1+source.len());
+    stdin_payload.extend_from_slice(encoded.as_bytes());
+    stdin_payload.push(b'\n');
+    stdin_payload.extend_from_slice(source.as_bytes());
+    let remote_cmd="python3 -c \"import sys,base64;a=sys.stdin.readline().strip();s=sys.stdin.read();sys.argv=['probe',base64.b64decode(a).decode('utf-8')];exec(s,{'__name__':'__main__','__BOB_PROBE_SRC__':s})\"";
     let mut command=Command::new("ssh");
-    command.args(["-o","BatchMode=yes","-o","ConnectTimeout=15","-o","ServerAliveInterval=5","-o","ServerAliveCountMax=2","--",ssh_target,&remote_cmd])
+    command.args(["-o","BatchMode=yes","-o","ConnectTimeout=15","-o","ServerAliveInterval=5","-o","ServerAliveCountMax=2","--",ssh_target,remote_cmd])
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child=command.spawn().map_err(|_|"AGY_HOST_UNAVAILABLE")?;
     if let Some(mut stdin)=child.stdin.take() {
-        let _=stdin.write_all(compacted.as_bytes());
+        let _=stdin.write_all(&stdin_payload);
     }
     let stdout=child.stdout.take().ok_or("AGY_HOST_UNAVAILABLE")?;
     let reader=thread::spawn(move || { let mut b=Vec::new();stdout.take(4*1024*1024+1).read_to_end(&mut b).map(|_|b) });
@@ -1047,6 +1054,15 @@ mod native_grant_tests {
         let err = native_permission(&dir, "local", "codex:12345678", "req-1", "perm-1", Some("accept")).unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
         assert_ne!(err, "HARNESS_APPROVAL_UNSUPPORTED");
+    }
+
+    #[test]
+    fn run_local_python_handles_oversized_arg_payload_over_stdin() {
+        // 80 KB payload exceeds Windows CreateProcessW's 32,767-char command-line limit
+        // once base64-encoded (~107 KB), proving arg_str travels over stdin rather than argv.
+        let big = json!({ "pad": "A".repeat(80 * 1024) }).to_string();
+        let out = run_local_python(&big, 15, "import sys,json;print(len(json.loads(sys.argv[1])['pad']))").unwrap();
+        assert_eq!(String::from_utf8_lossy(&out).trim(), (80 * 1024).to_string());
     }
 }
 
