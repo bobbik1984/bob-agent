@@ -4099,7 +4099,7 @@ async fn native_dsh<R: Runtime>(
         } else {
             Some(token.as_str())
         };
-        let can_relay = matches!(operation, "list" | "history" | "page" | "preview" | "live" | "events" | "dsh_permission_set");
+        let can_relay = matches!(operation, "list" | "history" | "page" | "preview" | "live" | "events" | "dsh_permission_set" | "prompt" | "permission" | "cancel");
         // A Web host is already identified by pairing. Direct discovery failures
         // on other nodes must not abort an eligible read through the Web host.
         let discovery = if is_web_host { Ok(false) } else {
