@@ -141,6 +141,10 @@ const riskBadgeLabel = computed(() => {
 
 const statusBadgeLabel = computed(() => {
   switch (status.value) {
+    case 'running':
+      return t('cardRunning');
+    case 'failed':
+      return t('cardFailed');
     case 'approved':
       return t('cardApproved');
     case 'rejected':
@@ -150,6 +154,30 @@ const statusBadgeLabel = computed(() => {
     default:
       return '';
   }
+});
+
+const compactSummary = computed(() => {
+  const raw = String(props.card?.summary || '').trim();
+  if (!raw) return '';
+  if (kind.value === 'approval' && raw.length > 140) {
+    const clean = raw.replace(/\s+/g, ' ');
+    return `${clean.slice(0, 140)}…`;
+  }
+  return raw;
+});
+
+const visibleFields = computed(() => {
+  if (!Array.isArray(props.card?.fields)) return [];
+  if (kind.value !== 'approval') return props.card.fields;
+  return props.card.fields.filter(f => {
+    const lbl = String(f?.label || '').toLowerCase();
+    const val = String(f?.value || '');
+    // Hide long inline command/script walls from top-level KV rows; they live in collapsible Technical Details.
+    if (['command', 'code', 'script', 'payload', 'body'].includes(lbl) && val.length > 120) {
+      return false;
+    }
+    return true;
+  });
 });
 </script>
 
@@ -295,7 +323,8 @@ const statusBadgeLabel = computed(() => {
             :class="`risk-${card.riskLevel}`"
           >{{ riskBadgeLabel }}</span>
         </div>
-        <p v-if="card.summary" class="card-summary">{{ card.summary }}</p>
+        <p v-if="compactSummary" class="card-summary">{{ compactSummary }}</p>
+        <p v-if="card.statusMessage" class="card-summary" style="color: var(--color-error, var(--danger)); margin-top: 4px;">{{ card.statusMessage }}</p>
       </div>
 
       <span
@@ -306,8 +335,8 @@ const statusBadgeLabel = computed(() => {
     </header>
 
     <!-- Key-Value Fields -->
-    <div v-if="card.fields && card.fields.length > 0" class="card-fields">
-      <div v-for="(field, index) in card.fields" :key="index" class="kv-row">
+    <div v-if="visibleFields.length > 0" class="card-fields">
+      <div v-for="(field, index) in visibleFields" :key="index" class="kv-row">
         <span class="kv-label">{{ field.label }}</span>
         <span class="kv-value">{{ field.value }}</span>
       </div>

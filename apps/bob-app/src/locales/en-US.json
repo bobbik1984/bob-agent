@@ -995,6 +995,8 @@
   "cardOpenTakeover": "Open Browser Window",
   "cardSaveAsRoutine": "Save as Routine",
   "cardApproved": "Approved",
+  "cardRunning": "Running...",
+  "cardFailed": "Failed",
   "cardRejected": "Rejected",
   "cardExpired": "Expired",
   "cardTechnicalDetails": "Technical Details",

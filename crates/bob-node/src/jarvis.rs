@@ -1591,10 +1591,14 @@ pub fn approve(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &
         harness.suspended_turn = Some(persisted.suspended.clone());
 
         let mut cards = Vec::new();
+        let mut pending_approval: Option<Value> = None;
         let mut resumed_full_text = String::new();
         let res = harness.resume_after_approval(approval_id, true, &mut |evt| {
             match evt {
                 JarvisStreamEvent::Card { card } => cards.push(card_to_wire(&card)),
+                JarvisStreamEvent::ApprovalRequired { approval } => {
+                    pending_approval = Some(approval_card_to_wire(&approval));
+                }
                 JarvisStreamEvent::Done { full_text: ft, .. } => {
                     resumed_full_text = ft;
                 }
@@ -1624,6 +1628,7 @@ pub fn approve(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &
                         "approvalId": approval_id,
                         "reply": "[Waiting for confirmation]",
                         "cards": cards,
+                        "approval": pending_approval,
                     }));
                 }
                 let reply_to_save = if !final_text.is_empty() {
@@ -1658,7 +1663,31 @@ pub fn approve(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &
                     "cards": cards,
                 }))
             }
-            Err(_) => Err("RESUME_AFTER_APPROVAL_FAILED"),
+            Err(err) => {
+                let err_reply = format!("审批后继续执行中断（{err}）。请查看细节或发送新指令继续。");
+                if let Some(ref exec_id) = persisted.execution_id {
+                    if let Ok(mut guard) = state.lock() {
+                        let _ = guard.app.finish_direct_execution(
+                            exec_id,
+                            DirectExecutionOutcome::Failed { reason: err.clone() },
+                            now_millis(),
+                        );
+                    }
+                }
+                update_or_save_assistant_reply(
+                    &data_dir,
+                    &persisted.suspended.conversation_id,
+                    persisted.execution_id.as_deref(),
+                    &err_reply,
+                );
+                Ok(json!({
+                    "ok": false,
+                    "approvalId": approval_id,
+                    "error": err,
+                    "reply": err_reply,
+                    "cards": cards,
+                }))
+            }
         }
     } else {
         // Standalone approval card, chief-of-staff order, or unattended routine draft
@@ -1730,10 +1759,14 @@ pub fn approve_with_ctx(ctx: &mut NodeContext, args: &Value) -> Result<Value, &'
         harness.suspended_turn = Some(persisted.suspended.clone());
 
         let mut cards = Vec::new();
+        let mut pending_approval: Option<Value> = None;
         let mut resumed_full_text = String::new();
         let res = harness.resume_after_approval(approval_id, true, &mut |evt| {
             match evt {
                 JarvisStreamEvent::Card { card } => cards.push(card_to_wire(&card)),
+                JarvisStreamEvent::ApprovalRequired { approval } => {
+                    pending_approval = Some(approval_card_to_wire(&approval));
+                }
                 JarvisStreamEvent::Done { full_text: ft, .. } => {
                     resumed_full_text = ft;
                 }
@@ -1763,6 +1796,7 @@ pub fn approve_with_ctx(ctx: &mut NodeContext, args: &Value) -> Result<Value, &'
                         "approvalId": approval_id,
                         "reply": "[Waiting for confirmation]",
                         "cards": cards,
+                        "approval": pending_approval,
                     }));
                 }
                 let reply_to_save = if !final_text.is_empty() {
@@ -1795,7 +1829,29 @@ pub fn approve_with_ctx(ctx: &mut NodeContext, args: &Value) -> Result<Value, &'
                     "cards": cards,
                 }))
             }
-            Err(_) => Err("RESUME_AFTER_APPROVAL_FAILED"),
+            Err(err) => {
+                let err_reply = format!("审批后继续执行中断（{err}）。请查看细节或发送新指令继续。");
+                if let Some(ref exec_id) = persisted.execution_id {
+                    let _ = ctx.app.finish_direct_execution(
+                        exec_id,
+                        DirectExecutionOutcome::Failed { reason: err.clone() },
+                        now_millis(),
+                    );
+                }
+                update_or_save_assistant_reply(
+                    &data_dir,
+                    &persisted.suspended.conversation_id,
+                    persisted.execution_id.as_deref(),
+                    &err_reply,
+                );
+                Ok(json!({
+                    "ok": false,
+                    "approvalId": approval_id,
+                    "error": err,
+                    "reply": err_reply,
+                    "cards": cards,
+                }))
+            }
         }
     } else {
         if approval_id.starts_with("chief-order-") {
@@ -1903,7 +1959,22 @@ pub fn approve_direct(data_dir: &Path, args: &Value) -> Result<Value, &'static s
                     "cards": cards,
                 }))
             }
-            Err(_) => Err("RESUME_AFTER_APPROVAL_FAILED"),
+            Err(err) => {
+                let err_reply = format!("审批后继续执行中断（{err}）。请查看细节或发送新指令继续。");
+                update_or_save_assistant_reply(
+                    data_dir,
+                    &persisted.suspended.conversation_id,
+                    persisted.execution_id.as_deref(),
+                    &err_reply,
+                );
+                Ok(json!({
+                    "ok": false,
+                    "approvalId": approval_id,
+                    "error": err,
+                    "reply": err_reply,
+                    "cards": cards,
+                }))
+            }
         }
     } else {
         // Standalone approval card, chief-of-staff order, or unattended routine draft

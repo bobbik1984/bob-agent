@@ -388,10 +388,12 @@ export function useJarvisHome(ctx = {}) {
     }
   }
 
-  function updateCardStatus(cardId, newStatus) {
+  function updateCardStatus(cardId, newStatus, statusMessage = '') {
     const app = pendingApprovals.value.find(c => c.id === cardId);
     if (app) {
       app.status = newStatus;
+      if (statusMessage) app.statusMessage = statusMessage;
+      else if (newStatus !== 'failed') delete app.statusMessage;
     }
     for (const key of Object.keys(messageCards.value)) {
       const cards = messageCards.value[key];
@@ -399,6 +401,8 @@ export function useJarvisHome(ctx = {}) {
         for (const c of cards) {
           if (c.id === cardId) {
             c.status = newStatus;
+            if (statusMessage) c.statusMessage = statusMessage;
+            else if (newStatus !== 'failed') delete c.statusMessage;
           }
         }
       }
@@ -616,29 +620,64 @@ export function useJarvisHome(ctx = {}) {
   }
 
   async function approveAction(cardId) {
-    if (typeof ctx.kernelBridge?.jarvisApprove === 'function') {
-      await ctx.kernelBridge.jarvisApprove(cardId).catch(() => null);
+    const existing = pendingApprovals.value.find(c => c.id === cardId);
+    const sessionId = existing?.conversationId || existing?.conversation_id || streamingSessionId.value || null;
+    updateCardStatus(cardId, 'running');
+    jarvisStreaming.value = true;
+    let res = null;
+    let errMsg = '';
+    try {
+      if (typeof ctx.kernelBridge?.jarvisApprove === 'function') {
+        res = await ctx.kernelBridge.jarvisApprove(cardId);
+      }
+      if (res && res.ok === false) {
+        errMsg = String(res.error || res.reply || 'RESUME_AFTER_APPROVAL_FAILED');
+        updateCardStatus(cardId, 'failed', errMsg);
+      } else {
+        updateCardStatus(cardId, 'approved');
+        if (res?.approval && typeof res.approval === 'object') {
+          upsertApproval(res.approval);
+        }
+      }
+    } catch (err) {
+      errMsg = String(err?.message || err || 'APPROVE_REQUEST_FAILED');
+      updateCardStatus(cardId, 'failed', errMsg);
+    } finally {
+      jarvisStreaming.value = false;
     }
-    updateCardStatus(cardId, 'approved');
     if (typeof ctx.reload === 'function') {
       await ctx.reload();
     }
     try {
-      await ctx.loadPersonalOps?.();
+      await refreshJarvisState(sessionId);
     } catch {}
     try {
-      await refreshOrchestrations();
+      await ctx.loadPersonalOps?.();
     } catch {}
   }
 
   async function rejectAction(cardId) {
-    if (typeof ctx.kernelBridge?.jarvisReject === 'function') {
-      await ctx.kernelBridge.jarvisReject(cardId).catch(() => null);
-    }
+    const existing = pendingApprovals.value.find(c => c.id === cardId);
+    const sessionId = existing?.conversationId || existing?.conversation_id || streamingSessionId.value || null;
     updateCardStatus(cardId, 'rejected');
+    jarvisStreaming.value = true;
+    let res = null;
+    try {
+      if (typeof ctx.kernelBridge?.jarvisReject === 'function') {
+        res = await ctx.kernelBridge.jarvisReject(cardId).catch(() => null);
+      }
+      if (res?.approval && typeof res.approval === 'object') {
+        upsertApproval(res.approval);
+      }
+    } finally {
+      jarvisStreaming.value = false;
+    }
     if (typeof ctx.reload === 'function') {
       await ctx.reload();
     }
+    try {
+      await refreshJarvisState(sessionId);
+    } catch {}
   }
 
   function openTakeover(cardIdOrObj) {

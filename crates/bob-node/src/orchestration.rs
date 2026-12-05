@@ -302,7 +302,11 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
                 if status == "ready" && setup_res["session_id"].as_str().is_some() {
                     break;
                 }
-                if status == "failed" || setup_res.get("error").is_some() {
+                if status == "failed"
+                    || setup_res
+                        .get("error")
+                        .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+                {
                     let err = setup_res["error"]
                         .as_str()
                         .unwrap_or("NATIVE_SESSION_SETUP_FAILED");
