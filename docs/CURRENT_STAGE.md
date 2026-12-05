@@ -51,6 +51,13 @@
 - 内核 `0011`/`0012`（`capture_triage` / `triage_batches`）、`bob-runtime::inbox_triage`、`InboxView.vue` 五栏导航与「+ 手动输入新项目...」已就位；剩余待落地 **Step 4**（每日定时触发、确认后自动写入常驻/PC 工作区 `todo.md` 含离线 `Waiting for PC` 队列、知识笔记「展开这个想法」、旧 Dashboard `#inbox` 30 天转发衔接）。
 - 施工前待用户最终拍板的 4 项默认值（已列于 `todo.md`）：① 每日分拣默认 `21:00`（连续多日未处理合并为单卡）；② V1 严格 `100%` 人工点击确认；③ V1 先文字 + 图片，语音捕获后置；④ 旧 `#inbox` 过渡保留 `30` 天。
 
+### 2.5 `WP-H1` 移动端「独立主脑 / 远端 Home 中枢」显式切换（`BOB-D-019`，2026-12-05 立项）
+- **基线回滚锚点**：`v1.0.2-pre-d019`（提交 `803d6ea`，详见 [基线快照证据](evidence/2026-12-05-baseline-before-bob-d019.md)）。
+- **待实施范围（`WP-H1.1`～`WP-H1.3`）**：
+  - `WP-H1.1`：建立整端 `Standalone` vs `Remote Home` 配置与角色探测（区分 Home 与 Worker，仅对 Home 节点弹出切换确认），升级 `native-bridge.mjs` / `http-bridge.mjs` 将启用 Remote Home 时的核心读取与 Jarvis 对话路由到已配对远端 Home；
+  - `WP-H1.2`：实现从 `Standalone` 切换至 `Remote Home` 时的一次性导出/导入归档接口（带来源标识，不含任何凭据）与本地只读保留选项；
+  - `WP-H1.3`：完成断网本地 `intent_outbox` 缓存上送、VPS2 Caddy 对应 Bearer 鉴权路径放行（`/api/jarvis/v1/*`）及 Android 真机端到端验证。
+
 ---
 
 ## 3. 后续系统性进化波次（`BOB-D-016`：`WP-E2` → `WP-E3` → `WP-E4`）

@@ -313,3 +313,26 @@
      - `spawn_orchestration_watcher` 轻量追踪在途远端回执（空闲零开销）；远端 turn 结束后自动拉取摘要并提取归一化错误签名 `extract_failure_signature`，执行受月度预算约束的低成本只读主 Agent 评审（支持离线确定性回退）。
      - **停止控制律（`evaluate_round_outcome`）**：取消即停；DoD 满足即硬停（禁止无意义主观润色）；`plan`/`release` 阶段门与主观决策强制停下交给人；`L1` 默认每轮产出 `orchestration_review` 卡片（`[验收结案]` / `[按建议追派一轮]` / `[查看底层会话]`）并触发 Web Push；`L2` 在客观失败、错误签名变化且未超轮次上限时自动纠错，连续 2 轮相同错误签名触发 `HaltedNoProgress` 熔断、达上限触发 `HaltedMaxRounds` 交回人工审批。
 - **实施路由**：核心状态机与建项原语在 `crates/bob-runtime/src/orchestrator.rs`，跨节点执行/监听/RPC 在 `crates/bob-node/src/orchestration.rs`，前端单一窗口审阅卡与在途条在 `ActionCard.vue` / `PrimaryChatPane.vue` / `useJarvisHome.mjs` / `kernel-bridge.mjs`。
+
+---
+
+## BOB-D-019 — 移动端「独立主脑（Standalone）」与「远端中枢（Remote Home）」显式切换与一次性归档契约
+
+- 日期：2026-12-05；状态：**accepted（用户确认，基线锚点 `v1.0.2-pre-d019` / `803d6ea`，按 `WP-H1` 递进实施）**。来源：用户审视网页版 `bob-online`（VPS2）与手机原生 App 本地内置内核产生两套独立记忆/待办与能力边界的体验割裂后，确立“保留手机独立运行能力，同时允许显式探测并归并至唯一常开工作主脑”的双模架构原则。
+- **背景**：
+  1. 按 `BOB-D-012`，手机原生 App（Tauri Android）内置完整 Rust 内核，可在无服务器时独立保存对话、记忆与待办；但在用户已部署 7×24 常开工作主中枢（如 `VPS2` 上的 `bob-online`，且具备 `gcloud`、`colab-compute` 与跨节点调度权限）时，手机默认运行独立本地主脑会与网页端分裂成两套“平行大脑”。
+  2. 直接取消手机本地运行能力会破坏零服务器消费者的离线与独立起步路径；按单条消息动态决定归属又会导致上下游上下文撕裂。
+- **决定**：
+  1. **整端「主脑模式」二选一开关（Whole-App Home Ownership）**：
+     - **Standalone（独立模式）**：手机本地 Rust 内核作为唯一 Home，100% 独立离线运行并持有自身 SQLite 状态；
+     - **Remote Home（远端中枢模式）**：显式绑定一个常开 Home 节点（如 `VPS2` `bob-online`）。在线时手机的主对话（`/api/jarvis/v1/*` / `/api/rpc/*`）、记忆、待办、收集箱、日历与工具环境直接读写该唯一远端 Home；手机本地 SQLite 降为只读缓存 + 本地持久化 `intent_outbox`（断网或弱网时先接纳输入，联网后幂等上送归并）。
+     - **严禁按单条消息拆脑**：切脑粒度必须作用于整个 App 的主脑归属开关，不允许同一主对话里部分消息落手机、部分消息落 VPS2。
+  2. **先角色探测，后由用户显式确认（绝不静默切换）**：
+     - 仅当发现或配对节点具备 **常开 Home 主中枢角色**（如 `bob-online`）时，前端与向导才弹出明确选项询问用户是否切换为 Remote Home，并写清影响（手机与网页将共享同一份记忆、待办、工具与集群能力）；
+     - 若发现的是普通执行/算力节点（Worker，如 `X1T`、`bobbik-pc`、`VPS3`），只做执行设备挂载，**严禁**触发主脑切换提示。
+  3. **单向迁移与凭据零跨端**：
+     - 从 `Standalone` 切换到 `Remote Home` 时，禁止静默双向合并活性数据库；必须给出明确二选一处置：
+       - **选项 A**：将本地已有未迁移的对话、随手记与待办带原始来源标识**一次性导出归档**至远端 Home（仅限数据实体，不含密钥）；
+       - **选项 B**：将本地旧数据保留为本地只读历史归档，新对话起统一接入远端 Home。
+     - **API Key、OAuth 凭据与设备私钥继续严格留在各自宿主边缘，永不随模式切换或数据归档跨端复制**。
+- **实施路由**：数据所有权指向入 [ARCHITECTURE.md](ARCHITECTURE.md) §3，阶段任务卡维护于 [CURRENT_STAGE.md](CURRENT_STAGE.md) §2 与 `todo.md` `WP-H1`，前基线审计与回滚锚点记录于 [2026-12-05-baseline-before-bob-d019.md](evidence/2026-12-05-baseline-before-bob-d019.md)。
