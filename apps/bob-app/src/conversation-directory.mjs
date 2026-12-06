@@ -635,6 +635,7 @@ export function directoryGroups(rows, mode, pinnedSet = null, options = null) {
 
   // mode === 'project' (default)
   const groups = new Map();
+  const ungroupedLocalRows = [];
   const unassignedRemoteRows = [];
   for (const row of activeRows) {
     const device = row.remote ? nodeLabel(row.node) : row.device;
@@ -659,9 +660,13 @@ export function directoryGroups(rows, mode, pinnedSet = null, options = null) {
       continue;
     } else {
       const project = row.project || row.workspace || '';
+      if (!project) {
+        ungroupedLocalRows.push(row);
+        continue;
+      }
       key = JSON.stringify([...owner, row.project_id || row.workspace || '']);
-      name = project ? `${device} / ${row.project || workspaceName(row.workspace)}` : '';
-      fullName = project ? `${device} / ${project}` : '';
+      name = `${device} / ${row.project || workspaceName(row.workspace)}`;
+      fullName = `${device} / ${project}`;
     }
 
     if (!groups.has(key)) {
@@ -676,6 +681,15 @@ export function directoryGroups(rows, mode, pinnedSet = null, options = null) {
   }
 
   const res = [...groups.values()];
+  if (ungroupedLocalRows.length > 0) {
+    res.push({
+      key: 'group:ungrouped-local',
+      name: '未分组',
+      fullName: '未分组',
+      isUngroupedGroup: true,
+      items: ungroupedLocalRows,
+    });
+  }
   if (unassignedRemoteRows.length > 0) {
     res.push({
       key: 'group:unassigned-remote',
@@ -698,7 +712,7 @@ export function directoryGroups(rows, mode, pinnedSet = null, options = null) {
 }
 
 export function groupIconKind(group, mode = 'project') {
-  if (group?.isTestGroup || group?.isUnassignedGroup) return 'archive';
+  if (group?.isTestGroup || group?.isUnassignedGroup || group?.isUngroupedGroup) return 'archive';
   if (mode !== 'device') return 'project';
   const sample = group?.items?.[0];
   const node = sample?.node || {};

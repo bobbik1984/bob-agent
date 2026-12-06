@@ -17,8 +17,27 @@ test('group order follows recent rows, independent sessions stay outside named g
  const rows=[session('PC','/a/demo'),{device:'Local',title:'Independent'},session('PC','/a/demo'),{legacy:true,device:'Local'}];
  const groups=directoryGroups(rows,'project');
  assert.deepEqual(groups.map(g=>g.items.length),[2,1]);
- assert.equal(groups[1].name,'');
+ assert.equal(groups[1].isUngroupedGroup,true);
+ assert.equal(groups[1].name,'未分组');
+ assert.equal(groupIconKind(groups[1],'project'),'archive');
  assert.equal(directoryGroups(rows,'device').length,2);
+});
+
+test('newer ungrouped local sessions are placed in ungrouped category below named projects', () => {
+  const rows = [
+    { uid: 'local:ungrouped-new', device: 'Local', title: 'Research Colab', updated_at: '2026-12-06T12:00:00Z' },
+    { uid: 'local:indoor-1', device: 'Local', title: 'IndoorMap Plan', project: 'IndoorMap', project_id: 'indoormap', project_owner: 'hostinger', updated_at: '2026-12-01T10:00:00Z' },
+    { uid: 'vps2:remote-unassigned', remote: true, node: { id: 'local', label: 'VPS2' }, workspace: '/home/ubuntu', title: 'General architecture exploration', updated_at: '2026-12-05T10:00:00Z' },
+    { uid: 'vps3:scratch', remote: true, node: { id: 'vps3', label: 'VPS3' }, workspace: '/tmp/probe', title: 'probe_smoke_check', updated_at: '2026-12-06T11:00:00Z' },
+  ];
+  const groups = directoryGroups(rows, 'project');
+  assert.equal(groups.length, 4);
+  assert.equal(groups[0].name, 'IndoorMap');
+  assert.equal(groups[1].isUngroupedGroup, true);
+  assert.equal(groups[1].name, '未分组');
+  assert.deepEqual(groups[1].items.map(i => i.uid), ['local:ungrouped-new']);
+  assert.equal(groups[2].isUnassignedGroup, true);
+  assert.equal(groups[3].isTestGroup, true);
 });
 
 test('explicit owner/project links group across devices without merging native identities',()=>{
