@@ -1364,5 +1364,18 @@
   "homeModeOutboxPendingNote": "Queued {count} offline action(s) locally. They will sync in order once Remote Home reconnects.",
   "homeModeFlushOutboxBtn": "Sync Offline Queue",
   "homeModeFlushingOutboxBtn": "Syncing Queue...",
-  "homeModeFlushOutboxDone": "Offline queue sync complete: flushed {flushed}, remaining {remaining}."
+  "homeModeFlushOutboxDone": "Offline queue sync complete: flushed {flushed}, remaining {remaining}.",
+  "todoSectionOverdue": "Overdue",
+  "todoSectionToday": "Today",
+  "todoSectionUpcoming": "Upcoming",
+  "todoSectionFocus": "Focus & Recent",
+  "todoSectionBacklog": "Long-term Backlog (30d+ inactive)",
+  "todoSectionArchived": "Archived (Completed / Cancelled)",
+  "todoGroupCancelled": "Cancelled",
+  "todoFilterPersonal": "Personal",
+  "todoDateOverdueDays": "{days}d overdue",
+  "todoDateToday": "Today",
+  "todoDateTomorrow": "Tomorrow",
+  "todoPinTodayBtn": "Today",
+  "todoStatusInProgress": "In Progress"
 }

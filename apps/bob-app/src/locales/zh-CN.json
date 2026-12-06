@@ -1364,5 +1364,18 @@
   "homeModeOutboxPendingNote": "离线期间已本地暂存 {count} 条待发操作，恢复连接后将自动按顺序同步到远端中枢。",
   "homeModeFlushOutboxBtn": "立即同步离线队列",
   "homeModeFlushingOutboxBtn": "正在同步离线队列...",
-  "homeModeFlushOutboxDone": "离线队列同步完成：已提交 {flushed} 条，剩余 {remaining} 条。"
+  "homeModeFlushOutboxDone": "离线队列同步完成：已提交 {flushed} 条，剩余 {remaining} 条。",
+  "todoSectionOverdue": "已逾期",
+  "todoSectionToday": "今天",
+  "todoSectionUpcoming": "即将到来",
+  "todoSectionFocus": "重点与近期",
+  "todoSectionBacklog": "长期备忘（30 天以上未更新）",
+  "todoSectionArchived": "已归档（完成 / 取消）",
+  "todoGroupCancelled": "已取消",
+  "todoFilterPersonal": "个人",
+  "todoDateOverdueDays": "逾期 {days} 天",
+  "todoDateToday": "今天",
+  "todoDateTomorrow": "明天",
+  "todoPinTodayBtn": "设为今天",
+  "todoStatusInProgress": "进行中"
 }

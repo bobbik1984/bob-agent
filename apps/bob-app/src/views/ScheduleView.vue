@@ -2,7 +2,11 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import CustomSelect from '../components/CustomSelect.vue';
-import { todoSections } from '../todo-archive.mjs';
+import {
+  formatRelativeTodoDate,
+  resolveTodoAnchorDate,
+  todoPrioritySections,
+} from '../todo-archive.mjs';
 import { calendarEntries, entryDay } from '../todo-calendar.mjs';
 import { calendarPatch, timedDayLayout } from '../calendar-gesture.mjs';
 import TicketWalletPanel from '../components/TicketWalletPanel.vue';
@@ -87,13 +91,19 @@ const allAvailableProjects = computed(() => {
   return Array.from(map.values());
 });
 
+const activeTodoItems = computed(() =>
+  todoItems.value.filter(
+    i => i.status !== 'completed' && i.status !== 'cancelled' && i.status !== 'canceled',
+  ),
+);
+
 const unassignedTodoCount = computed(() =>
-  todoItems.value.filter(i => !i.project_id).length
+  activeTodoItems.value.filter(i => !i.project_id).length,
 );
 
 const activeProjectsWithTodos = computed(() => {
   const counts = new Map();
-  for (const item of todoItems.value) {
+  for (const item of activeTodoItems.value) {
     if (item.project_id) {
       counts.set(item.project_id, (counts.get(item.project_id) || 0) + 1);
     }
@@ -150,7 +160,7 @@ const filteredTodoItems = computed(() => {
   return list.filter(item => item.project_id === selectedProjectFilter.value);
 });
 
-const todoDisplaySections = computed(() => todoSections(filteredTodoItems.value));
+const todoDisplaySections = computed(() => todoPrioritySections(filteredTodoItems.value));
 
 const filteredItems = computed(() => {
   if (activeSubtab.value === 'timeline') return timelineItems.value;
@@ -379,6 +389,84 @@ function isCompleted(item) {
   return item?.status === 'completed';
 }
 
+function isCancelled(item) {
+  return item?.status === 'cancelled' || item?.status === 'canceled';
+}
+
+function isTodoHighPriority(item) {
+  return String(item?.priority || '').trim().toUpperCase() === 'P1';
+}
+
+function isTodoInProgress(item) {
+  return item?.status === 'in_progress' || item?.status === '进行中';
+}
+
+function hasTodoAnchor(item) {
+  return Boolean(resolveTodoAnchorDate(item));
+}
+
+function todoRelativeInfo(item) {
+  return formatRelativeTodoDate(item);
+}
+
+function todoRelativeLabel(item) {
+  const rel = todoRelativeInfo(item);
+  if (!rel.bucket) return '';
+  let base = '';
+  if (rel.bucket === 'overdue') {
+    base = t('todoDateOverdueDays', { days: Math.max(1, Math.abs(rel.daysDiff || 1)) });
+  } else if (rel.bucket === 'today') {
+    base = t('todoDateToday');
+  } else if (rel.bucket === 'tomorrow') {
+    base = t('todoDateTomorrow');
+  } else {
+    base = rel.shortDate;
+  }
+  return rel.timeText ? `${base} ${rel.timeText}` : base;
+}
+
+function todoMetaLine(item) {
+  if (!item || typeof item !== 'object') return '';
+  const parts = [];
+  if (item.location) parts.push(String(item.location).trim());
+  if (item.counterparty) parts.push(String(item.counterparty).trim());
+  if (!item.project_id && item.source_label) parts.push(String(item.source_label).trim());
+  return parts.filter(Boolean).join(' · ');
+}
+
+function todoSectionTitle(key) {
+  return {
+    overdue: 'todoSectionOverdue',
+    today: 'todoSectionToday',
+    upcoming: 'todoSectionUpcoming',
+    focus: 'todoSectionFocus',
+    backlog: 'todoSectionBacklog',
+    archived: 'todoSectionArchived',
+  }[key] || 'scheduleTabTodo';
+}
+
+async function pinTodoToday(item) {
+  if (!props.saveItem || !item?.id || saving.value) return;
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  try {
+    await props.saveItem({
+      id: item.id,
+      expectedVersion: item.version ?? null,
+      title: item.title,
+      kind: item.kind || 'todo',
+      projectId: item.project_id || null,
+      startAt: item.start_at ?? null,
+      endAt: null,
+      notes: item.notes || '',
+      timing: {
+        ...(item.timing || {}),
+        due_date: todayStr,
+      },
+    });
+  } catch {}
+}
+
 function toggleCompleted(item) {
   const nextStatus = isCompleted(item) ? 'scheduled' : 'completed';
   emit('update-status', { id: item.id, status: nextStatus });
@@ -496,7 +584,7 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
             <path d="m9 12 2 2 4-4" />
           </svg>
           <span>{{ t('scheduleTabTodo') }}</span>
-          <span class="subtab-count">{{ todoItems.length }}</span>
+          <span class="subtab-count">{{ activeTodoItems.length }}</span>
         </button>
         <button
           type="button"
@@ -598,6 +686,34 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
             >
               {{ t(editingItem ? 'scheduleSaveChanges' : 'scheduleAddBtn') }}
             </button>
+            <div v-if="editingItem" class="schedule-editor-footer-actions">
+              <button
+                type="button"
+                class="mini-ghost-btn"
+                :disabled="saving"
+                @click="toggleCompleted(editingItem); closeEditor()"
+              >
+                {{ isCompleted(editingItem) ? t('scheduleReopenBtn') : t('scheduleMarkDoneBtn') }}
+              </button>
+              <button
+                v-if="editingItem.kind !== 'event' && !editingItem.project_id"
+                type="button"
+                class="mini-ghost-btn"
+                :disabled="saving"
+                @click="emit('promote-todo-project', editingItem); closeEditor()"
+              >
+                {{ t('todoPromoteToProjectBtn') }}
+              </button>
+              <button
+                v-if="!isCancelled(editingItem)"
+                type="button"
+                class="mini-ghost-btn"
+                :disabled="saving"
+                @click="cancelItem(editingItem); closeEditor()"
+              >
+                {{ t('scheduleCancelBtn') }}
+              </button>
+            </div>
           </div>
         </fieldset>
       </form>
@@ -775,9 +891,8 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
         </section>
       </template>
 
-      <!-- SUBTAB 2: INSPIRATION & PROJECT TODO INBOX (dashboard.example.com/#inbox Closed Loop) -->
+      <!-- SUBTAB 2: HIGH-READABILITY PRIORITY TODO LIST -->
       <template v-else-if="activeSubtab === 'todo'">
-        <!-- Project Filter Strip (Only show when multiple project categories exist, and only for projects with todos) -->
         <div v-if="(activeProjectsWithTodos.length + (unassignedTodoCount > 0 ? 1 : 0)) > 1" class="todo-project-filter-bar">
           <button
             type="button"
@@ -785,7 +900,7 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
             :class="{ active: selectedProjectFilter === '__all__' }"
             @click="selectedProjectFilter = '__all__'"
           >
-            {{ t('todoFilterAll') }} ({{ todoItems.length }})
+            {{ t('todoFilterAll') }} ({{ activeTodoItems.length }})
           </button>
           <button
             v-if="unassignedTodoCount > 0"
@@ -794,7 +909,7 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
             :class="{ active: selectedProjectFilter === '__unassigned__' }"
             @click="selectedProjectFilter = '__unassigned__'"
           >
-            {{ t('todoFilterUnassigned') }} ({{ unassignedTodoCount }})
+            {{ t('todoFilterPersonal') }} ({{ unassignedTodoCount }})
           </button>
           <button
             v-for="proj in activeProjectsWithTodos"
@@ -813,96 +928,181 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
         </div>
 
         <template v-for="section in todoDisplaySections" :key="section.key">
-          <component :is="section.archived ? 'details' : 'div'" v-if="section.count" class="todo-section" :class="{ 'todo-completed-archive': section.archived }">
-            <summary v-if="section.archived">{{ t('todoCompletedArchive') }} <span class="subtab-count">{{ section.count }}</span></summary>
-            <component :is="section.archived ? 'details' : 'div'" v-for="group in section.groups" :key="group.key" class="todo-year-group">
-              <summary v-if="section.archived">{{ group.key === 'unknown' ? t('todoUnknownYear') : group.key }} <span class="subtab-count">{{ group.items.length }}</span></summary>
-              <div class="schedule-items-list">
-          <article
-            v-for="item in group.items"
-            :key="item.id"
-            class="schedule-item-card hub-card"
-            :class="{ done: isCompleted(item), cancelled: item.status === 'cancelled' }"
+          <section
+            v-if="section.count && !section.collapsed"
+            class="todo-bucket-section"
+            :class="`is-${section.key}`"
           >
-            <div class="schedule-item-main">
-              <button
-                type="button"
-                class="schedule-check-btn"
-                :class="{ checked: isCompleted(item) }"
-                :aria-label="isCompleted(item) ? t('scheduleReopenBtn') : t('scheduleMarkDoneBtn')"
-                @click="toggleCompleted(item)"
+            <header class="todo-bucket-header">
+              <h4 class="todo-bucket-title">{{ t(todoSectionTitle(section.key)) }}</h4>
+              <span class="subtab-count">{{ section.count }}</span>
+            </header>
+            <div class="todo-group-list">
+              <article
+                v-for="item in section.groups[0]?.items || []"
+                :key="item.id"
+                class="todo-compact-row"
+                :class="{ done: isCompleted(item), cancelled: isCancelled(item) }"
               >
-                <svg v-if="isCompleted(item)" class="check-svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M20 6 9 17l-5-5" />
-                </svg>
-              </button>
-              <div class="schedule-item-text">
-                <div class="schedule-item-title-row">
-                  <button type="button" class="schedule-detail-link" @click="openEditor(item)">{{ item.title }}</button>
-                  <span v-if="item.project_id" class="project-bound-badge">
-                    {{ getProjectName(item.project_id) }}
-                  </span>
-                  <span v-else class="schedule-kind-badge">
-                    {{ t('todoFilterUnassigned') }}
-                  </span>
-                  <span class="schedule-status-badge" :class="item.status">
-                    {{
-                      t(
-                        isCompleted(item)
-                          ? 'scheduleStatusCompleted'
-                          : item.status === 'cancelled'
-                            ? 'scheduleStatusCancelled'
-                            : 'scheduleStatusScheduled',
-                      )
-                    }}
-                  </span>
+                <button
+                  type="button"
+                  class="schedule-check-btn"
+                  :class="{ checked: isCompleted(item) }"
+                  :aria-label="isCompleted(item) ? t('scheduleReopenBtn') : t('scheduleMarkDoneBtn')"
+                  @click="toggleCompleted(item)"
+                >
+                  <svg v-if="isCompleted(item)" class="check-svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                </button>
+                <div class="todo-row-body">
+                  <div class="todo-row-head">
+                    <button type="button" class="todo-row-title" @click="openEditor(item)">{{ item.title }}</button>
+                    <span v-if="isTodoHighPriority(item)" class="todo-priority-pill">P1</span>
+                    <span v-if="isTodoInProgress(item)" class="todo-progress-pill">{{ t('todoStatusInProgress') }}</span>
+                  </div>
+                  <div
+                    v-if="todoRelativeLabel(item) || item.project_id || item.source_label || todoMetaLine(item) || item.notes"
+                    class="todo-row-meta"
+                  >
+                    <span
+                      v-if="todoRelativeLabel(item)"
+                      class="todo-meta-date"
+                      :class="`is-${todoRelativeInfo(item).bucket}`"
+                    >
+                      {{ todoRelativeLabel(item) }}
+                    </span>
+                    <span v-if="item.project_id || item.source_label" class="todo-meta-chip">
+                      {{ item.project_id ? getProjectName(item.project_id) : item.source_label }}
+                    </span>
+                    <span v-if="todoMetaLine(item)" class="todo-meta-context">{{ todoMetaLine(item) }}</span>
+                    <span v-if="item.notes" class="todo-meta-note">{{ item.notes }}</span>
+                  </div>
                 </div>
-                <p v-if="item.notes" class="schedule-item-notes">{{ item.notes }}</p>
-                <span v-if="dateValue(item, 'start')" class="schedule-item-due">{{ t('todoStartOptional') }}: {{ dateValue(item, 'start') }}</span>
-                <span v-if="dateValue(item, 'due')" class="schedule-item-due">{{ t('todoDueOptional') }}: {{ dateValue(item, 'due') }}</span>
+                <div class="todo-row-trailing">
+                  <button
+                    v-if="saveItem && !hasTodoAnchor(item)"
+                    type="button"
+                    class="todo-pin-btn"
+                    @click="pinTodoToday(item)"
+                  >
+                    {{ t('todoPinTodayBtn') }}
+                  </button>
+                  <button
+                    v-if="item.project_id"
+                    type="button"
+                    class="todo-link-btn"
+                    @click="emit('open-project-todo', item)"
+                  >
+                    {{ t('todoOpenInProjectBtn') }}
+                  </button>
+                </div>
+              </article>
+            </div>
+          </section>
 
+          <details
+            v-else-if="section.count && section.collapsed"
+            class="todo-section todo-collapsible-bucket"
+            :class="{ 'todo-completed-archive': section.archived }"
+          >
+            <summary>
+              {{ t(todoSectionTitle(section.key)) }}
+              <span class="subtab-count">{{ section.count }}</span>
+            </summary>
+
+            <div v-if="!section.archived" class="todo-group-list">
+              <article
+                v-for="item in section.groups[0]?.items || []"
+                :key="item.id"
+                class="todo-compact-row"
+              >
+                <button
+                  type="button"
+                  class="schedule-check-btn"
+                  :class="{ checked: isCompleted(item) }"
+                  :aria-label="t('scheduleMarkDoneBtn')"
+                  @click="toggleCompleted(item)"
+                ></button>
+                <div class="todo-row-body">
+                  <div class="todo-row-head">
+                    <button type="button" class="todo-row-title" @click="openEditor(item)">{{ item.title }}</button>
+                  </div>
+                  <div
+                    v-if="item.project_id || item.source_label || todoMetaLine(item) || item.notes"
+                    class="todo-row-meta"
+                  >
+                    <span v-if="item.project_id || item.source_label" class="todo-meta-chip">
+                      {{ item.project_id ? getProjectName(item.project_id) : item.source_label }}
+                    </span>
+                    <span v-if="todoMetaLine(item)" class="todo-meta-context">{{ todoMetaLine(item) }}</span>
+                    <span v-if="item.notes" class="todo-meta-note">{{ item.notes }}</span>
+                  </div>
+                </div>
+                <div class="todo-row-trailing">
+                  <button
+                    v-if="saveItem"
+                    type="button"
+                    class="todo-pin-btn"
+                    @click="pinTodoToday(item)"
+                  >
+                    {{ t('todoPinTodayBtn') }}
+                  </button>
+                </div>
+              </article>
+            </div>
+
+            <details
+              v-else
+              v-for="group in section.groups"
+              :key="group.key"
+              class="todo-year-group"
+            >
+              <summary>
+                {{
+                  group.key === 'cancelled'
+                    ? t('todoGroupCancelled')
+                    : group.key === 'unknown'
+                      ? t('todoUnknownYear')
+                      : group.key
+                }}
+                <span class="subtab-count">{{ group.items.length }}</span>
+              </summary>
+              <div class="todo-group-list">
+                <article
+                  v-for="item in group.items"
+                  :key="item.id"
+                  class="todo-compact-row"
+                  :class="{ done: isCompleted(item), cancelled: isCancelled(item) }"
+                >
+                  <button
+                    type="button"
+                    class="schedule-check-btn"
+                    :class="{ checked: isCompleted(item) }"
+                    :aria-label="isCompleted(item) ? t('scheduleReopenBtn') : t('scheduleMarkDoneBtn')"
+                    @click="toggleCompleted(item)"
+                  >
+                    <svg v-if="isCompleted(item)" class="check-svg" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M20 6 9 17l-5-5" />
+                    </svg>
+                  </button>
+                  <div class="todo-row-body">
+                    <div class="todo-row-head">
+                      <button type="button" class="todo-row-title" @click="openEditor(item)">{{ item.title }}</button>
+                    </div>
+                    <div
+                      v-if="todoRelativeLabel(item) || item.project_id || item.notes"
+                      class="todo-row-meta"
+                    >
+                      <span v-if="todoRelativeLabel(item)" class="todo-meta-context">{{ todoRelativeLabel(item) }}</span>
+                      <span v-if="item.project_id" class="todo-meta-chip">{{ getProjectName(item.project_id) }}</span>
+                      <span v-if="item.notes" class="todo-meta-note">{{ item.notes }}</span>
+                    </div>
+                  </div>
+                </article>
               </div>
-            </div>
-            <div class="schedule-item-actions">
-              <button
-                v-if="item.project_id"
-                type="button"
-                class="primary-action-btn"
-                @click="emit('open-project-todo', item)"
-              >
-                {{ t('todoOpenInProjectBtn') }}
-              </button>
-              <button
-                v-else
-                type="button"
-                class="mini-ghost-btn"
-                @click="emit('promote-todo-project', item)"
-              >
-                {{ t('todoPromoteToProjectBtn') }}
-              </button>
-              <button type="button" class="mini-ghost-btn" @click="toggleCompleted(item)">
-                {{ isCompleted(item) ? t('scheduleReopenBtn') : t('scheduleMarkDoneBtn') }}
-              </button>
-              <button
-                v-if="item.status !== 'cancelled'"
-                type="button"
-                class="mini-ghost-btn"
-                @click="cancelItem(item)"
-              >
-                {{ t('scheduleCancelBtn') }}
-              </button>
-              <button
-                type="button"
-                class="mini-ghost-btn"
-                @click="deleteItem(item)"
-              >
-                {{ t('scheduleDeleteBtn') }}
-              </button>
-            </div>
-          </article>
-        </div>
-            </component>
-          </component>
+            </details>
+          </details>
         </template>
       </template>
 
@@ -927,8 +1127,39 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
 </template>
 
 <style scoped>
+.schedule-editor-footer-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.35rem; }
+.todo-bucket-section { display: grid; gap: 0.35rem; margin-bottom: 0.75rem; }
+.todo-bucket-header { display: flex; align-items: center; gap: 0.45rem; padding: 0 0.15rem; }
+.todo-bucket-title { margin: 0; font-size: var(--text-xs); font-weight: 600; color: var(--text-secondary); letter-spacing: 0.02em; }
+.todo-bucket-section.is-overdue .todo-bucket-title { color: var(--error-text); }
+.todo-bucket-section.is-today .todo-bucket-title { color: var(--accent-primary); }
+.todo-group-list { background: var(--bg-primary); border: 1px solid var(--line); border-radius: var(--radius-card); overflow: hidden; }
+.todo-compact-row { display: flex; align-items: flex-start; gap: 0.6rem; padding: 0.58rem 0.75rem; border-bottom: 1px solid var(--line); transition: background 0.14s ease; }
+.todo-compact-row:last-child { border-bottom: 0; }
+.todo-compact-row:hover { background: var(--bg-secondary); }
+.todo-compact-row.done, .todo-compact-row.cancelled { opacity: 0.65; }
+.todo-compact-row.done .todo-row-title { text-decoration: line-through; }
+.todo-row-body { flex: 1; min-width: 0; display: grid; gap: 0.2rem; }
+.todo-row-head { display: flex; align-items: baseline; gap: 0.4rem; flex-wrap: wrap; }
+.todo-row-title { background: transparent; border: 0; padding: 0; margin: 0; text-align: left; font: inherit; font-size: var(--text-sm); font-weight: 500; color: var(--text-primary); cursor: pointer; overflow-wrap: anywhere; }
+.todo-row-title:hover { color: var(--accent-primary); }
+.todo-priority-pill { font-size: var(--text-2xs); font-weight: 600; padding: 0.04rem 0.36rem; border-radius: var(--radius-pill); background: var(--error-soft); color: var(--error-text); }
+.todo-progress-pill { font-size: var(--text-2xs); font-weight: 600; padding: 0.04rem 0.36rem; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent-primary); }
+.todo-row-meta { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; font-size: var(--text-xs); color: var(--text-secondary); min-width: 0; }
+.todo-meta-date { font-weight: 500; }
+.todo-meta-date.is-overdue { color: var(--error-text); }
+.todo-meta-date.is-today { color: var(--accent-primary); }
+.todo-meta-chip { font-size: var(--text-2xs); padding: 0.04rem 0.38rem; border-radius: var(--radius-pill); border: 1px solid var(--line); color: var(--text-secondary); background: var(--bg-secondary); }
+.todo-meta-context { color: var(--text-secondary); }
+.todo-meta-note { color: var(--text-tertiary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; min-width: 0; flex: 1 1 8rem; }
+.todo-row-trailing { display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0; }
+.todo-pin-btn, .todo-link-btn { background: transparent; border: 1px solid var(--line); border-radius: var(--radius-btn); padding: 0.16rem 0.45rem; font-size: var(--text-2xs); color: var(--text-secondary); cursor: pointer; }
+.todo-pin-btn:hover, .todo-link-btn:hover { color: var(--accent-primary); border-color: var(--accent-primary); background: var(--accent-soft); }
+.todo-collapsible-bucket { margin-top: 0.6rem; }
+.todo-collapsible-bucket > summary { cursor: pointer; padding: 0.5rem 0.15rem; color: var(--text-secondary); font-size: var(--text-xs); font-weight: 600; }
+.todo-collapsible-bucket > .todo-group-list { margin-top: 0.3rem; }
 .todo-completed-archive { margin-top: var(--space-4, 16px); }
-.todo-completed-archive summary { cursor: pointer; padding: 12px 0; color: var(--text-secondary); font-weight: 600; }
+.todo-completed-archive summary { cursor: pointer; padding: 10px 0; color: var(--text-secondary); font-weight: 600; }
 .todo-completed-archive > .todo-year-group { margin-inline-start: 16px; }
 .todo-completed-archive summary:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 
