@@ -194,3 +194,59 @@ test('useInbox createAndAssignProject creates new project, updates catalog, and 
     label: 'New Manual Project',
   });
 });
+
+test('useInbox convertToTodo calls inboxTriageSet, falls back to scheduleCreate if needed, and refreshes personalOps', async () => {
+  const calls = [];
+  const fakeBridge = {
+    inboxTriageSet: async args => {
+      calls.push({ cmd: 'inboxTriageSet', args });
+      return { capture_id: args.captureId, triage_status: 'sorted', destination_kind: 'calendar' };
+    },
+    scheduleCreate: async args => {
+      calls.push({ cmd: 'scheduleCreate', args });
+      return { id: args.id, kind: 'todo' };
+    },
+    inboxList: async () => [
+      { id: 'cap-sync', content: 'Sync repo\nLine two detail', triage_status: 'sorted', destination_kind: 'calendar', destination_ref_id: 'inbox-todo-cap-sync' },
+    ],
+  };
+  let personalReloads = 0;
+  const inbox = useInbox({
+    available: true,
+    kernelBridge: fakeBridge,
+    loadPersonalOps: async () => {
+      personalReloads += 1;
+    },
+    t: k => k,
+  });
+
+  await inbox.convertToTodo(
+    {
+      id: 'cap-sync',
+      content: 'Sync repo\nLine two detail',
+      triage_version: 2,
+      destination_kind: 'project_todo',
+      destination_ref_id: 'bob-agent',
+      destination_label: 'bob-agent',
+    },
+    { dueAtMs: 1796659200000 },
+  );
+
+  assert.equal(calls[0].cmd, 'inboxTriageSet');
+  assert.equal(calls[0].args.captureId, 'cap-sync');
+  assert.deepEqual(calls[0].args.destination, {
+    kind: 'todo',
+    refId: 'bob-agent',
+    label: 'bob-agent',
+  });
+  assert.equal(calls[0].args.dueAtMs, 1796659200000);
+  assert.equal(calls[0].args.expectedVersion, 2);
+  assert.equal(calls[1].cmd, 'scheduleCreate');
+  assert.equal(calls[1].args.id, 'inbox-todo-cap-sync');
+  assert.equal(calls[1].args.projectId, 'bob-agent');
+  assert.equal(calls[1].args.kind, 'todo');
+  assert.equal(calls[1].args.title, 'Sync repo');
+  assert.equal(calls[1].args.notes, 'Line two detail');
+  assert.equal(calls[1].args.dueAtMs, 1796659200000);
+  assert.equal(personalReloads, 1);
+});

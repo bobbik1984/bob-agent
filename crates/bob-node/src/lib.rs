@@ -1177,20 +1177,37 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
         "app_inbox_triage_set" => {
             let capture_id = args.get("captureId").and_then(Value::as_str).ok_or("INBOX_TRIAGE_REJECTED")?;
             let expected = args.get("expectedVersion").and_then(Value::as_i64).ok_or("INBOX_TRIAGE_REJECTED")?;
-            let destination = match args.get("destination").filter(|d| !d.is_null()) {
-                Some(d) => Some(bob_kernel::spark_inbox::TriageDestination {
-                    kind: d.get("kind").and_then(Value::as_str).ok_or("INBOX_TRIAGE_REJECTED")?.to_owned(),
-                    ref_id: d.get("refId").and_then(Value::as_str).map(str::to_owned),
-                    label: d.get("label").and_then(Value::as_str).map(str::to_owned),
-                }),
+            let raw_dest = match args.get("destination").filter(|d| !d.is_null()) {
+                Some(d) => Some((
+                    d.get("kind").and_then(Value::as_str).ok_or("INBOX_TRIAGE_REJECTED")?.trim().to_owned(),
+                    d.get("refId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+                    d.get("label").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+                )),
                 None => None,
             };
+            let is_todo_dest = raw_dest.as_ref().is_some_and(|(k, _, _)| k == "todo" || k == "calendar");
+            let sched_id = format!("inbox-todo-{}", capture_id.trim());
+            let stored_dest = raw_dest.as_ref().map(|(k, r, l)| {
+                if k == "todo" || k == "calendar" {
+                    bob_kernel::spark_inbox::TriageDestination {
+                        kind: "calendar".to_owned(),
+                        ref_id: Some(sched_id.clone()),
+                        label: l.clone(),
+                    }
+                } else {
+                    bob_kernel::spark_inbox::TriageDestination {
+                        kind: k.clone(),
+                        ref_id: r.clone(),
+                        label: l.clone(),
+                    }
+                }
+            });
             let triage = ctx
                 .app
-                .set_capture_triage(capture_id, destination.as_ref(), args.get("batchId").and_then(Value::as_str), expected, at)
+                .set_capture_triage(capture_id, stored_dest.as_ref(), args.get("batchId").and_then(Value::as_str), expected, at)
                 .map_err(|_| "INBOX_TRIAGE_REJECTED")?;
             let mut out = serde_json::to_value(&triage).map_err(|_| "INBOX_TRIAGE_REJECTED")?;
-            if let Some(dest) = destination.as_ref().filter(|d| d.kind == "project_todo") {
+            if let Some(dest) = stored_dest.as_ref().filter(|d| d.kind == "project_todo" || is_todo_dest) {
                 let capture_text = ctx
                     .app
                     .list_inbox(None)
@@ -1202,17 +1219,96 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
                             .map(|it| it.capture.content_ref)
                     })
                     .unwrap_or_default();
-                if !capture_text.trim().is_empty() {
-                    let wb = inbox_triage::writeback_or_queue_project_todo(
-                        &ctx.runtime.data_dir,
-                        capture_id,
-                        dest.ref_id.as_deref().unwrap_or(""),
-                        dest.label.as_deref().unwrap_or(""),
-                        &capture_text,
-                        at,
-                    );
+                if dest.kind == "project_todo" {
+                    if !capture_text.trim().is_empty() {
+                        let wb = inbox_triage::writeback_or_queue_project_todo(
+                            &ctx.runtime.data_dir,
+                            capture_id,
+                            dest.ref_id.as_deref().unwrap_or(""),
+                            dest.label.as_deref().unwrap_or(""),
+                            &capture_text,
+                            at,
+                        );
+                        if let Some(obj) = out.as_object_mut() {
+                            obj.insert("writeback".to_string(), wb);
+                        }
+                    }
+                } else if is_todo_dest {
+                    let project_hint = args
+                        .get("projectId")
+                        .or_else(|| args.get("project_id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| raw_dest.as_ref().filter(|(k, _, _)| k == "todo").and_then(|(_, r, _)| r.clone()))
+                        .or_else(|| raw_dest.as_ref().and_then(|(_, _, l)| l.clone()));
+                    let resolved_project_id = project_hint.as_deref().and_then(|hint| {
+                        ctx.app.catalog_snapshot().ok().and_then(|snap| {
+                            snap.projects
+                                .into_iter()
+                                .find(|p| p.id == hint || p.title.eq_ignore_ascii_case(hint))
+                                .map(|p| p.id)
+                        })
+                    });
+                    let existing_sched = ctx
+                        .app
+                        .list_schedule_items()
+                        .ok()
+                        .and_then(|items| items.into_iter().find(|s| s.id == sched_id));
+                    let mut final_project_id = existing_sched
+                        .as_ref()
+                        .and_then(|s| s.project_id.clone())
+                        .or_else(|| resolved_project_id.clone());
+                    if existing_sched.is_none() {
+                        let non_empty: Vec<&str> = capture_text
+                            .lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .collect();
+                        let raw_title = non_empty
+                            .first()
+                            .copied()
+                            .or_else(|| dest.label.as_deref())
+                            .unwrap_or("");
+                        let title: String = raw_title.chars().take(120).collect();
+                        let notes = if non_empty.len() > 1 {
+                            non_empty[1..].join("\n")
+                        } else {
+                            String::new()
+                        };
+                        if !title.is_empty() {
+                            let due_at = args
+                                .get("dueAtMs")
+                                .or_else(|| args.get("endAt"))
+                                .and_then(Value::as_i64);
+                            let created = ctx
+                                .app
+                                .create_schedule_item_with_timing(
+                                    &sched_id,
+                                    resolved_project_id.as_deref(),
+                                    None,
+                                    &title,
+                                    "todo",
+                                    0,
+                                    due_at,
+                                    None,
+                                    &notes,
+                                    Default::default(),
+                                    at,
+                                )
+                                .map_err(|_| "INBOX_TRIAGE_REJECTED")?;
+                            final_project_id = created.project_id;
+                        }
+                    }
                     if let Some(obj) = out.as_object_mut() {
-                        obj.insert("writeback".to_string(), wb);
+                        obj.insert(
+                            "todoCreated".to_string(),
+                            json!({
+                                "id": sched_id,
+                                "projectId": final_project_id,
+                            }),
+                        );
                     }
                 }
             }
@@ -3743,7 +3839,8 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     "app_routines_list"|"app_routine_save"|"app_routine_trial"|"app_routine_toggle"|"app_routine_delete"|"app_routine_drafts_list"|
                     "app_push_vapid_public_key"|"app_push_subscribe"|"app_push_status"|"app_push_test"|"app_proactivity_get"|"app_proactivity_set"|"app_morning_brief"|"app_dream_run"|"app_kb_search"|
                     "app_browser_sessions_list"|"app_browser_session_open"|"app_browser_session_clear"|"app_browser_takeover_complete"|"app_browser_takeover_save_routine"|
-                    "app_home_archive_import"|"app_personal_snapshot"|"app_schedule_status"|"app_schedule_edit"|"app_note_upsert"|"app_decision_record"|
+                    "app_home_archive_import"|"app_personal_snapshot"|"app_schedule_create"|"app_schedule_status"|"app_schedule_edit"|"app_note_upsert"|"app_decision_record"|
+                    "app_inbox_list"|"app_inbox_capture"|"app_inbox_triage_set"|"app_inbox_triage_close"|"app_inbox_resolution_set"|"app_inbox_update_content"|"app_inbox_triage_draft"|"app_inbox_check_implemented"|
                     "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")),
                 Err(_) => false,
             };
@@ -5829,6 +5926,96 @@ mod tests {
 
         caller_srv.shutdown();
         target_srv.shutdown();
+    }
+
+    #[test]
+    fn inbox_triage_todo_creates_idempotent_schedule_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let srv = spawn_node_server(BobNodeConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            data_dir: dir.path().to_path_buf(),
+            static_dir: None,
+            legacy_db_path: None,
+        })
+        .unwrap();
+
+        let (st, _) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_project_create",
+            None,
+            Some(&json!({ "projectId": "bob-agent", "title": "bob-agent" }).to_string()),
+        );
+        assert_eq!(st, 200);
+
+        let (st, _) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_inbox_capture",
+            None,
+            Some(&json!({
+                "id": "cap-sync-1",
+                "content": "Sync bob-agent repo to VPS3\nDouble check artifacts page back button\nand voice input entry"
+            }).to_string()),
+        );
+        assert_eq!(st, 200);
+
+        let due_ms: i64 = 1_796_659_200_000;
+        let triage_body = json!({
+            "captureId": "cap-sync-1",
+            "destination": { "kind": "todo", "refId": "bob-agent", "label": "bob-agent" },
+            "dueAtMs": due_ms,
+            "expectedVersion": 0
+        })
+        .to_string();
+
+        let (st, triage_res) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_inbox_triage_set",
+            None,
+            Some(&triage_body),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(triage_res["result"]["todoCreated"]["id"], json!("inbox-todo-cap-sync-1"));
+        assert_eq!(triage_res["result"]["todoCreated"]["projectId"], json!("bob-agent"));
+
+        // Retry with same payload is idempotent and does not duplicate or fail.
+        let (st, retry_res) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_inbox_triage_set",
+            None,
+            Some(&triage_body),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(retry_res["result"]["todoCreated"]["id"], json!("inbox-todo-cap-sync-1"));
+
+        let (st, snap_res) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_personal_snapshot",
+            None,
+            Some("{}"),
+        );
+        assert_eq!(st, 200);
+        let matches: Vec<_> = snap_res["result"]["schedules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["id"] == "inbox-todo-cap-sync-1")
+            .collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0]["kind"], json!("todo"));
+        assert_eq!(matches[0]["project_id"], json!("bob-agent"));
+        assert_eq!(matches[0]["title"], json!("Sync bob-agent repo to VPS3"));
+        assert_eq!(
+            matches[0]["notes"],
+            json!("Double check artifacts page back button\nand voice input entry")
+        );
+        assert_eq!(matches[0]["end_at"], json!(due_ms));
+
+        srv.shutdown();
     }
 }
 

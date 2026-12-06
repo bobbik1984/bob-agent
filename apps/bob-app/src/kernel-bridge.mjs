@@ -330,12 +330,21 @@ export function createKernelBridge(invoke, isAvailable) {
     inboxList: (status = null) => call('app_inbox_list', { status: status || null }),
     inboxCapture: ({ id, content, mediaId = null }) =>
       call('app_inbox_capture', { id, content: content ?? '', mediaId: mediaId || null }),
-    inboxTriageSet: ({ captureId, destination = null, batchId = null, expectedVersion }) =>
+    inboxTriageSet: ({
+      captureId,
+      destination = null,
+      batchId = null,
+      expectedVersion,
+      projectId = null,
+      dueAtMs = null,
+    }) =>
       call('app_inbox_triage_set', {
         captureId,
         destination: destination || null,
         batchId: batchId || null,
         expectedVersion,
+        ...(projectId ? { projectId } : {}),
+        ...(dueAtMs != null ? { dueAtMs } : {}),
       }),
     inboxTriageDraft: ({ regenerate = false } = {}) =>
       call('app_inbox_triage_draft', { regenerate: Boolean(regenerate) }),

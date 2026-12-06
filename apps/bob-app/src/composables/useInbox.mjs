@@ -1,5 +1,6 @@
 import { ref, computed } from 'vue';
 import { kernelBridge as defaultBridge } from '../native-bridge.mjs';
+import { getSparkTitle } from '../inbox-view-model.mjs';
 
 export function useInbox(ctx = {}) {
   const kernelBridge = ctx.kernelBridge || defaultBridge;
@@ -191,6 +192,9 @@ export function useInbox(ctx = {}) {
       sugg._applied = true;
       sugg._appliedLabel = dest.label || dest.kind;
       await loadInbox();
+      if ((dest.kind === 'calendar' || dest.kind === 'todo') && ctx.loadPersonalOps) {
+        await ctx.loadPersonalOps();
+      }
 
       const allDone = triageDraft.value.batch.suggestions.every(s => s._applied);
       if (allDone) {
@@ -246,6 +250,9 @@ export function useInbox(ctx = {}) {
       captureInput.value = '';
       captureMediaId.value = null;
       await loadInbox();
+      if ((destination?.kind === 'calendar' || destination?.kind === 'todo') && ctx.loadPersonalOps) {
+        await ctx.loadPersonalOps();
+      }
     } catch (err) {
       console.error('Failed to capture spark:', err);
     } finally {
@@ -274,6 +281,9 @@ export function useInbox(ctx = {}) {
         }
       }
       await loadInbox();
+      if ((destination?.kind === 'calendar' || destination?.kind === 'todo') && ctx.loadPersonalOps) {
+        await ctx.loadPersonalOps();
+      }
     } catch (err) {
       console.error('Failed to manually set destination:', err);
     } finally {
@@ -337,7 +347,80 @@ export function useInbox(ctx = {}) {
     if (kernelBridge.syncHome) {
       void Promise.resolve(kernelBridge.syncHome()).catch(() => {});
     }
-    return { id: finalId, title: finalTitle };
+    async function convertToTodo(item, { projectId = null, projectTitle = null, dueAtMs = null } = {}) {
+    if (!available || !item?.id || !kernelBridge.inboxTriageSet) return null;
+    const rawText = String(item.content || item.content_ref || item.contentRef || '').trim();
+    const lines = rawText
+      .split('\n')
+      .map(l => l.trim())
+      .filter(Boolean);
+    const title = getSparkTitle(item) || String(projectTitle || item.destination_label || t('destTodo')).trim();
+    const notes = lines.length > 1 ? lines.slice(1).join('\n') : '';
+
+    const targetProjectId =
+      projectId !== null
+        ? projectId || null
+        : item.destination_kind === 'project_todo' && item.destination_ref_id
+          ? item.destination_ref_id
+          : null;
+    const targetLabel = String(
+      projectTitle ||
+        (targetProjectId && item.destination_label) ||
+        t('destTodo'),
+    ).trim();
+
+    inboxBusy.value = true;
+    try {
+      const triageRes = await kernelBridge.inboxTriageSet({
+        captureId: item.id,
+        destination: {
+          kind: 'todo',
+          refId: targetProjectId,
+          label: targetLabel,
+        },
+        projectId: targetProjectId,
+        dueAtMs: dueAtMs ?? null,
+        batchId: triageDraft.value?.id || null,
+        expectedVersion: item.triage_version || 0,
+      });
+
+      if (!triageRes?.todoCreated && kernelBridge.scheduleCreate && title) {
+        await kernelBridge.scheduleCreate({
+          id: `inbox-todo-${item.id}`,
+          projectId: targetProjectId,
+          taskId: null,
+          title,
+          kind: 'todo',
+          startAt: 0,
+          dueAtMs: dueAtMs ?? null,
+          reminderAt: null,
+          notes,
+        });
+      }
+
+      if (triageDraft.value?.batch?.suggestions) {
+        for (const sugg of triageDraft.value.batch.suggestions) {
+          if (Array.isArray(sugg.spark_ids) && sugg.spark_ids.includes(item.id)) {
+            sugg._applied = true;
+            sugg._appliedLabel = targetLabel;
+          }
+        }
+      }
+
+      await loadInbox();
+      if (ctx.loadPersonalOps) {
+        await ctx.loadPersonalOps();
+      }
+      return triageRes;
+    } catch (err) {
+      console.error('Failed to convert inbox spark to todo:', err);
+      throw err;
+    } finally {
+      inboxBusy.value = false;
+    }
+  }
+
+  return { id: finalId, title: finalTitle };
   }
 
   async function setItemResolution(captureId, resolutionStatus, resolutionNote = null) {
@@ -346,6 +429,9 @@ export function useInbox(ctx = {}) {
     try {
       await kernelBridge.inboxResolutionSet({ captureId, resolutionStatus, resolutionNote });
       await loadInbox();
+      if ((destination?.kind === 'calendar' || destination?.kind === 'todo') && ctx.loadPersonalOps) {
+        await ctx.loadPersonalOps();
+      }
     } catch (err) {
       console.error('Failed to update inbox resolution:', err);
     } finally {
@@ -385,6 +471,79 @@ export function useInbox(ctx = {}) {
     }
   }
 
+  async function convertToTodo(item, { projectId = null, projectTitle = null, dueAtMs = null } = {}) {
+    if (!available || !item?.id || !kernelBridge.inboxTriageSet) return null;
+    const rawText = String(item.content || item.content_ref || item.contentRef || '').trim();
+    const lines = rawText
+      .split('\n')
+      .map(l => l.trim())
+      .filter(Boolean);
+    const title = getSparkTitle(item) || String(projectTitle || item.destination_label || t('destTodo')).trim();
+    const notes = lines.length > 1 ? lines.slice(1).join('\n') : '';
+
+    const targetProjectId =
+      projectId !== null
+        ? projectId || null
+        : item.destination_kind === 'project_todo' && item.destination_ref_id
+          ? item.destination_ref_id
+          : null;
+    const targetLabel = String(
+      projectTitle ||
+        (targetProjectId && item.destination_label) ||
+        t('destTodo'),
+    ).trim();
+
+    inboxBusy.value = true;
+    try {
+      const triageRes = await kernelBridge.inboxTriageSet({
+        captureId: item.id,
+        destination: {
+          kind: 'todo',
+          refId: targetProjectId,
+          label: targetLabel,
+        },
+        projectId: targetProjectId,
+        dueAtMs: dueAtMs ?? null,
+        batchId: triageDraft.value?.id || null,
+        expectedVersion: item.triage_version || 0,
+      });
+
+      if (!triageRes?.todoCreated && kernelBridge.scheduleCreate && title) {
+        await kernelBridge.scheduleCreate({
+          id: `inbox-todo-${item.id}`,
+          projectId: targetProjectId,
+          taskId: null,
+          title,
+          kind: 'todo',
+          startAt: 0,
+          dueAtMs: dueAtMs ?? null,
+          reminderAt: null,
+          notes,
+        });
+      }
+
+      if (triageDraft.value?.batch?.suggestions) {
+        for (const sugg of triageDraft.value.batch.suggestions) {
+          if (Array.isArray(sugg.spark_ids) && sugg.spark_ids.includes(item.id)) {
+            sugg._applied = true;
+            sugg._appliedLabel = targetLabel;
+          }
+        }
+      }
+
+      await loadInbox();
+      if (ctx.loadPersonalOps) {
+        await ctx.loadPersonalOps();
+      }
+      return triageRes;
+    } catch (err) {
+      console.error('Failed to convert inbox spark to todo:', err);
+      throw err;
+    } finally {
+      inboxBusy.value = false;
+    }
+  }
+
   return {
     inboxItems,
     inboxBusy,
@@ -413,5 +572,6 @@ export function useInbox(ctx = {}) {
     setItemResolution,
     updateItemContent,
     checkImplemented,
+    convertToTodo,
   };
 }
