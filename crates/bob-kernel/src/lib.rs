@@ -44,3 +44,4 @@ pub mod spark_inbox;
 pub mod kb_search;
 pub mod assistant_context;
 pub mod bot_todos;
+pub mod archive;

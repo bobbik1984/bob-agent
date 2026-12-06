@@ -1304,6 +1304,7 @@ async function handleSendTestApprovalNotification() {
             ref="devicePanel"
             v-if="sessionId"
             :paired="devicePaired"
+            :online-state="onlineState"
             @changed="reload"
             @connected="
               settingsOpen = false;

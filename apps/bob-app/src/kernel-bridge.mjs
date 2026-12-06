@@ -439,5 +439,11 @@ export function createKernelBridge(invoke, isAvailable) {
     pushSubscribe: subscription => call('app_push_subscribe', { subscription }),
     pushStatus: () => call('app_push_status', {}),
     pushTest: () => call('app_push_test', {}),
+    localArchiveExport: (sourceLabel = null) =>
+      call('app_local_archive_export', { sourceLabel }),
+    remoteHomeImportArchive: (origin, sourceLabel = null) =>
+      call('app_remote_home_import_archive', { origin, sourceLabel }),
+    remoteHomeStream: (origin, payload = {}) =>
+      call('app_remote_home_stream', { origin, payload }),
   };
 }

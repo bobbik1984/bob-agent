@@ -4,6 +4,7 @@ import { isBobNodeRuntime } from '../http-bridge.mjs';
 import { loadClientState, saveClientState, chooseStartupConversation } from '../client-view-state.mjs';
 import { createLayoutState } from '../layout-mode.mjs';
 import { kernelBridge } from '../native-bridge.mjs';
+import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
 import { createSendController } from '../send-controller.mjs';
 import {
   createExecutionController,
@@ -1477,7 +1478,8 @@ async function send() {
     pendingOrganizeRequest || (organizePrompt && sentText.trim() === organizePrompt.trim()),
   );
   pendingOrganizeRequest = false;
-  if (!executionEnabled.value && !homeConfigured.value && !isOrganizeTurn) {
+  const isRemoteHomeMode = !browserClient && getHomeModeState().mode === HOME_MODE_REMOTE;
+  if (!executionEnabled.value && !homeConfigured.value && !isOrganizeTurn && !isRemoteHomeMode) {
     fault.value = 'sendNotConfigured';
     input.value?.focus();
     return;
@@ -1507,7 +1509,7 @@ async function send() {
         request_id: receipt.request_id,
         role: 'user',
         content: sentText,
-        send_state: 'local_saved',
+        send_state: receipt.offline_queued ? 'queued_offline' : 'local_saved',
         created_at: Date.now(),
       };
       locallyAccepted.set(message.id, message);
@@ -1516,13 +1518,13 @@ async function send() {
     draft.value = controller.snapshot().draft;
     await nextTick();
     input.value?.focus();
-    if (receipt && shouldExecute) {
+    if (receipt && shouldExecute && !receipt.offline_queued) {
       dispatchPending.value = true;
       executionFault.value = null;
       try {
         const execution = isOrganizeTurn && typeof kernelBridge.assistantExecute === 'function'
           ? await kernelBridge.assistantExecute(receipt.request_id)
-          : (browserClient && sessionId.value === assistantConversationId.value && directProviderEnabled.value
+          : (((browserClient && directProviderEnabled.value) || isRemoteHomeMode) && sessionId.value === assistantConversationId.value
               ? (typeof ctx.jarvisHome?.runJarvisTurn === 'function'
                   ? await ctx.jarvisHome.runJarvisTurn({ sessionId: sessionId.value, requestId: receipt.request_id, messageId: receipt.message_id, content: sentText })
                   : await kernelBridge.assistantExecute(receipt.request_id))

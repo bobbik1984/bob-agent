@@ -950,6 +950,16 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
                 "pending_sync_count": pending_sync_count,
             }))
         }
+        "app_home_archive_import" => {
+            let bundle_val = args.get("bundle").unwrap_or(args);
+            let bundle: bob_kernel::archive::LocalArchiveBundle =
+                serde_json::from_value(bundle_val.clone()).map_err(|_| "ARCHIVE_BUNDLE_INVALID")?;
+            let report = ctx
+                .app
+                .import_local_archive(&bundle, at)
+                .map_err(|_| "ARCHIVE_IMPORT_FAILED")?;
+            serde_json::to_value(report).map_err(|_| "ARCHIVE_IMPORT_FAILED")
+        }
         "app_schedule_create" => {
             let id = args.get("id").and_then(Value::as_str).ok_or("SCHEDULE_CREATE_FAILED")?;
             let project_id = args
@@ -2774,6 +2784,7 @@ pub fn handle_client_v1_http(
             json!({
                 "protocol_version": "client-v1",
                 "version": "client-v1",
+                "node_role": "home",
                 "server_instance_id": ctx.online.server_instance_id,
                 "credential_id": cred_id,
                 "grants": grants,
@@ -2788,7 +2799,10 @@ pub fn handle_client_v1_http(
                     "artifacts": true,
                     "parent_revision": true,
                     "review": true,
-                    "persistent_execution": true
+                    "persistent_execution": true,
+                    "jarvis_home": true,
+                    "rpc_bearer": true,
+                    "jarvis_stream": true
                 }
             }),
         );
@@ -3716,6 +3730,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     "app_routines_list"|"app_routine_save"|"app_routine_trial"|"app_routine_toggle"|"app_routine_delete"|"app_routine_drafts_list"|
                     "app_push_vapid_public_key"|"app_push_subscribe"|"app_push_status"|"app_push_test"|"app_proactivity_get"|"app_proactivity_set"|"app_morning_brief"|"app_dream_run"|"app_kb_search"|
                     "app_browser_sessions_list"|"app_browser_session_open"|"app_browser_session_clear"|"app_browser_takeover_complete"|"app_browser_takeover_save_routine"|
+                    "app_home_archive_import"|"app_personal_snapshot"|"app_note_upsert"|"app_decision_record"|
                     "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")),
                 Err(_) => false,
             };
@@ -4823,9 +4838,13 @@ mod tests {
             None,
         );
         assert_eq!(status, 200);
+        assert_eq!(v1_caps["node_role"], json!("home"));
         assert_eq!(v1_caps["capabilities"]["submit"], json!(true));
         assert_eq!(v1_caps["capabilities"]["parent_revision"], json!(true));
         assert_eq!(v1_caps["capabilities"]["review"], json!(true));
+        assert_eq!(v1_caps["capabilities"]["jarvis_home"], json!(true));
+        assert_eq!(v1_caps["capabilities"]["rpc_bearer"], json!(true));
+        assert_eq!(v1_caps["capabilities"]["jarvis_stream"], json!(true));
 
         // Explicit first operation: catalog refresh must not invent a V1.
         let (status, first_op) = http_request(
@@ -4917,6 +4936,103 @@ mod tests {
         );
         assert_eq!(status_after, 401);
         assert_eq!(err_after["code"], json!("CLIENT_TOKEN_REVOKED"));
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn wp_h1_2_home_archive_import_http_is_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let server = spawn_node_server(BobNodeConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            data_dir: dir.path().to_path_buf(),
+            static_dir: None,
+            legacy_db_path: None,
+        })
+        .expect("spawn server");
+
+        let (status, pair_res) = http_request(
+            server.local_addr,
+            "POST",
+            "/api/client/v1/pairings",
+            None,
+            Some(r#"{"device_name":"Pixel 8"}"#),
+        );
+        assert_eq!(status, 201);
+        let user_code = pair_res["user_code"].as_str().unwrap().to_owned();
+
+        let (status, ex_res) = http_request(
+            server.local_addr,
+            "POST",
+            "/api/client/v1/pairings/exchange",
+            None,
+            Some(&json!({ "code": user_code }).to_string()),
+        );
+        assert_eq!(status, 200);
+        let token = ex_res["access_token"].as_str().unwrap().to_owned();
+
+        let bundle_payload = json!({
+            "bundle": {
+                "schema_version": bob_kernel::archive::LOCAL_ARCHIVE_SCHEMA,
+                "source_device_id": "mobile-pixel-8",
+                "source_label": "Pixel 8",
+                "exported_at": 1762000000000_i64,
+                "schedules": [{
+                    "id": "mob-sch-1",
+                    "title": "Follow up contract",
+                    "kind": "todo",
+                    "start_at": 1762086400000_i64,
+                    "status": "scheduled",
+                    "notes": "From mobile"
+                }],
+                "notes": [{
+                    "id": "mob-note-1",
+                    "title": "Meeting idea",
+                    "body_markdown": "Draft agenda",
+                    "tags": ["mobile"]
+                }],
+                "captures": [{
+                    "id": "mob-cap-1",
+                    "content_ref": "Quick spark offline",
+                    "created_at": 1762000005000_i64
+                }],
+                "conversations": [{
+                    "id": "mob-conv-1",
+                    "title": "Offline chat",
+                    "messages": [{
+                        "id": "mob-msg-1",
+                        "role": "user",
+                        "content": "Summarize options",
+                        "created_at": 1762000006000_i64
+                    }]
+                }]
+            }
+        });
+
+        let (status1, res1) = http_request(
+            server.local_addr,
+            "POST",
+            "/api/rpc/app_home_archive_import",
+            Some(&token),
+            Some(&bundle_payload.to_string()),
+        );
+        assert_eq!(status1, 200);
+        assert_eq!(res1["ok"], json!(true));
+        assert_eq!(res1["result"]["total_imported"], json!(4));
+        assert_eq!(res1["result"]["total_skipped"], json!(0));
+        assert_eq!(res1["result"]["messages_imported"], json!(1));
+
+        let (status2, res2) = http_request(
+            server.local_addr,
+            "POST",
+            "/api/rpc/app_home_archive_import",
+            Some(&token),
+            Some(&bundle_payload.to_string()),
+        );
+        assert_eq!(status2, 200);
+        assert_eq!(res2["ok"], json!(true));
+        assert_eq!(res2["result"]["total_imported"], json!(0));
+        assert_eq!(res2["result"]["total_skipped"], json!(4));
 
         server.shutdown();
     }

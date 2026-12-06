@@ -4874,3 +4874,469 @@ pub(crate) async fn app_node_connect<R: Runtime>(
   "mobileQr": connected.get("mobileQr").cloned().unwrap_or(Value::Null),
  }))
 }
+
+pub(crate) fn is_remote_home_command_allowed(command: &str) -> bool {
+    let cmd = command.trim();
+    if cmd.is_empty()
+        || !cmd
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return false;
+    }
+    if matches!(
+        cmd,
+        "app_system_bar_appearance"
+            | "app_scan_pairing_code"
+            | "app_remote_home_rpc"
+            | "app_node_discover"
+            | "app_node_connect"
+            | "app_local_archive_export"
+            | "app_remote_home_import_archive"
+            | "app_remote_home_stream"
+    ) || cmd.starts_with("app_security_lock_")
+        || cmd.starts_with("app_pairing_")
+        || cmd.starts_with("app_remote_node_")
+        || cmd.starts_with("app_online_")
+        || cmd.starts_with("app_model_hub_")
+    {
+        return false;
+    }
+
+    matches!(
+        cmd,
+        "app_bootstrap"
+            | "app_catalog"
+            | "app_history"
+            | "app_readiness"
+            | "app_accept"
+            | "app_prewarm"
+            | "app_personal_snapshot"
+            | "app_home_archive_import"
+            | "app_kb_search"
+            | "app_morning_brief"
+            | "app_dream_run"
+            | "app_paired_session_setup"
+    ) || cmd.starts_with("app_assistant_")
+        || cmd.starts_with("app_jarvis_")
+        || cmd.starts_with("app_schedule_")
+        || cmd.starts_with("app_note_")
+        || cmd.starts_with("app_decision_")
+        || cmd.starts_with("app_capture_")
+        || cmd.starts_with("app_inbox_")
+        || cmd.starts_with("app_memory_")
+        || cmd.starts_with("app_routine_")
+        || cmd.starts_with("app_routines_")
+        || cmd.starts_with("app_feature_")
+        || cmd.starts_with("app_features_")
+        || cmd.starts_with("app_chief_")
+        || cmd.starts_with("app_proactivity_")
+        || cmd.starts_with("app_project_")
+        || cmd.starts_with("app_conversation_")
+        || cmd.starts_with("app_browser_")
+        || cmd.starts_with("app_dsh_")
+        || cmd.starts_with("app_native_")
+        || cmd.starts_with("app_claude_")
+        || cmd.starts_with("app_context_")
+        || cmd.starts_with("app_subagent_")
+        || cmd.starts_with("app_harness_")
+        || cmd.starts_with("app_attachment_")
+        || cmd.starts_with("app_push_")
+        || cmd.starts_with("app_host_")
+}
+
+fn is_private_or_loopback_host_str(host_port: &str) -> bool {
+    let bare = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    }
+    .to_ascii_lowercase();
+    if bare == "localhost" || bare == "::1" {
+        return true;
+    }
+    let parts: Vec<&str> = bare.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let Ok(octets) = parts.into_iter().map(str::parse::<u8>).collect::<Result<Vec<_>, _>>() else {
+        return false;
+    };
+    let (a, b) = (octets[0], octets[1]);
+    a == 127
+        || a == 10
+        || (a == 192 && b == 168)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 100 && (64..=127).contains(&b))
+}
+
+fn validate_remote_home_origin(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('@')
+    {
+        return Err("REMOTE_HOME_ORIGIN_INVALID".to_owned());
+    }
+    let (is_http, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (false, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (true, r)
+    } else {
+        return Err("REMOTE_HOME_ORIGIN_INVALID".to_owned());
+    };
+    if rest.is_empty() || rest.contains('/') {
+        return Err("REMOTE_HOME_ORIGIN_INVALID".to_owned());
+    }
+    if is_http && !is_private_or_loopback_host_str(rest) {
+        return Err("ONLINE_HTTPS_REQUIRED".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[tauri::command]
+pub(crate) async fn app_remote_home_rpc<R: Runtime>(
+    host: AppHandle<R>,
+    origin: String,
+    command: String,
+    args: Option<Value>,
+) -> Result<Value, String> {
+    let burl = validate_remote_home_origin(&origin)?;
+    let cmd = command.trim();
+    if !is_remote_home_command_allowed(cmd) {
+        return Err("REMOTE_HOME_COMMAND_FORBIDDEN".to_owned());
+    }
+    let data_dir = host
+        .path()
+        .app_data_dir()
+        .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
+    let hub = load_hub_state(&data_dir);
+    let node_id = resolve_node_id(&hub, &burl);
+    let slot = remote_node_token_slot(&node_id);
+    let token = read_api_key(&host, &slot)
+        .await
+        .map_err(|_| "ONLINE_TOKEN_NOT_CONFIGURED".to_owned())?;
+    let clean_token = token.trim();
+    if clean_token.is_empty() {
+        return Err("ONLINE_TOKEN_NOT_CONFIGURED".to_owned());
+    }
+
+    let body = serde_json::to_string(&args.unwrap_or_else(|| json!({})))
+        .map_err(|_| "INVALID_JSON".to_owned())?;
+    let spec = ProviderRequestSpec {
+        url: format!("{burl}/api/rpc/{cmd}"),
+        headers: vec![
+            ("Authorization".to_owned(), format!("Bearer {clean_token}")),
+            ("X-Bob-Rpc".to_owned(), "1".to_owned()),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+            ("Accept".to_owned(), "application/json".to_owned()),
+        ],
+        body,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (status, raw) = execute_http_spec(Some(&host), spec, cancel, Duration::from_secs(60)).await?;
+    if status == 401 || status == 403 {
+        return Err("CLIENT_CREDENTIAL_INVALID".to_owned());
+    }
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let code = parsed
+            .get("error")
+            .or_else(|| parsed.get("code"))
+            .or_else(|| parsed.get("message"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("HTTP_{status}"));
+        return Err(code);
+    }
+    if let Some(ok) = parsed.get("ok").and_then(Value::as_bool) {
+        if !ok {
+            let err = parsed
+                .get("error")
+                .or_else(|| parsed.get("code"))
+                .and_then(Value::as_str)
+                .unwrap_or("RPC_FAILED");
+            return Err(err.to_owned());
+        }
+        return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
+    }
+    Ok(parsed)
+}
+
+pub(crate) fn parse_sse_json_events(raw: &str) -> Vec<Value> {
+    let normalized = raw.replace("\r\n", "\n");
+    let mut events = Vec::new();
+    for block in normalized.split("\n\n") {
+        let mut buffered_multiline = String::new();
+        for line in block.lines() {
+            let trimmed = line.trim();
+            if let Some(payload) = trimmed.strip_prefix("data:") {
+                let data = payload.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(data) {
+                    events.push(val);
+                    buffered_multiline.clear();
+                } else {
+                    if !buffered_multiline.is_empty() {
+                        buffered_multiline.push('\n');
+                    }
+                    buffered_multiline.push_str(data);
+                }
+            }
+        }
+        if !buffered_multiline.is_empty() {
+            if let Ok(val) = serde_json::from_str::<Value>(&buffered_multiline) {
+                events.push(val);
+            }
+        }
+    }
+    events
+}
+
+#[tauri::command]
+pub(crate) async fn app_local_archive_export(
+    state: State<'_, AppState>,
+    source_label: Option<String>,
+) -> Result<Value, String> {
+    let label = source_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Mobile Device")
+        .to_owned();
+    let exported_at = now().unwrap_or(1);
+    let bundle = with_app(&state.0, |app| {
+        app.export_local_archive("", &label, exported_at)
+            .map_err(|_| "LOCAL_ARCHIVE_EXPORT_FAILED")
+    })?;
+    serde_json::to_value(bundle).map_err(|_| "LOCAL_ARCHIVE_EXPORT_FAILED".to_owned())
+}
+
+#[tauri::command]
+pub(crate) async fn app_remote_home_import_archive<R: Runtime>(
+    host: AppHandle<R>,
+    state: State<'_, AppState>,
+    origin: String,
+    source_label: Option<String>,
+) -> Result<Value, String> {
+    let burl = validate_remote_home_origin(&origin)?;
+    let data_dir = host
+        .path()
+        .app_data_dir()
+        .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
+    let hub = load_hub_state(&data_dir);
+    let node_id = resolve_node_id(&hub, &burl);
+    let slot = remote_node_token_slot(&node_id);
+    let token = read_api_key(&host, &slot)
+        .await
+        .map_err(|_| "ONLINE_TOKEN_NOT_CONFIGURED".to_owned())?;
+    let clean_token = token.trim();
+    if clean_token.is_empty() {
+        return Err("ONLINE_TOKEN_NOT_CONFIGURED".to_owned());
+    }
+
+    let label = source_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Mobile Device")
+        .to_owned();
+    let exported_at = now().unwrap_or(1);
+    let bundle = with_app(&state.0, |app| {
+        app.export_local_archive("", &label, exported_at)
+            .map_err(|_| "LOCAL_ARCHIVE_EXPORT_FAILED")
+    })?;
+
+    let body = serde_json::to_string(&json!({ "bundle": bundle }))
+        .map_err(|_| "INVALID_JSON".to_owned())?;
+    let spec = ProviderRequestSpec {
+        url: format!("{burl}/api/rpc/app_home_archive_import"),
+        headers: vec![
+            ("Authorization".to_owned(), format!("Bearer {clean_token}")),
+            ("X-Bob-Rpc".to_owned(), "1".to_owned()),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+            ("Accept".to_owned(), "application/json".to_owned()),
+        ],
+        body,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (status, raw) = execute_http_spec(Some(&host), spec, cancel, Duration::from_secs(60)).await?;
+    if status == 401 || status == 403 {
+        return Err("CLIENT_CREDENTIAL_INVALID".to_owned());
+    }
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    if !(200..300).contains(&status) {
+        let code = parsed
+            .get("error")
+            .or_else(|| parsed.get("code"))
+            .or_else(|| parsed.get("message"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("HTTP_{status}"));
+        return Err(code);
+    }
+    if parsed.get("ok").and_then(Value::as_bool) == Some(false) {
+        let err = parsed
+            .get("error")
+            .or_else(|| parsed.get("code"))
+            .and_then(Value::as_str)
+            .unwrap_or("ARCHIVE_IMPORT_FAILED");
+        return Err(err.to_owned());
+    }
+    let report = parsed.get("result").cloned().unwrap_or(parsed);
+    Ok(json!({ "ok": true, "report": report }))
+}
+
+#[tauri::command]
+pub(crate) async fn app_remote_home_stream<R: Runtime>(
+    host: AppHandle<R>,
+    origin: String,
+    payload: Value,
+) -> Result<Value, String> {
+    let burl = validate_remote_home_origin(&origin)?;
+    let data_dir = host
+        .path()
+        .app_data_dir()
+        .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
+    let hub = load_hub_state(&data_dir);
+    let node_id = resolve_node_id(&hub, &burl);
+    let slot = remote_node_token_slot(&node_id);
+    let token = read_api_key(&host, &slot)
+        .await
+        .map_err(|_| "ONLINE_TOKEN_NOT_CONFIGURED".to_owned())?;
+    let clean_token = token.trim();
+    if clean_token.is_empty() {
+        return Err("ONLINE_TOKEN_NOT_CONFIGURED".to_owned());
+    }
+
+    let body = serde_json::to_string(&payload).map_err(|_| "INVALID_JSON".to_owned())?;
+    let spec = ProviderRequestSpec {
+        url: format!("{burl}/api/jarvis/v1/stream"),
+        headers: vec![
+            ("Authorization".to_owned(), format!("Bearer {clean_token}")),
+            ("X-Bob-Rpc".to_owned(), "1".to_owned()),
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+            ("Accept".to_owned(), "text/event-stream".to_owned()),
+        ],
+        body,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (status, raw) = execute_http_spec(Some(&host), spec, cancel, Duration::from_secs(120)).await?;
+    if status == 401 || status == 403 {
+        return Err("CLIENT_CREDENTIAL_INVALID".to_owned());
+    }
+    if !(200..300).contains(&status) {
+        let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let code = parsed
+            .get("error")
+            .or_else(|| parsed.get("code"))
+            .or_else(|| parsed.get("message"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("HTTP_{status}"));
+        return Err(code);
+    }
+
+    let events = parse_sse_json_events(&raw);
+    let done = events
+        .iter()
+        .rev()
+        .find(|ev| {
+            ev.get("type").and_then(Value::as_str) == Some("done")
+                || ev.get("event").and_then(Value::as_str) == Some("done")
+        })
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    Ok(json!({
+        "ok": true,
+        "events": events,
+        "done": done,
+    }))
+}
+
+#[cfg(test)]
+mod remote_home_tests {
+    use super::*;
+
+    #[test]
+    fn remote_home_command_allowlist_protects_local_device_and_vault() {
+        for allowed in [
+            "app_jarvis_chat",
+            "app_bootstrap",
+            "app_catalog",
+            "app_schedule_create",
+            "app_inbox_triage_draft",
+            "app_memory_forget",
+            "app_chief_orders_list",
+            "app_personal_snapshot",
+            "app_home_archive_import",
+            "app_note_upsert",
+            "app_decision_record",
+        ] {
+            assert!(
+                is_remote_home_command_allowed(allowed),
+                "{allowed} should be allowed for remote home"
+            );
+        }
+
+        for denied in [
+            "app_remote_node_save",
+            "app_remote_node_delete",
+            "app_security_lock_set",
+            "app_security_lock_unlock",
+            "app_pairing_finish",
+            "app_pairing_enable_home",
+            "app_model_hub_get",
+            "app_online_sync",
+            "app_remote_home_rpc",
+            "app_local_archive_export",
+            "app_remote_home_import_archive",
+            "app_remote_home_stream",
+            "app_node_discover",
+            "app_node_connect",
+            "app_system_bar_appearance",
+            "../etc/passwd",
+            "",
+        ] {
+            assert!(
+                !is_remote_home_command_allowed(denied),
+                "{denied} must stay strictly local"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_remote_home_origin_accepts_https_and_private_http_only() {
+        assert_eq!(
+            validate_remote_home_origin("https://bob-online.bobbik.org/").unwrap(),
+            "https://bob-online.bobbik.org"
+        );
+        assert_eq!(
+            validate_remote_home_origin("http://127.0.0.1:53020").unwrap(),
+            "http://127.0.0.1:53020"
+        );
+        assert_eq!(
+            validate_remote_home_origin("http://100.64.0.6:53020").unwrap(),
+            "http://100.64.0.6:53020"
+        );
+        assert!(validate_remote_home_origin("http://bob-online.bobbik.org").is_err());
+        assert!(validate_remote_home_origin("https://bob-online.bobbik.org/api").is_err());
+        assert!(validate_remote_home_origin("https://user@bob-online.bobbik.org").is_err());
+    }
+
+    #[test]
+    fn parse_sse_json_events_extracts_delta_and_done_events() {
+        let raw = "data: {\"type\":\"text_delta\",\"text\":\"Hello\"}\n\ndata: {\"type\":\"done\",\"message_id\":\"m1\",\"ok\":true}\n\ndata: [DONE]\n\n";
+        let events = parse_sse_json_events(raw);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], json!("text_delta"));
+        assert_eq!(events[0]["text"], json!("Hello"));
+        assert_eq!(events[1]["type"], json!("done"));
+        assert_eq!(events[1]["message_id"], json!("m1"));
+    }
+}

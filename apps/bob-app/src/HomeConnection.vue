@@ -2,7 +2,8 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {readingCache,connectionPrefix} from './reading-cache.mjs';
-import { kernelBridge } from './native-bridge.mjs';
+import { kernelBridge, flushActiveRemoteHomeOutbox } from './native-bridge.mjs';
+import { listRemoteHomeOutbox, subscribeRemoteHomeOutbox } from './remote-home-outbox.mjs';
 import { isBobNodeRuntime } from './http-bridge.mjs';
 import PairingQr from './PairingQr.vue';
 import ManualPairing from './ManualPairing.vue';
@@ -15,11 +16,133 @@ import NodeToolSettings from './NodeToolSettings.vue';
 const addNode = ref(false);
 const webScannerOpen = ref(false);
 import { createPairingScanController } from './pairing-scan-controller.mjs';
+import {
+  dismissRemoteHomePrompt,
+  getHomeModeState,
+  HOME_MODE_REMOTE,
+  markRemoteHomeImportCompleted,
+  MIGRATION_IMPORTED,
+  MIGRATION_KEEP_LOCAL,
+  MIGRATION_PENDING_IMPORT,
+  shouldPromptRemoteHomeSwitch,
+  subscribeHomeMode,
+  switchToRemoteHome,
+  switchToStandalone,
+} from './home-mode.mjs';
 
 const { t } = useI18n();
 const emit = defineEmits(['changed', 'connected']);
 const browserClient = isBobNodeRuntime();
-const props = defineProps({ paired: { type: Boolean, default: false } });
+const props = defineProps({
+  paired: { type: Boolean, default: false },
+  onlineState: { type: Object, default: () => ({}) },
+});
+const homeMode = ref(getHomeModeState());
+const migrationChoice = ref(MIGRATION_KEEP_LOCAL);
+const homeModeError = ref('');
+const homeModeBusy = ref(false);
+const outboxItems = ref(listRemoteHomeOutbox());
+const outboxFlushing = ref(false);
+const outboxNotice = ref('');
+const pendingOutboxCount = computed(() => {
+  const origin = homeMode.value.remoteOrigin;
+  if (!origin) return 0;
+  return outboxItems.value.filter(item => item.origin === origin).length;
+});
+let stopHomeModeSub = null;
+let stopOutboxSub = null;
+
+const showRemoteHomePrompt = computed(() =>
+  shouldPromptRemoteHomeSwitch({
+    isWebRuntime: browserClient,
+    currentMode: homeMode.value.mode,
+    remoteOrigin: props.onlineState?.origin || '',
+    capabilities: props.onlineState?.capabilities || null,
+    connected: Boolean(props.onlineState?.connected),
+    dismissedOrigins: homeMode.value.dismissedOrigins || [],
+  }),
+);
+
+async function handleImportLocalArchiveNow() {
+  const targetOrigin = homeMode.value.remoteOrigin || props.onlineState?.origin || '';
+  if (!targetOrigin || typeof kernelBridge.remoteHomeImportArchive !== 'function') return;
+  homeModeBusy.value = true;
+  homeModeError.value = '';
+  try {
+    const res = await kernelBridge.remoteHomeImportArchive(targetOrigin, homeMode.value.remoteLabel || null);
+    homeMode.value = markRemoteHomeImportCompleted(res?.report || res);
+    emit('changed');
+  } catch (err) {
+    homeModeError.value = String(err?.message || err || 'ARCHIVE_IMPORT_FAILED');
+  } finally {
+    homeModeBusy.value = false;
+  }
+}
+
+async function handleSwitchToRemoteHome() {
+  homeModeError.value = '';
+  try {
+    const matchedNode = (connections.value || []).find(
+      n => (n.baseUrl || n.url || '').replace(/\/+$/g, '') === String(props.onlineState?.origin || '').replace(/\/+$/g, ''),
+    );
+    homeMode.value = switchToRemoteHome({
+      origin: props.onlineState?.origin || '',
+      label: matchedNode?.label || matchedNode?.name || props.onlineState?.origin || '',
+      nodeId: matchedNode?.id || null,
+      migrationChoice: migrationChoice.value,
+    });
+    if (
+      migrationChoice.value === MIGRATION_PENDING_IMPORT &&
+      typeof kernelBridge.remoteHomeImportArchive === 'function'
+    ) {
+      await handleImportLocalArchiveNow();
+      return;
+    }
+    emit('changed');
+  } catch (err) {
+    homeModeError.value = String(err?.message || err || 'REMOTE_HOME_SWITCH_FAILED');
+  }
+}
+
+function handleDismissRemoteHomePrompt() {
+  homeModeError.value = '';
+  try {
+    homeMode.value = dismissRemoteHomePrompt(props.onlineState?.origin || '');
+  } catch {}
+}
+
+function handleSwitchToStandalone() {
+  homeModeError.value = '';
+  outboxNotice.value = '';
+  homeMode.value = switchToStandalone();
+  emit('changed');
+}
+
+async function handleFlushOutboxNow() {
+  if (outboxFlushing.value) return;
+  outboxFlushing.value = true;
+  homeModeError.value = '';
+  outboxNotice.value = '';
+  try {
+    const res = await flushActiveRemoteHomeOutbox();
+    outboxItems.value = listRemoteHomeOutbox();
+    if (res?.lastError && res?.remaining > 0) {
+      homeModeError.value = res.lastError;
+    } else {
+      outboxNotice.value = t('homeModeFlushOutboxDone', {
+        flushed: res?.flushed ?? 0,
+        remaining: res?.remaining ?? 0,
+      });
+    }
+    if (res?.flushed > 0) {
+      emit('changed');
+    }
+  } catch (err) {
+    homeModeError.value = String(err?.message || err || 'OUTBOX_FLUSH_FAILED');
+  } finally {
+    outboxFlushing.value = false;
+  }
+}
 const paired = computed(() =>
   ['connected', 'enabled'].includes(status.value?.state),
 );
@@ -279,6 +402,12 @@ async function syncNow() {
 }
 
 onMounted(async () => {
+  stopHomeModeSub = subscribeHomeMode(next => {
+    homeMode.value = next;
+  });
+  stopOutboxSub = subscribeRemoteHomeOutbox(items => {
+    outboxItems.value = items;
+  });
   await loadConnections();
   try {
     const caps = await kernelBridge.pairingCapabilities();
@@ -299,6 +428,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true;
+  if (stopHomeModeSub) stopHomeModeSub();
+  if (stopOutboxSub) stopOutboxSub();
   if (poll) clearInterval(poll);
   invitation.value = null;
 });
@@ -306,6 +437,92 @@ onUnmounted(() => {
 
 <template>
   <div class="home-connection">
+    <section v-if="!browserClient" class="hub-card home-mode-card" :aria-label="t('homeModeTitle')">
+      <div class="hub-card-header">
+        <h3>{{ t('homeModeTitle') }}</h3>
+        <span class="device-status-pill">
+          {{ homeMode.mode === HOME_MODE_REMOTE ? t('homeModeRemoteBadge') : t('homeModeStandaloneBadge') }}
+        </span>
+      </div>
+      <p v-if="homeMode.mode === HOME_MODE_REMOTE" class="view-card-desc">
+        {{ t('homeModeActiveRemoteDesc', { origin: homeMode.remoteOrigin || '' }) }}
+      </p>
+      <p v-else class="view-card-desc">
+        {{ t('homeModeActiveStandaloneDesc') }}
+      </p>
+      <p class="view-card-desc">{{ t('homeModeCredentialBoundaryDesc') }}</p>
+
+      <div v-if="showRemoteHomePrompt" class="home-mode-prompt" role="region" :aria-label="t('homeModePromptTitle')">
+        <p class="home-mode-prompt-title">{{ t('homeModePromptTitle') }}</p>
+        <p class="view-card-desc">{{ t('homeModePromptDesc', { origin: onlineState?.origin || '' }) }}</p>
+        <div class="home-mode-migration-options">
+          <label class="home-mode-radio">
+            <input type="radio" name="homeModeMigration" :value="MIGRATION_KEEP_LOCAL" v-model="migrationChoice" />
+            <span>{{ t('homeModeMigrationKeepLocal') }}</span>
+          </label>
+          <label class="home-mode-radio">
+            <input type="radio" name="homeModeMigration" :value="MIGRATION_PENDING_IMPORT" v-model="migrationChoice" />
+            <span>{{ t('homeModeMigrationPendingImport') }}</span>
+          </label>
+        </div>
+        <div class="provider-actions">
+          <button type="button" class="primary-action-btn" @click="handleSwitchToRemoteHome">
+            {{ t('homeModeSwitchToRemoteBtn') }}
+          </button>
+          <button type="button" class="mini-ghost-btn" @click="handleDismissRemoteHomePrompt">
+            {{ t('homeModeStayStandaloneBtn') }}
+          </button>
+        </div>
+      </div>
+
+      <div v-else-if="homeMode.mode === HOME_MODE_REMOTE" class="home-mode-remote-footer">
+        <p v-if="homeMode.migrationChoice === MIGRATION_IMPORTED" class="view-card-desc">
+          {{
+            t('homeModeImportDoneNote', {
+              imported: homeMode.lastImportReport?.total_imported ?? 0,
+              skipped: homeMode.lastImportReport?.total_skipped ?? 0,
+            })
+          }}
+        </p>
+        <p v-else class="view-card-desc">
+          {{
+            homeMode.migrationChoice === MIGRATION_PENDING_IMPORT
+              ? t('homeModeMigrationPendingNote')
+              : t('homeModeMigrationKeepLocalNote')
+          }}
+        </p>
+        <p v-if="pendingOutboxCount > 0" class="view-card-desc">
+          {{ t('homeModeOutboxPendingNote', { count: pendingOutboxCount }) }}
+        </p>
+        <p v-if="outboxNotice" role="status" class="view-card-desc">{{ outboxNotice }}</p>
+        <div class="provider-actions">
+          <button
+            v-if="pendingOutboxCount > 0"
+            type="button"
+            class="primary-action-btn"
+            :disabled="outboxFlushing || homeModeBusy"
+            @click="handleFlushOutboxNow"
+          >
+            {{ outboxFlushing ? t('homeModeFlushingOutboxBtn') : t('homeModeFlushOutboxBtn') }}
+          </button>
+          <button
+            v-if="homeMode.migrationChoice === MIGRATION_PENDING_IMPORT"
+            type="button"
+            class="primary-action-btn"
+            :disabled="homeModeBusy"
+            @click="handleImportLocalArchiveNow"
+          >
+            {{ homeModeBusy ? t('homeModeImportingBtn') : t('homeModeImportNowBtn') }}
+          </button>
+          <button type="button" class="mini-ghost-btn" :disabled="homeModeBusy" @click="handleSwitchToStandalone">
+            {{ t('homeModeSwitchToStandaloneBtn') }}
+          </button>
+        </div>
+      </div>
+
+      <p v-if="homeModeError" role="alert" class="view-card-desc">{{ homeModeError }}</p>
+    </section>
+
     <section class="hub-card" :aria-label="t('connectionListTitle')">
       <div class="hub-card-header"><h3>{{ t('connectionListTitle') }}</h3><button type="button" @click="addNode=true">{{ t('connectionAdd') }}</button></div>
       <NodeToolSettings :global="true" />
@@ -495,6 +712,35 @@ onUnmounted(() => {
   display: grid;
   gap: 0.75rem;
   min-width: 0;
+}
+.home-mode-prompt {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--bg-secondary);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.home-mode-prompt-title {
+  margin: 0;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.home-mode-migration-options {
+  display: grid;
+  gap: 0.35rem;
+}
+.home-mode-radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.home-mode-remote-footer {
+  display: grid;
+  gap: 0.45rem;
 }
 .connection-pairing-details {
   min-width: 0;

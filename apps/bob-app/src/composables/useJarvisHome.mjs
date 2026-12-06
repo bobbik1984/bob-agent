@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue';
 import { isBobNodeRuntime, streamJarvisTurn } from '../http-bridge.mjs';
+import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
 
 const STORAGE_KEY = 'bob-jarvis-widgets-v1';
 export const MAX_FEATURE_STORAGE_BYTES = 8192;
@@ -939,6 +940,39 @@ export function useJarvisHome(ctx = {}) {
           const msg = String(streamErr?.message || '');
           if (!msg.includes('HTTP_404') && !msg.includes('NOT_FOUND')) {
             throw streamErr;
+          }
+        }
+      } else {
+        const hm = ctx.getHomeModeState ? ctx.getHomeModeState() : getHomeModeState();
+        if (
+          hm?.mode === HOME_MODE_REMOTE &&
+          hm?.remoteOrigin &&
+          typeof ctx.kernelBridge?.remoteHomeStream === 'function'
+        ) {
+          try {
+            const res = await ctx.kernelBridge.remoteHomeStream(hm.remoteOrigin, {
+              sessionId,
+              requestId,
+              messageId,
+              content,
+            });
+            const events = Array.isArray(res?.events) ? res.events : [];
+            for (const evt of events) {
+              handleStreamEvent(evt, { sessionId, requestId, messageId, content, onDelta });
+            }
+            const doneEvt =
+              res?.done && res.done !== null && typeof res.done === 'object' ? res.done : null;
+            return doneEvt || { id: requestId, ok: true };
+          } catch (remoteStreamErr) {
+            const rmsg = String(remoteStreamErr?.message || '');
+            if (
+              !rmsg.includes('HTTP_404') &&
+              !rmsg.includes('NOT_FOUND') &&
+              !rmsg.includes('HTTP_401') &&
+              !rmsg.includes('CLIENT_CREDENTIAL_INVALID')
+            ) {
+              throw remoteStreamErr;
+            }
           }
         }
       }
