@@ -24,6 +24,7 @@ pub mod push_channels;
 pub mod browser_ws;
 pub mod orchestration;
 mod quota_sync;
+mod external_todos;
 
 use bob_kernel::app::LocalApp;
 use bob_runtime::{now_millis, ModelHubRuntime, RuntimeCapabilityManifest};
@@ -916,10 +917,15 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
             serde_json::to_value(prefs).map_err(|_| "PREFERENCES_SAVE_FAILED")
         }
         "app_personal_snapshot" => {
-            let schedules = ctx
+            let local_schedules = ctx
                 .app
                 .list_schedule_items()
                 .map_err(|_| "PERSONAL_OPS_READ_FAILED")?;
+            let mut schedules: Vec<Value> = local_schedules
+                .into_iter()
+                .map(|s| serde_json::to_value(s).map_err(|_| "PERSONAL_OPS_READ_FAILED"))
+                .collect::<Result<Vec<_>, _>>()?;
+            schedules.extend(external_todos::fetch_external_schedules(&ctx.runtime.data_dir));
             let notes = ctx
                 .app
                 .list_notes(None)
@@ -995,8 +1001,12 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
             serde_json::to_value(created).map_err(|_| "SCHEDULE_CREATE_FAILED")
         }
         "app_schedule_edit" => {
+            let edit_id = args["id"].as_str().ok_or("SCHEDULE_UPDATE_FAILED")?;
+            if let Some(updated) = external_todos::update_external_schedule_edit(&ctx.runtime.data_dir, edit_id, args, at)? {
+                return Ok(updated);
+            }
             let old=ctx.app.list_schedule_items().map_err(|_|"SCHEDULE_UPDATE_FAILED")?.into_iter()
-                .find(|s|Some(s.id.as_str())==args["id"].as_str()).ok_or("SCHEDULE_UPDATE_FAILED")?;
+                .find(|s|s.id.as_str()==edit_id).ok_or("SCHEDULE_UPDATE_FAILED")?;
             let item = if old.kind=="todo" {
                 ctx.app.edit_todo_item_with_timing(&old.id,args["expectedVersion"].as_i64().ok_or("SCHEDULE_UPDATE_FAILED")?,
                     args["title"].as_str().ok_or("SCHEDULE_UPDATE_FAILED")?,
@@ -1019,6 +1029,9 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
                 .get("status")
                 .and_then(Value::as_str)
                 .ok_or("SCHEDULE_UPDATE_FAILED")?;
+            if let Some(updated) = external_todos::update_external_schedule_status(&ctx.runtime.data_dir, id, status, at)? {
+                return Ok(updated);
+            }
             let updated = ctx
                 .app
                 .update_schedule_status(id, status, at)
@@ -3730,7 +3743,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     "app_routines_list"|"app_routine_save"|"app_routine_trial"|"app_routine_toggle"|"app_routine_delete"|"app_routine_drafts_list"|
                     "app_push_vapid_public_key"|"app_push_subscribe"|"app_push_status"|"app_push_test"|"app_proactivity_get"|"app_proactivity_set"|"app_morning_brief"|"app_dream_run"|"app_kb_search"|
                     "app_browser_sessions_list"|"app_browser_session_open"|"app_browser_session_clear"|"app_browser_takeover_complete"|"app_browser_takeover_save_routine"|
-                    "app_home_archive_import"|"app_personal_snapshot"|"app_note_upsert"|"app_decision_record"|
+                    "app_home_archive_import"|"app_personal_snapshot"|"app_schedule_status"|"app_schedule_edit"|"app_note_upsert"|"app_decision_record"|
                     "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")),
                 Err(_) => false,
             };

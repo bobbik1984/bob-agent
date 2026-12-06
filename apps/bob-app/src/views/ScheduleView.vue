@@ -393,6 +393,15 @@ function isCancelled(item) {
   return item?.status === 'cancelled' || item?.status === 'canceled';
 }
 
+function isExternalTodo(item) {
+  return String(item?.id || '').startsWith('ext:');
+}
+
+function safeExternalUrl(raw) {
+  const s = String(raw || '').trim();
+  return /^https?:\/\/[^\s]+$/i.test(s) ? s : '';
+}
+
 function isTodoHighPriority(item) {
   return String(item?.priority || '').trim().toUpperCase() === 'P1';
 }
@@ -621,7 +630,7 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
         <header class="schedule-editor-header">
           <h3 id="schedule-editor-title">{{ t(editingItem ? 'scheduleEditTitle' : 'scheduleToggleNewBtn') }}</h3>
           <div class="schedule-editor-header-actions">
-            <button v-if="editingItem" type="button" class="mini-ghost-btn schedule-delete-btn" :disabled="saving" @click="deleteItem(editingItem)">{{ t('scheduleDeleteBtn') }}</button>
+            <button v-if="editingItem && !isExternalTodo(editingItem)" type="button" class="mini-ghost-btn schedule-delete-btn" :disabled="saving" @click="deleteItem(editingItem)">{{ t('scheduleDeleteBtn') }}</button>
             <button type="button" class="mini-ghost-btn" :disabled="saving" @click="closeEditor">{{ t('scheduleClose') }}</button>
           </div>
         </header>
@@ -972,8 +981,8 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
                     >
                       {{ todoRelativeLabel(item) }}
                     </span>
-                    <span v-if="item.project_id || item.source_label" class="todo-meta-chip">
-                      {{ item.project_id ? getProjectName(item.project_id) : item.source_label }}
+                    <span v-if="item.source_label || item.project_id" class="todo-meta-chip">
+                      {{ item.source_label || getProjectName(item.project_id) }}
                     </span>
                     <span v-if="todoMetaLine(item)" class="todo-meta-context">{{ todoMetaLine(item) }}</span>
                     <span v-if="item.notes" class="todo-meta-note">{{ item.notes }}</span>
@@ -988,8 +997,17 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
                   >
                     {{ t('todoPinTodayBtn') }}
                   </button>
+                  <a
+                    v-if="safeExternalUrl(item.external_url)"
+                    :href="safeExternalUrl(item.external_url)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="todo-link-btn"
+                  >
+                    {{ t('todoOpenExternalBtn') }}
+                  </a>
                   <button
-                    v-if="item.project_id"
+                    v-else-if="item.project_id"
                     type="button"
                     class="todo-link-btn"
                     @click="emit('open-project-todo', item)"
@@ -1032,8 +1050,8 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
                     v-if="item.project_id || item.source_label || todoMetaLine(item) || item.notes"
                     class="todo-row-meta"
                   >
-                    <span v-if="item.project_id || item.source_label" class="todo-meta-chip">
-                      {{ item.project_id ? getProjectName(item.project_id) : item.source_label }}
+                    <span v-if="item.source_label || item.project_id" class="todo-meta-chip">
+                      {{ item.source_label || getProjectName(item.project_id) }}
                     </span>
                     <span v-if="todoMetaLine(item)" class="todo-meta-context">{{ todoMetaLine(item) }}</span>
                     <span v-if="item.notes" class="todo-meta-note">{{ item.notes }}</span>
@@ -1048,6 +1066,15 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
                   >
                     {{ t('todoPinTodayBtn') }}
                   </button>
+                  <a
+                    v-if="safeExternalUrl(item.external_url)"
+                    :href="safeExternalUrl(item.external_url)"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="todo-link-btn"
+                  >
+                    {{ t('todoOpenExternalBtn') }}
+                  </a>
                 </div>
               </article>
             </div>
@@ -1153,7 +1180,7 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
 .todo-meta-context { color: var(--text-secondary); }
 .todo-meta-note { color: var(--text-tertiary); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; min-width: 0; flex: 1 1 8rem; }
 .todo-row-trailing { display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0; }
-.todo-pin-btn, .todo-link-btn { background: transparent; border: 1px solid var(--line); border-radius: var(--radius-btn); padding: 0.16rem 0.45rem; font-size: var(--text-2xs); color: var(--text-secondary); cursor: pointer; }
+.todo-pin-btn, .todo-link-btn { display: inline-flex; align-items: center; text-decoration: none; background: transparent; border: 1px solid var(--line); border-radius: var(--radius-btn); padding: 0.16rem 0.45rem; font-size: var(--text-2xs); color: var(--text-secondary); cursor: pointer; }
 .todo-pin-btn:hover, .todo-link-btn:hover { color: var(--accent-primary); border-color: var(--accent-primary); background: var(--accent-soft); }
 .todo-collapsible-bucket { margin-top: 0.6rem; }
 .todo-collapsible-bucket > summary { cursor: pointer; padding: 0.5rem 0.15rem; color: var(--text-secondary); font-size: var(--text-xs); font-weight: 600; }

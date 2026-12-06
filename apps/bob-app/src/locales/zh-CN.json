@@ -1377,5 +1377,6 @@
   "todoDateToday": "今天",
   "todoDateTomorrow": "明天",
   "todoPinTodayBtn": "设为今天",
-  "todoStatusInProgress": "进行中"
+  "todoStatusInProgress": "进行中",
+  "todoOpenExternalBtn": "原看板"
 }
