@@ -39,7 +39,7 @@
 - **单节点工具兼容与额度观测缺口**：
   - `X1T` Claude 官方 `statusLine` `rate_limits` 实时回调观测与持续展示验证；
   - 跨 Harness 工作区成果实际渲染（HTML 资源包 / 复杂 PDF / Office；其中 Office 依赖安装按用户指示暂缓）与不可变 `ArtifactVersion` 历史快照；
-  - 各节点既有外部工具限制跟踪：`VPS3` AGY（`1.2.16` 不支持 ACP）、`VPS3` DSH 尚未接线、`VPS2` Pi 模型未配置、`X1T` Claude 官方账号限制。
+  - 各节点既有外部工具限制跟踪：`VPS3` AGY 已升级至 `1.5.10`（原生支持 `agy acp` 与 `-p stream-json`，旧 `1.2.16` 限制已解除，待补实景 ACP 端到端验证）、`VPS3` DSH 尚未接线、`VPS2` Pi 模型未配置、`X1T` Claude 官方账号限制。
 - **设备多路径归并收尾**（见 [统一节点入口证据](evidence/2026-11-04-unified-node-entry.md)）：
   - 保留统一节点主路径与 Tailscale 备选路径分开健康探测，禁止换路径自动重发未知执行；旧专用入口在能力与关联迁移核对后再停用。
 
@@ -53,11 +53,11 @@
 
 ### 2.5 `WP-H1` 移动端「独立主脑 / 远端 Home 中枢」显式切换（`BOB-D-019`，2026-12-05 立项）
 - **基线回滚锚点**：`v1.0.2-pre-d019`（提交 `803d6ea`，详见 [基线快照证据](evidence/2026-12-05-baseline-before-bob-d019.md)）。
-- **进展与待实施范围（`WP-H1.1`～`WP-H1.3` 代码与 VPS2 Caddy 已完成，待合包部署与真机终验）**：
+- **进展与待实施范围（`WP-H1.1`～`WP-H1.3` 已随 `2d83346` 发布线上与 APK，待 Android 真机终验）**：
   - `[x]` `WP-H1.1`：已完成服务端 `/api/client/v1/capabilities` `node_role: "home"` 通告、`bob-app` Tauri 安全代理 `app_remote_home_rpc`（凭据严格不出 Keystore/Vault，按白名单拦截本机敏感命令）、整端 `Standalone` vs `Remote Home` 切换状态机与 Home 角色探测确认卡片（Worker 节点不触发）以及双语校验；
   - `[x]` `WP-H1.2`：已完成 `bob-kernel::archive` 零密钥导出（仅 `schedules`/`notes`/`captures`/`conversations`）与带来源幂等导入、`bob-node` `app_home_archive_import` 接口、Tauri `app_local_archive_export` / `app_remote_home_import_archive` / `app_remote_home_stream` SSE 代理、`useJarvisHome.mjs` 远端流式回放与回退、及 `HomeConnection.vue` 一键导入与统计回显；
   - `[x]` `WP-H1.3`（代码与网关路由）：已实现 `remote-home-outbox.mjs` 断网本地队列与幂等 FIFO 恢复同步（仅拦截网络超时/502–504，绝不缓存 401/403/400 或密钥）、`native-bridge.mjs` / `useChatSession.mjs` / `HomeConnection.vue` 离线暂存与手动/联网重连补传，以及 VPS2 Caddy `/api/jarvis/v1/*` Bearer 鉴权放行与线上 `401` 实测；
-  - `[/]` **待用户确认发版与真机终验**：待授权推送主干并经 `scripts/deploy-bob-online.py` 升级 VPS2 运行时（以启用 `app_home_archive_import` 与 `node_role: "home"` 通告），及 Android 真机端到端验收。
+  - `[/]` **发布与真机终验**：已于 2026-12-06 将 `2d83346` 部署至 VPS2 `bob-online.bobbik.org`（`pid: 1240413`）并完成 GitHub Actions 签名 APK 打包（`Run 47602147804`，本地校验落盘 `dist-release/Bob-1.0.2-2d83346.apk`）；剩余 **Android 真机端到端验收**待在设备安装后实测。
 
 ---
 
