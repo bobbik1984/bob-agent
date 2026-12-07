@@ -8,7 +8,8 @@ test('missing and legacy quota snapshots cannot display example subscription bal
  const ctx={compactQuota,onMounted:()=>{},onUnmounted:()=>{},localStorage:{getItem:()=>null},ref:value=>({value}),reactive:x=>x,computed:fn=>({get value(){return fn()}}),defaultRegistryData:{providers:[]},mobileModelsData:[]};
  vm.createContext(ctx);vm.runInContext(source+';globalThis.create=useModelHub;',ctx);
  const hub=ctx.create({t:key=>key});
- assert.equal(hub.subscriptionQuotas.value.length,3);
+ assert.equal(hub.subscriptionQuotas.value.length,2);
+ assert.equal(hub.subscriptionQuotas.value.map(r=>r.id).join(','),'codex,antigravity');
  hub.modelHub.value.state.subscription_quotas={codex:{remaining_weekly_pct:93,reset_time_pct:28}};
  for(const row of hub.subscriptionQuotas.value){assert.equal(row.remainingWeeklyPct,undefined);assert.equal(row.resetTimePct,undefined);}
  for(const row of hub.prepaidUsageList.value){assert.equal(row.tokensText,'quotaUnavailable');assert.equal(row.costText,'quotaUnavailable');}
