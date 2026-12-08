@@ -185,6 +185,17 @@ pub fn event_to_wire_json(evt: &JarvisStreamEvent, reply_message_id: Option<&str
             "type": "budget_warning",
             "status": budget_status_to_json(status),
         }),
+        JarvisStreamEvent::CardStatusChanged {
+            card_id,
+            status,
+            reason,
+        } => json!({
+            "type": "card_status_changed",
+            "card_id": card_id,
+            "cardId": card_id,
+            "status": status,
+            "reason": reason,
+        }),
         JarvisStreamEvent::Done {
             conversation_id,
             full_text,

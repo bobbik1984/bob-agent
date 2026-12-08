@@ -75,6 +75,8 @@ pub enum ApprovalStatus {
     Approved,
     Rejected,
     Expired,
+    #[serde(alias = "auto_dismissed")]
+    AutoDismissed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +242,80 @@ impl PendingApprovalStore {
         let args = approval.args.clone();
         let _ = self.save_atomic();
         Ok((tool_name, args))
+    }
+
+    pub fn auto_dismiss_matching(
+        &mut self,
+        conv_id: &str,
+        user_text: &str,
+        now_ms: i64,
+    ) -> Vec<(String, String, &'static str)> {
+        let unique_soft_in_conv = self
+            .data
+            .approvals
+            .iter()
+            .filter(|a| {
+                a.status == ApprovalStatus::Pending
+                    && crate::followup_lifecycle::is_soft_followup_card(a)
+                    && crate::followup_lifecycle::card_belongs_to_conversation(a, conv_id)
+            })
+            .count()
+            == 1;
+        let mut dismissed = Vec::new();
+        for a in &mut self.data.approvals {
+            if let Some(reason) = crate::followup_lifecycle::should_auto_dismiss_pending_card(
+                a,
+                conv_id,
+                user_text,
+                unique_soft_in_conv,
+                now_ms,
+            ) {
+                a.status = ApprovalStatus::AutoDismissed;
+                a.card.status = Some("auto_dismissed".to_owned());
+                dismissed.push((a.id.clone(), a.card.title.clone(), reason));
+            }
+        }
+        if !dismissed.is_empty() {
+            let _ = self.save_atomic();
+        }
+        dismissed
+    }
+
+    pub fn dismiss_soft_cards(
+        &mut self,
+        id: Option<&str>,
+        query: Option<&str>,
+        conv_id: Option<&str>,
+    ) -> Vec<String> {
+        let clean_id = id.map(str::trim).filter(|s| !s.is_empty());
+        let clean_query = query.map(str::trim).filter(|s| !s.is_empty());
+        let clean_conv = conv_id.map(str::trim).filter(|s| !s.is_empty());
+        let mut dismissed = Vec::new();
+        for a in &mut self.data.approvals {
+            if a.status != ApprovalStatus::Pending || !crate::followup_lifecycle::is_soft_followup_card(a) {
+                continue;
+            }
+            let matched = if let Some(tid) = clean_id {
+                a.id == tid
+            } else if let Some(q) = clean_query {
+                let ql = q.to_lowercase();
+                a.card.title.to_lowercase().contains(&ql)
+                    || a.card.summary.to_lowercase().contains(&ql)
+            } else if let Some(cid) = clean_conv {
+                crate::followup_lifecycle::card_belongs_to_conversation(a, cid)
+            } else {
+                false
+            };
+            if matched {
+                a.status = ApprovalStatus::AutoDismissed;
+                a.card.status = Some("auto_dismissed".to_owned());
+                dismissed.push(a.id.clone());
+            }
+        }
+        if !dismissed.is_empty() {
+            let _ = self.save_atomic();
+        }
+        dismissed
     }
 }
 
@@ -439,7 +515,7 @@ impl BobToolBus {
             "todo_add".to_string(),
             ToolSpec {
                 name: "todo_add".to_string(),
-                description: "Adds a to-do item to the user's personal schedule."
+                description: "Adds a to-do item to the user's personal schedule. Never use this for immediate execution requests directed at Bob right now in chat (BOB-D-020)."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
@@ -460,7 +536,7 @@ impl BobToolBus {
             "schedule_create".to_string(),
             ToolSpec {
                 name: "schedule_create".to_string(),
-                description: "Creates an event or reminder on the schedule."
+                description: "Creates an event or reminder on the schedule. Never record immediate execution requests directed at Bob right now in chat as personal to-dos (BOB-D-020)."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
@@ -1041,6 +1117,25 @@ impl BobToolBus {
                     "required": ["command"]
                 }),
                 risk_level: ActionRiskLevel::Irreversible,
+            },
+        );
+
+        // 20. followup_dismiss
+        self.specs.insert(
+            "followup_dismiss".to_string(),
+            ToolSpec {
+                name: "followup_dismiss".to_string(),
+                description: "Dismisses pending soft follow-up or review suggestion cards that were already handled or superseded in chat (never dismisses destructive approval gates)."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Optional card/suggestion id" },
+                        "query": { "type": "string", "description": "Optional keyword matching card title or summary" },
+                        "conversation_id": { "type": "string", "description": "Optional conversation id to dismiss pending soft cards in" }
+                    }
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
             },
         );
     }
@@ -2051,6 +2146,25 @@ impl BobToolBus {
                         "summary": summary,
                         "needs_reauth": needs_reauth,
                         "error": error,
+                    }),
+                    card: None,
+                })
+            }
+            "followup_dismiss" => {
+                let id = args.get("id").and_then(Value::as_str);
+                let query = args.get("query").and_then(Value::as_str);
+                let conv_id = args.get("conversation_id").and_then(Value::as_str);
+                let mut dismissed_ids = Vec::new();
+                if let Some(dir) = self.data_dir.as_deref() {
+                    if let Ok(mut store) = PendingApprovalStore::open(dir) {
+                        dismissed_ids = store.dismiss_soft_cards(id, query, conv_id);
+                    }
+                }
+                Ok(ToolBusOutcome::Executed {
+                    output: json!({
+                        "ok": true,
+                        "dismissed_count": dismissed_ids.len(),
+                        "dismissed_ids": dismissed_ids
                     }),
                     card: None,
                 })

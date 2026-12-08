@@ -25,6 +25,7 @@ const emit = defineEmits([
   'orch-accept',
   'orch-continue',
   'orch-inspect',
+  'undo-todo',
 ]);
 
 const { t } = useI18n();
@@ -151,6 +152,12 @@ const statusBadgeLabel = computed(() => {
       return t('cardRejected');
     case 'expired':
       return t('cardExpired');
+    case 'auto_dismissed':
+      return t('cardHandledInChat');
+    case 'auto_resolved':
+      return t('cardAutoResolved');
+    case 'reopened':
+      return t('cardReopened');
     default:
       return '';
   }
@@ -497,6 +504,20 @@ const visibleFields = computed(() => {
         {{ t('cardOrchAccept') }}
       </button>
     </footer>
+
+    <footer
+      v-else-if="kind === 'todo_auto_resolved' && status === 'auto_resolved'"
+      class="card-actions"
+    >
+      <button
+        type="button"
+        class="btn btn-secondary"
+        :disabled="busy"
+        @click="emit('undo-todo', card)"
+      >
+        {{ t('cardUndoAutoResolve') }}
+      </button>
+    </footer>
   </article>
 </template>
 
@@ -523,7 +544,8 @@ const visibleFields = computed(() => {
   border-left-color: var(--color-success);
 }
 
-.action-card.status-rejected {
+.action-card.status-rejected,
+.action-card.status-auto_dismissed {
   border-left-color: var(--line);
   opacity: 0.82;
 }

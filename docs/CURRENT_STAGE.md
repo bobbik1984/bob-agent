@@ -58,6 +58,8 @@
   - `[x]` `WP-H1.2`：已完成 `bob-kernel::archive` 零密钥导出（仅 `schedules`/`notes`/`captures`/`conversations`）与带来源幂等导入、`bob-node` `app_home_archive_import` 接口、Tauri `app_local_archive_export` / `app_remote_home_import_archive` / `app_remote_home_stream` SSE 代理、`useJarvisHome.mjs` 远端流式回放与回退、及 `HomeConnection.vue` 一键导入与统计回显；
   - `[x]` `WP-H1.3`（代码与网关路由）：已实现 `remote-home-outbox.mjs` 断网本地队列与幂等 FIFO 恢复同步（仅拦截网络超时/502–504，绝不缓存 401/403/400 或密钥）、`native-bridge.mjs` / `useChatSession.mjs` / `HomeConnection.vue` 离线暂存与手动/联网重连补传，以及 VPS2 Caddy `/api/jarvis/v1/*` Bearer 鉴权放行与线上 `401` 实测；
   - `[/]` **发布与真机终验**：已于 2026-12-06 将 `2d83346` 部署至 VPS2 `bob-online.bobbik.org`（`pid: 1240413`）并完成 GitHub Actions 签名 APK 打包（`Run 47602147804`，本地校验落盘 `dist-release/Bob-1.0.2-2d83346.apk`）；剩余 **Android 真机端到端验收**待在设备安装后实测。
+- **`BOB-D-020` 对话优先跟进减噪与自然消解（2026-12-08 合入主干）**：
+  - `[x]` `bob-runtime::followup_lifecycle` + `tool_bus`（`followup_dismiss` 工具与 `AutoDismissed` 状态）+ `native_harness`（每轮自动消解已跟进/取消的软建议卡、明确收尾时乐观核销唯一未完成待办，绝不误伤高危 Action Gate 与会议）+ `assistant` / `inbox_triage` 提示词区隔 + `bob-node::jarvis` `card_status_changed` 流式事件 + `bob-app` `ActionCard.vue` / `useJarvisHome.mjs` 撤销待办支持。
 
 ---
 

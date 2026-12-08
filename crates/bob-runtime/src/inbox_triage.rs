@@ -98,7 +98,7 @@ CRITICAL PROJECT CLASSIFICATION RULES:\n\
    - Agents, dialogue, speech input, mobile UI, streaming, skills, triage, tasks -> map to '每日助手与平台验收' (or related system project).\n\
    - Knowledge graphs, historical timelines, notes -> map to 'iKnow 知识库与时间线工具'.\n\
 2. Destinations:\n\
-   - \"project_todo\": any task, feature idea, bugfix or improvement that fits a project in 'projects'. project_id is REQUIRED and must match an id from 'projects'.\n\
+   - \"project_todo\": any task, feature idea, bugfix or improvement that fits a project in 'projects'. project_id is REQUIRED and must match an id from 'projects'. NEVER turn immediate one-off execution commands directed at Bob in chat (like placing images into a book or rendering HTML/PDF) into 'project_todo'; use 'keep' instead (BOB-D-020).\n\
    - \"calendar\": has a concrete date/time deadline, appointment, or schedule. start_time is REQUIRED as \"YYYY-MM-DD HH:mm\" in UTC+8.\n\
    - \"note\": ONLY for broad standalone thoughts or inspirations that have NO related project in 'projects'.\n\
    - \"keep\": keep in inbox for now.\n\

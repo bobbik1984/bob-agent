@@ -285,6 +285,7 @@ function latestWorkerStepSummary(task) {
               @orch-accept="jarvisHome.acceptOrchestration"
               @orch-continue="jarvisHome.continueOrchestration"
               @orch-inspect="m => openAssistantTarget({ target_connection_id: m.connection_id, target_session_id: m.session_id, target_title: m.workspace || m.session_id })"
+              @undo-todo="jarvisHome.undoAutoResolvedTodo"
             />
           </div>
           <div v-if="assistantLink(message)" class="message-state" role="status">
@@ -343,6 +344,7 @@ function latestWorkerStepSummary(task) {
             @reject="jarvisHome.rejectAction"
             @open-takeover="jarvisHome.openTakeover"
             @save-routine="jarvisHome.saveRoutine"
+            @undo-todo="jarvisHome.undoAutoResolvedTodo"
           />
           <ActionCard
             v-for="card in jarvisHome.reviewOrchestrationCards.value"

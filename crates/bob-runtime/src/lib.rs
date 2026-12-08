@@ -21,6 +21,7 @@ mod dsh_file_context;
 pub mod dsh_session;
 pub mod dsh_transport;
 pub mod features;
+pub mod followup_lifecycle;
 pub mod growth;
 pub mod harness_auth;
 pub mod harness_registry;

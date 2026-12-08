@@ -202,7 +202,7 @@ pub fn routing_prompt_with_projects(
 Rules by kind:\n\
 1. \"reply\" or \"clarify\": omit all other fields (connection_id, session_id, title, start_time, end_time, notes, schedule_id, ticket, project_groups must be null/omitted). Discussion of architecture, possibilities, or general questions is \"reply\".\n\
 2. \"dispatch\": ONLY when the user explicitly asks to send work or a question to an existing conversation in catalog. Provide connection_id and session_id. If directory_complete is false, do not dispatch. Do not claim it was sent or completed.\n\
-3. \"create_todo\": when the user asks to record a todo/task item. Provide title (required), optional start_time (\"YYYY-MM-DD HH:mm\" in UTC+8 relative to current_time_utc8), and optional notes.\n\
+3. \"create_todo\": when the user asks to record a personal todo/task item. Provide title (required), optional start_time (\"YYYY-MM-DD HH:mm\" in UTC+8 relative to current_time_utc8), and optional notes. NEVER turn immediate execution requests directed at Bob (such as generating/placing images, rendering pages/PDFs, or editing code/files) into \"create_todo\" (BOB-D-020).\n\
 4. \"create_schedule\": when the user asks to create a calendar event/meeting/schedule. Provide title (required), start_time (\"YYYY-MM-DD HH:mm\"), optional end_time (\"YYYY-MM-DD HH:mm\"), and optional notes.\n\
 5. \"delete_schedule\": when the user asks to delete/remove an existing schedule or todo. Match against existing_schedules and provide schedule_id (if found in existing_schedules) and/or title.\n\
 6. \"create_note\": when the user asks to save a note or memo. Provide title (required) and notes (markdown body).\n\

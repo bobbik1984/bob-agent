@@ -681,6 +681,28 @@ export function useJarvisHome(ctx = {}) {
     } catch {}
   }
 
+  async function undoAutoResolvedTodo(card) {
+    const rawDetail = card?.technicalDetail ?? card?.technical_detail;
+    let scheduleId = null;
+    if (rawDetail && typeof rawDetail === 'object') {
+      scheduleId = rawDetail.schedule_id || rawDetail.scheduleId || null;
+    } else if (rawDetail) {
+      try {
+        const parsed = JSON.parse(String(rawDetail));
+        scheduleId = parsed?.schedule_id || parsed?.scheduleId || null;
+      } catch {
+        scheduleId = null;
+      }
+    }
+    if (!scheduleId || typeof ctx.kernelBridge?.scheduleStatus !== 'function') return null;
+    const res = await ctx.kernelBridge.scheduleStatus(scheduleId, 'scheduled');
+    updateCardStatus(card.id, 'reopened');
+    try {
+      await (ctx.refreshPersonalOps ?? ctx.loadPersonalOps)?.();
+    } catch {}
+    return res;
+  }
+
   function openTakeover(cardIdOrObj) {
     let card = null;
     if (cardIdOrObj && typeof cardIdOrObj === 'object') {
@@ -889,6 +911,13 @@ export function useJarvisHome(ctx = {}) {
         }
         messageCards.value[targetKey].push(evt.card);
       }
+      if (evt.card.kind === 'todo_auto_resolved') {
+        try {
+          void (ctx.refreshPersonalOps ?? ctx.loadPersonalOps)?.();
+        } catch {}
+      }
+    } else if (type === 'card_status_changed' && (evt.card_id || evt.cardId)) {
+      updateCardStatus(evt.card_id || evt.cardId, evt.status || 'auto_dismissed');
     } else if (type === 'approval_required' && evt.approval) {
       const norm = {
         id: evt.approval.id,
@@ -1070,6 +1099,7 @@ export function useJarvisHome(ctx = {}) {
     refreshJarvisState,
     approveAction,
     rejectAction,
+    undoAutoResolvedTodo,
     openTakeover,
     completeTakeover,
     closeTakeover,
