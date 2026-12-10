@@ -1,11 +1,11 @@
-# Bob — Current Stage（1.0.1 施工与交接合同）
+# Bob — Current Stage（1.0.2 施工与交接合同）
 
-> **当前基线（2026-11-17）**：分支 `main` / `1.0.1`，代码基线 `7978e2e`；已完成纯 Rust 单一内核、Jarvis 自主主助理与桌面小组件收敛（`WP-J1`～`WP-J6`）、`WP-E1` 本地全栈与长期记忆/日程解析闭环、`BOB-D-017`（`WP-C1`）去 `X1C` 远程底座与多参谋长总线，以及 `project_registry.yaml` 正式项目 SSOT 与 `/opt/*` 运行态后台排除。
+> **当前基线（2026-12-10）**：分支 `main` / `1.0.2`，代码基线 `0725ffb`；已完成纯 Rust 单一内核、Jarvis 自主主助理与桌面小组件收敛（`WP-J1`～`WP-J6`）、`WP-E1` 本地全栈与长期记忆/日程解析闭环、`BOB-D-017`（`WP-C1`）去 `X1C` 远程底座与多参谋长总线、`project_registry.yaml` 正式项目 SSOT 与 `/opt/*` 运行态后台排除、`BOB-D-018` 单一主窗口统筹调度闭环、`WP-H1`（`BOB-D-019`）移动端双模切换、待办/收集箱改版与通用外部写回、未分组目录收敛、移除 Copilot 额度检查，以及 `BOB-D-020` 对话优先跟进减噪闭环。
 > 2026-10-31 至 2026-11-17 逐日历史流水、发布哈希与回退细节已完整归档至 [历史阶段归档（2026-10-31～2026-11-17）](evidence/2026-11-17-historical-stage-archive-oct31-nov15.md) 与 [2026-10-29 历史归档](evidence/2026-10-29-historical-stage-log.md)。
 
 ---
 
-## 1. 当前基线与已交付版图（截至 2026-11-17，代码基线 `7978e2e`）
+## 1. 当前基线与已交付版图（截至 2026-12-10，代码基线 `0725ffb`）
 
 | 能力域 / 阶段 | 已交付能力与验证范围 | 权威回执与未验边界 |
 |---|---|---|
@@ -16,6 +16,7 @@
 | **BOB-D-017（`WP-C1`）去 `X1C` 远程底座与多参谋长总线** | `~/work` 七分区与 `chief_briefing.py` 跨节点脱敏态势聚合（无 `X1C` 在线依赖）；`chief_service.rs` 扩展 `bob_briefing` / `bob_order_submit` / `bob_orders` 并入 Jarvis `pending_approval` 统一审批；`bob-node qr` 紧凑终端二维码、Android 可选生物安全锁、独立语义日期待办、日历三天视图/拖动改期、L3 工人会话默认 `full_auto` + 灾难命令硬拦截 | 已合入主干并通过后端单测与线上回读；手机端待办/日历与外部消费端全流程复验待补 |
 | **正式项目 SSOT 与 `/opt/*` 后台隔离（`7978e2e`）** | `project_registry.rs` 对接 `project_registry.yaml` SSOT（区分 `bob-agent` 与独立原型库 `bob-bot`）；禁止 AI 自动创建非正式桶；收集箱下拉过滤 `proj-default` 与非正式项目并新增「+ 手动输入新项目...」；过滤 `/opt/*` 非 Bob 启动后台进程（`bob_project: false`，如 `Quant Bot`）；测试会话归入 `__bob_test_archive__`，探索/历史导入默认折叠 | 189 项 `bob-runtime`、6 项 `agy_index_probe`、270 项前端单测全绿并已发布；手机端零对话/归档同步待随下次发包复验 |
 | **BOB-D-018 单一主窗口统筹调度闭环（2026-11-20）** | `bob-runtime::orchestrator` 确定性建项原语（`node_bootstrap_workspace` / `app_node_bootstrap_workspace`，防目录时序悖论）+ `OrchestrationStore` 持久化账本 + `evaluate_round_outcome` 停止控制律（DoD 硬停、`plan`/`release` 阶段门、L1 审阅、L2 有界自动纠错与连续 2 轮同错 `HaltedNoProgress` 熔断）+ 子节点成果自动提取（`extract_child_artifacts`）+ GPU 自动发现（`/api/node/v1/info` `nvidia-smi` + `platform_overview` `node_inventory.md` 只读投影）；`bob-node::orchestration` 真实跨节点派发 + 后台监听 + Web Push 唤醒；`bob-node::inbox_triage` Step 4 每日 21:00 定时起草与确认写回 `todo.md`（含离线 `waiting_for_pc` 队列）；前端 `<ActionCard />` 可编辑追派意见、子节点交付物/图片预览与主窗在途条 | `bob-runtime` 199 项、`bob-node` 61 项、前端 273 项单测全绿；真实跨节点 L1/L2 实景验收与真机 Push 终验待执行 |
+| **`WP-H1`（`BOB-D-019`）、待办/收集箱改版与 `BOB-D-020`（`0725ffb`）** | 移动端 `Standalone` / `Remote Home` 显式切换与零密钥归档导出导入 + 离线 Outbox（`2d83346`）；待办高可读优先级分桶与通用外部投影原位写回（`b538455` / `8c44e0a`）；收集箱紧凑改版与写回 `todo.md`（`307bc80`）；未分组本机对话归入「未分组」目录（`1be83dc`）；移除右上角 Copilot 额度检查（`22c601d`）；`BOB-D-020` 对话优先跟进减噪、自然消解与可撤核销闭环（`0725ffb`） | 已部署至 VPS2 `bob-online`（`MainPID 2034938`，HTTP 回读已验证）并产出签名 APK `dist-release/Bob-1.0.2-0725ffb.apk`；Android 真机端到端验收待执行 |
 
 > **核心结论（2026-11-17 线上基线约束）**：L3 节点工人会话（DSH/Codex/Claude/AGY）在主力节点默认使用 `full_auto`（仅硬拦截删根/格式化/强推/删表等灾难命令与 `AskUserQuestion`），与 **L1/L2 个人与办公 `Action Gates`（高危网页、外部 MCP 写入、无人值守 Routine `Draft`、参谋长 `ChiefOrder`、消费端人工批准）严格隔离**，绝不因 L3 编程自治而放开个人副作用门禁。
 
@@ -29,7 +30,7 @@
 2. **`WP-E1.4` 对话现场生成小组件实测调优**：
    - 用真实商业 LLM 跑通至少 2 个实用白领小组件（如每日待办焦点卡、报价/汇率换算卡）的“生成 → 首帧无闪烁展示 → 3 分钟内二次微调 → 保留及超时/重启回退”全流程实测记录。
 3. **浏览器视觉与 Android 真机用户终验（多包待合流复核）**：
-   - 核验主助理连续性（`WP-E1`）、长期记忆（`WP-E1-M`）、水滴首页与移动键盘空态缩放、已完成待办按年折叠、日历拖动改期与手机三天视图（现有签名包对应 `e6da7e7` / `c7555da` / `d740979`；本轮记忆/项目清理改动尚未重新触发 Android CI 打包）；顺带复核离线副本同步与零对话项目跨端归档。
+   - 核验主助理连续性（`WP-E1`）、长期记忆（`WP-E1-M`）、水滴首页与移动键盘空态缩放、已完成待办按年折叠、日历拖动改期与手机三天视图（可并入最新签名包 `dist-release/Bob-1.0.2-0725ffb.apk` 一并复测）；顺带复核离线副本同步与零对话项目跨端归档。
 
 ### 2.2 `BP4-06/07` 设备多路径归并、多 Harness 监管与工具策略扩展验收
 - **外部独立 CLI 实时旁观与全事件恢复**（详见 [原生会话流证据](evidence/2026-11-05-native-session-stream.md)）：
@@ -51,15 +52,15 @@
 - 内核 `0011`/`0012`（`capture_triage` / `triage_batches`）、`bob-runtime::inbox_triage`、`InboxView.vue` 五栏导航与「+ 手动输入新项目...」已就位；剩余待落地 **Step 4**（每日定时触发、确认后自动写入常驻/PC 工作区 `todo.md` 含离线 `Waiting for PC` 队列、知识笔记「展开这个想法」、旧 Dashboard `#inbox` 30 天转发衔接）。
 - 施工前待用户最终拍板的 4 项默认值（已列于 `todo.md`）：① 每日分拣默认 `21:00`（连续多日未处理合并为单卡）；② V1 严格 `100%` 人工点击确认；③ V1 先文字 + 图片，语音捕获后置；④ 旧 `#inbox` 过渡保留 `30` 天。
 
-### 2.5 `WP-H1` 移动端「独立主脑 / 远端 Home 中枢」显式切换（`BOB-D-019`，2026-12-05 立项）
+### 2.5 `WP-H1` 移动端「独立主脑 / 远端 Home 中枢」显式切换（`BOB-D-019`）与 `BOB-D-020` 减噪收尾
 - **基线回滚锚点**：`v1.0.2-pre-d019`（提交 `803d6ea`，详见 [基线快照证据](evidence/2026-12-05-baseline-before-bob-d019.md)）。
-- **进展与待实施范围（`WP-H1.1`～`WP-H1.3` 已随 `2d83346` 发布线上与 APK，待 Android 真机终验）**：
-  - `[x]` `WP-H1.1`：已完成服务端 `/api/client/v1/capabilities` `node_role: "home"` 通告、`bob-app` Tauri 安全代理 `app_remote_home_rpc`（凭据严格不出 Keystore/Vault，按白名单拦截本机敏感命令）、整端 `Standalone` vs `Remote Home` 切换状态机与 Home 角色探测确认卡片（Worker 节点不触发）以及双语校验；
-  - `[x]` `WP-H1.2`：已完成 `bob-kernel::archive` 零密钥导出（仅 `schedules`/`notes`/`captures`/`conversations`）与带来源幂等导入、`bob-node` `app_home_archive_import` 接口、Tauri `app_local_archive_export` / `app_remote_home_import_archive` / `app_remote_home_stream` SSE 代理、`useJarvisHome.mjs` 远端流式回放与回退、及 `HomeConnection.vue` 一键导入与统计回显；
-  - `[x]` `WP-H1.3`（代码与网关路由）：已实现 `remote-home-outbox.mjs` 断网本地队列与幂等 FIFO 恢复同步（仅拦截网络超时/502–504，绝不缓存 401/403/400 或密钥）、`native-bridge.mjs` / `useChatSession.mjs` / `HomeConnection.vue` 离线暂存与手动/联网重连补传，以及 VPS2 Caddy `/api/jarvis/v1/*` Bearer 鉴权放行与线上 `401` 实测；
-  - `[/]` **发布与真机终验**：已于 2026-12-06 将 `2d83346` 部署至 VPS2 `bob-online.bobbik.org`（`pid: 1240413`）并完成 GitHub Actions 签名 APK 打包（`Run 47602147804`，本地校验落盘 `dist-release/Bob-1.0.2-2d83346.apk`）；剩余 **Android 真机端到端验收**待在设备安装后实测。
-- **`BOB-D-020` 对话优先跟进减噪与自然消解（2026-12-08 合入主干）**：
-  - `[x]` `bob-runtime::followup_lifecycle` + `tool_bus`（`followup_dismiss` 工具与 `AutoDismissed` 状态）+ `native_harness`（每轮自动消解已跟进/取消的软建议卡、明确收尾时乐观核销唯一未完成待办，绝不误伤高危 Action Gate 与会议）+ `assistant` / `inbox_triage` 提示词区隔 + `bob-node::jarvis` `card_status_changed` 流式事件 + `bob-app` `ActionCard.vue` / `useJarvisHome.mjs` 撤销待办支持。
+- **进展与待实施范围（`0725ffb` 已发布至 VPS2 线上与签名 APK，待 Android 真机终验）**：
+  - `[x]` `WP-H1.1`（`2d83346`）：已完成服务端 `/api/client/v1/capabilities` `node_role: "home"` 通告、`bob-app` Tauri 安全代理 `app_remote_home_rpc`（凭据严格不出 Keystore/Vault，按白名单拦截本机敏感命令）、整端 `Standalone` vs `Remote Home` 切换状态机与 Home 角色探测确认卡片（Worker 节点不触发）以及双语校验；
+  - `[x]` `WP-H1.2`（`2d83346`）：已完成 `bob-kernel::archive` 零密钥导出（仅 `schedules`/`notes`/`captures`/`conversations`）与带来源幂等导入、`bob-node` `app_home_archive_import` 接口、Tauri `app_local_archive_export` / `app_remote_home_import_archive` / `app_remote_home_stream` SSE 代理、`useJarvisHome.mjs` 远端流式回放与回退、及 `HomeConnection.vue` 一键导入与统计回显；
+  - `[x]` `WP-H1.3`（`2d83346` 代码与网关路由）：已实现 `remote-home-outbox.mjs` 断网本地队列与幂等 FIFO 恢复同步（仅拦截网络超时/502–504，绝不缓存 401/403/400 或密钥）、`native-bridge.mjs` / `useChatSession.mjs` / `HomeConnection.vue` 离线暂存与手动/联网重连补传，以及 VPS2 Caddy `/api/jarvis/v1/*` Bearer 鉴权放行与线上 `401` 实测；
+  - `[x]` **待办/收集箱改版、未分组目录与额度精简（`b538455` / `8c44e0a` / `307bc80` / `1be83dc` / `22c601d`）**：已合入待办高可读优先级分桶与紧凑行视图（`b538455`）、通用外部待办投影与原位写回 `external_todos.rs`（`8c44e0a`）、收集箱紧凑 UI 对齐与 Inbox-to-Todo 写回（`307bc80`）、未分组本机对话归入「未分组」目录与树形缩进（`1be83dc`），以及移除右上角 GitHub Copilot 订阅额度检查（`22c601d`）；
+  - `[x]` **`BOB-D-020` 对话优先跟进减噪与自然消解（`0725ffb`）**：已完成 `bob-runtime::followup_lifecycle` + `tool_bus`（`followup_dismiss` 工具与 `AutoDismissed` 状态）+ `native_harness`（每轮自动消解已跟进/取消的软建议卡、明确收尾时乐观核销唯一未完成待办，绝不误伤高危 Action Gate 与会议）+ `assistant` / `inbox_triage` 提示词区隔 + `bob-node::jarvis` `card_status_changed` 流式事件 + `bob-app` `ActionCard.vue` / `useJarvisHome.mjs` 撤销待办支持；
+  - `[/]` **发布与真机终验**：基线 `0725ffb`（含上述 `WP-H1`、`b538455`/`8c44e0a`/`307bc80`、`1be83dc`、`22c601d` 与 `BOB-D-020`）已部署上线 VPS2 `bob-online`（`MainPID 2034938`，HTTP 回读已验证），签名发布包由 GitHub Actions run `48011294719` 构建并落盘为 `dist-release/Bob-1.0.2-0725ffb.apk`（`38,815,392` bytes，SHA-256 `24b3d16efd8bd70f6e697506f3cb6c7fa6ebd8dbe6d97d359182cce6b2e3ac3e`）；剩余 **Android 真机端到端验收**待在设备安装后实测。
 
 ---
 

@@ -22,7 +22,7 @@
   - `[x]` `WP-H1.1`：已完成整端 `Standalone` / `Remote Home` 模式开关、`node_role: "home"` 探测确认提示、`app_remote_home_rpc` 安全代理与 `native-bridge.mjs` 核心 RPC 路由；
   - `[x]` `WP-H1.2`：已完成零密钥幂等本地归档导出/导入（`bob-kernel::archive` + `app_home_archive_import`）及 Tauri Remote Home 模式下 Jarvis 流式对话代理（`app_remote_home_stream` + `useJarvisHome.mjs`）；
   - `[x]` `WP-H1.3`（代码与网关路由）：已完成断网本地 `remote-home-outbox.mjs` 缓存与重连/手动 FIFO 幂等上送，以及 VPS2 Caddy `/api/jarvis/v1/*` Bearer 放行规则与线上 `401` 探活验证；
-  - `[/]` `WP-H1` 收尾门禁：VPS2 `bob-online.bobbik.org` 与签名 APK（`2d83346`，`dist-release/Bob-1.0.2-2d83346.apk`）已发布，剩余 **Android 真机端到端验收**。
+  - `[/]` `WP-H1` 收尾门禁：VPS2 `bob-online`（`MainPID 2034938`）与签名 APK（`0725ffb`，`dist-release/Bob-1.0.2-0725ffb.apk`，含 `WP-H1` 与 `BOB-D-020`）已发布，剩余 **Android 真机端到端验收**。
 - [/] **`BP4-06` 外部独立 CLI 实时旁观与多工具全事件故障矩阵**：补齐独立 `Claude` / `AGY` / `Codex TUI` 外部进程实时订阅（须确认官方持久接口，禁提取凭据/刮屏）、`DSH` 待问答交互全链路、`Codex` 缺轮次 `unknown` 权威核对与整机掉电故障恢复矩阵（详见 [CURRENT_STAGE §2.2](docs/CURRENT_STAGE.md)）。
 - [/] **`BP4-07-TP4` 工具启停策略扩展验证与单节点工具限制**：真实审批等待中途停用工具、长任务取消确认、离线节点断网恢复同步与移动端设置开关；跟踪处理 `VPS3` AGY `1.5.10` ACP 实景验证 / `DSH` 服务接线 / `VPS2` Pi 模型配置与远端无效目录错误穿透。
 - [ ] **`X1T` Claude 官方 `statusLine` `rate_limits` 真实持续显示**：等待并验收真实 `rate_limits` 回调写入持续额度菜单。

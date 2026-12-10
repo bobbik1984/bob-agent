@@ -1,7 +1,7 @@
 project:
   name: bob-agent
   directory: bob-agent
-  version: 1.0.1
+  version: 1.0.2
   status: development
   tier: Production
   tech:
@@ -11,7 +11,7 @@ project:
   - Desktop
   - Android
   - Web (bob-node)
-  current_task: 基线 7978e2e 已完成 BOB-D-015（WP-J1–WP-J6）、BOB-D-017（WP-C1 多参谋长总线与去 X1C 底座）、WP-E1 本地全栈与 WP-E1-M 长期记忆/多问题覆盖、正式项目 SSOT（bob-agent/bob-bot 分立）与 /opt 运行态排除；当前推进 WP-E1 线上实景接管/真机终验与 Stage 3 收集箱分拣、再依次启动 WP-E2–WP-E4。
+  current_task: 基线 0725ffb (v1.0.2) 已完成 BOB-D-018 单一主窗口统筹调度、BOB-D-019 (WP-H1) 移动端独立/远端中枢切换与归档补传、待办分桶/通用外部写回/收集箱改版/未分组目录、移除 Copilot 额度检查，以及 BOB-D-020 对话优先跟进减噪闭环，并已上线 VPS2 bob-online 与产出签名 APK (Bob-1.0.2-0725ffb.apk)；当前推进 Android 真机端到端验收、WP-E1 实景接管与后续 WP-E2–WP-E4。
   development_plan: docs/CURRENT_STAGE.md
 phases:
 - name: ✅ 已交付基座：单一 Rust 内核、三端同源、Jarvis 主脑与多参谋长总线 (BP0–BP5 / WP-J1–J6 / WP-C1)
@@ -24,6 +24,16 @@ phases:
     status: done
   - text: 正式项目 SSOT（project_registry.yaml 严格分开 bob-agent 与 bob-bot）、收集箱手动输入新项目、/opt 运行态守护排除与测试会话归档哨兵（7978e2e）
     status: done
+- name: 🚀 v1.0.2 主窗口统筹、移动端双模、待办收集箱改版与对话优先减噪 (BOB-D-018 / WP-H1 / BOB-D-020)
+  tasks:
+  - text: BOB-D-018 单一主窗口统筹调度闭环：确定性建项原语、OrchestrationStore、L1/L2 停止控制律、跨节点派发监听与 <ActionCard /> 审阅
+    status: done
+  - text: BOB-D-019 / WP-H1 移动端 Standalone / Remote Home 切换、零密钥归档导出导入、离线 Outbox 与 Caddy Bearer 鉴权（代码、VPS2 bob-online 部署与签名 APK 打包完成）
+    status: done
+  - text: BOB-D-020 对话优先跟进减噪与可撤核销、待办分桶与通用外部写回、收集箱紧凑改版、未分组目录收敛及移除 Copilot 额度检查（0725ffb 已合入并部署 VPS2）
+    status: done
+  - text: v1.0.2 (0725ffb) Android 真机覆盖安装与端到端验收（Standalone / Remote Home 切换、零密钥归档导入、断网 Outbox 补传与 BOB-D-020 跟进撤销）
+    status: todo
 - name: 🧠 WP-E1 实景闭环、主助理连续性与长期记忆 (WP-E1 / WP-E1-M)
   tasks:
   - text: Resident Clerk + Async Worker、OnboardingWizard、UTC+8 ISO 日期防偏移、CAS 日程原位修改与失败回告（本地门禁与 VPS2 发布通过）
