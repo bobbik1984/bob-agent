@@ -444,8 +444,26 @@ impl ModelHubRuntime {
 
     pub fn save_registry(&self, registry: &Value) -> Result<(), &'static str> {
         let path = self.data_dir.join("model_providers.json");
+        let tmp_path = self.data_dir.join("model_providers.json.tmp");
         let raw = serde_json::to_string_pretty(registry).map_err(|_| "REGISTRY_SAVE_FAILED")?;
-        std::fs::write(path, raw).map_err(|_| "REGISTRY_SAVE_FAILED")
+        std::fs::write(&tmp_path, raw).map_err(|_| "REGISTRY_SAVE_FAILED")?;
+        std::fs::rename(&tmp_path, &path).map_err(|_| {
+            let _ = std::fs::remove_file(&tmp_path);
+            "REGISTRY_SAVE_FAILED"
+        })
+    }
+
+    pub fn sync_registry_from_curated_catalog(&self) -> bool {
+        let Some(catalog) = fetch_curated_catalog() else {
+            return false;
+        };
+        let mut registry = self.load_or_init_registry();
+        let hub = self.load_hub_state();
+        let preserved = collect_preserved_model_ids(&hub);
+        if apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved) {
+            return self.save_registry(&registry).is_ok();
+        }
+        false
     }
 
     pub fn load_hub_state(&self) -> Value {
@@ -1476,6 +1494,13 @@ impl ModelHubRuntime {
 
         let mut any_updated = false;
         let mut hub_updated = false;
+        let preserved_ids = collect_preserved_model_ids(&hub);
+        let catalog_opt = fetch_curated_catalog();
+        if let Some(ref catalog) = catalog_opt {
+            if apply_curated_catalog_to_registry(&mut registry, catalog, &preserved_ids) {
+                any_updated = true;
+            }
+        }
         let mut targets = Vec::new();
         if let Some(providers) = registry.get("providers").and_then(Value::as_array) {
             for p in providers {
@@ -1506,6 +1531,10 @@ impl ModelHubRuntime {
         }
 
         for (pid, pname, base_url, api_key, existing_ids) in targets {
+            let cat_curated_ids = catalog_opt
+                .as_ref()
+                .map(|c| curated_model_ids_for_provider(c, &pid))
+                .unwrap_or_default();
             let mut candidate_ids: Vec<String> = Vec::new();
             let mut live_ids: Vec<String> = Vec::new();
 
@@ -1575,6 +1604,11 @@ impl ModelHubRuntime {
                                 } else {
                                     raw_id
                                 };
+                                if is_deprecated_or_bloat_model(&pid, clean, catalog_opt.as_ref(), &cat_curated_ids)
+                                    && !is_model_preserved(&pid, clean, &preserved_ids)
+                                {
+                                    continue;
+                                }
                                 if !candidate_ids.iter().any(|x| x == clean) {
                                     candidate_ids.push(clean.to_owned());
                                 }
@@ -1587,9 +1621,13 @@ impl ModelHubRuntime {
                 }
             }
 
-            // 2. Merge with existing catalog models & optional knowledge feed so dated snapshots (like -1017) are preserved
+            // 2. Merge with existing catalog models & optional knowledge feed, excluding deprecated/bloat models
             for eid in &existing_ids {
-                if is_chat_model_id(eid) && !candidate_ids.iter().any(|x| x == eid) {
+                if is_chat_model_id(eid)
+                    && (!is_deprecated_or_bloat_model(&pid, eid, catalog_opt.as_ref(), &cat_curated_ids)
+                        || is_model_preserved(&pid, eid, &preserved_ids))
+                    && !candidate_ids.iter().any(|x| x == eid)
+                {
                     candidate_ids.push(eid.clone());
                 }
             }
@@ -1597,7 +1635,9 @@ impl ModelHubRuntime {
                 let feed_key = if pid == "gemini" { "google" } else { pid.as_str() };
                 if let Some(feed_models) = feed.get(feed_key).and_then(|fp| fp.get("models")).and_then(Value::as_object) {
                     for mid in feed_models.keys() {
-                        if !candidate_ids.iter().any(|x| x == mid) {
+                        if !is_deprecated_or_bloat_model(&pid, mid, catalog_opt.as_ref(), &cat_curated_ids)
+                            && !candidate_ids.iter().any(|x| x == mid)
+                        {
                             candidate_ids.push(mid.clone());
                         }
                     }
@@ -1698,39 +1738,90 @@ impl ModelHubRuntime {
                         } else {
                             live_ids.clone()
                         };
-                        let live_latest_ids = latest_generation_live_ids(&pid, &fallback_pool);
-                        // Ensure chosen_main, chosen_flash, and live latest-generation models exist in `models`
-                        for sel_id in main_clean.iter().chain(flash_clean.iter()).chain(live_latest_ids.iter()) {
-                            if !models.iter().any(|m| {
-                                let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
-                                norm_id(mid) == sel_id.as_str()
-                            }) {
-                                models.insert(0, json!({
-                                    "id": sel_id,
-                                    "name": sel_id,
-                                    "visible": true,
-                                    "vision": true,
-                                    "discovered": true,
-                                    "default": main_clean.as_deref() == Some(sel_id.as_str()),
-                                    "pricing": { "input": 0.0, "output": 0.0 }
-                                }));
-                            }
-                        }
+                        let live_latest_ids: Vec<String> = latest_generation_live_ids(&pid, &fallback_pool)
+                            .into_iter()
+                            .filter(|id| {
+                                !is_deprecated_or_bloat_model(&pid, id, catalog_opt.as_ref(), &cat_curated_ids)
+                            })
+                            .take(if pid == "openrouter" { 8 } else { 3 })
+                            .collect();
 
-                        for m in models.iter_mut() {
-                            let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
-                            let clean_mid = norm_id(mid);
-                            let is_curated = main_clean.as_deref() == Some(clean_mid.as_str())
-                                || flash_clean.as_deref() == Some(clean_mid.as_str())
-                                || live_latest_ids.iter().any(|id| id == &clean_mid);
-                            m["visible"] = json!(is_curated);
-                            if is_curated {
-                                m["vision"] = json!(true);
+                        // When curated catalog is available, keep ONLY curated SSOT models (+ non-bloat live matches,
+                        // capped at <= 3 per non-openrouter vendor, plus any actively pinned preserved_ids).
+                        if !cat_curated_ids.is_empty() {
+                            let mut kept: Vec<Value> = Vec::new();
+                            let mut kept_non_preserved = 0usize;
+                            let vendor_cap = if pid == "openrouter" { usize::MAX } else { 3 };
+
+                            for m in models.iter() {
+                                let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+                                let clean_mid = norm_id(mid);
+                                let in_curated = cat_curated_ids.iter().any(|c| norm_id(c) == clean_mid);
+                                let is_pres = is_model_preserved(&pid, mid, &preserved_ids);
+                                let is_live_match = live_latest_ids.iter().any(|id| id == &clean_mid);
+                                if in_curated || (is_live_match && !is_deprecated_or_bloat_model(&pid, &clean_mid, catalog_opt.as_ref(), &cat_curated_ids)) {
+                                    if kept_non_preserved < vendor_cap {
+                                        let mut item = m.clone();
+                                        item["visible"] = json!(true);
+                                        kept.push(item);
+                                        kept_non_preserved += 1;
+                                    }
+                                } else if is_pres {
+                                    kept.push(m.clone());
+                                }
                             }
-                        }
-                        if !models.iter().any(|m| m.get("visible").and_then(Value::as_bool) == Some(true)) {
-                            for m in models.iter_mut().take(4) {
-                                m["visible"] = json!(true);
+                            for lid in &live_latest_ids {
+                                if kept_non_preserved >= vendor_cap {
+                                    break;
+                                }
+                                if !kept.iter().any(|m| norm_id(m.get("id").and_then(Value::as_str).unwrap_or("")) == lid.as_str()) {
+                                    kept.push(json!({
+                                        "id": lid,
+                                        "name": lid,
+                                        "visible": true,
+                                        "vision": true,
+                                        "discovered": true,
+                                        "default": main_clean.as_deref() == Some(lid.as_str()),
+                                        "pricing": { "input": 0.0, "output": 0.0 }
+                                    }));
+                                    kept_non_preserved += 1;
+                                }
+                            }
+                            *models = kept;
+                        } else {
+                            // Ensure chosen_main, chosen_flash, and live latest-generation models exist in `models`
+                            for sel_id in main_clean.iter().chain(flash_clean.iter()).chain(live_latest_ids.iter()) {
+                                if !models.iter().any(|m| {
+                                    let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+                                    norm_id(mid) == sel_id.as_str()
+                                }) {
+                                    models.insert(0, json!({
+                                        "id": sel_id,
+                                        "name": sel_id,
+                                        "visible": true,
+                                        "vision": true,
+                                        "discovered": true,
+                                        "default": main_clean.as_deref() == Some(sel_id.as_str()),
+                                        "pricing": { "input": 0.0, "output": 0.0 }
+                                    }));
+                                }
+                            }
+
+                            for m in models.iter_mut() {
+                                let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+                                let clean_mid = norm_id(mid);
+                                let is_curated = main_clean.as_deref() == Some(clean_mid.as_str())
+                                    || flash_clean.as_deref() == Some(clean_mid.as_str())
+                                    || live_latest_ids.iter().any(|id| id == &clean_mid);
+                                m["visible"] = json!(is_curated);
+                                if is_curated {
+                                    m["vision"] = json!(true);
+                                }
+                            }
+                            if !models.iter().any(|m| m.get("visible").and_then(Value::as_bool) == Some(true)) {
+                                for m in models.iter_mut().take(3) {
+                                    m["visible"] = json!(true);
+                                }
                             }
                         }
                         any_updated = true;
@@ -1916,6 +2007,650 @@ pub fn is_chat_model_id(raw_id: &str) -> bool {
         && !lower.contains("dall-e")
         && !lower.contains("realtime")
         && !lower.contains("moderation")
+}
+
+const CURATED_CATALOG_LOCAL_URL: &str = "http://127.0.0.1:3080/api/models/catalog";
+const CURATED_CATALOG_PUBLIC_URL: &str = "https://bob.bobbik.org/catalog/models.json";
+const CATALOG_PROVIDER_IDS: [&str; 11] = [
+    "openai",
+    "google",
+    "anthropic",
+    "deepseek",
+    "qwen",
+    "zhipu",
+    "kimi",
+    "minimax",
+    "doubao",
+    "xai",
+    "openrouter",
+];
+
+fn catalog_to_registry_provider_id(cat_pid: &str) -> Option<&'static str> {
+    match cat_pid.trim() {
+        "google" => Some("gemini"),
+        "openai" => Some("openai"),
+        "deepseek" => Some("deepseek"),
+        "anthropic" => Some("anthropic"),
+        "qwen" => Some("qwen"),
+        "zhipu" => Some("zhipu"),
+        "kimi" => Some("kimi"),
+        "minimax" => Some("minimax"),
+        "doubao" => Some("doubao"),
+        "xai" => Some("xai"),
+        "openrouter" => Some("openrouter"),
+        _ => None,
+    }
+}
+
+fn registry_to_catalog_provider_id(reg_pid: &str) -> Option<&'static str> {
+    match reg_pid.trim() {
+        "gemini" => Some("google"),
+        "openai" => Some("openai"),
+        "deepseek" => Some("deepseek"),
+        "anthropic" => Some("anthropic"),
+        "qwen" => Some("qwen"),
+        "zhipu" => Some("zhipu"),
+        "kimi" => Some("kimi"),
+        "minimax" => Some("minimax"),
+        "doubao" => Some("doubao"),
+        "xai" => Some("xai"),
+        "openrouter" => Some("openrouter"),
+        _ => None,
+    }
+}
+
+fn normalize_model_id_for_provider(reg_pid: &str, mid: &str) -> String {
+    let trimmed = mid.trim();
+    if reg_pid == "gemini" {
+        trimmed.strip_prefix("models/").unwrap_or(trimmed).to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn collect_preserved_model_ids(hub: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(roles) = hub.get("activeRoles").and_then(Value::as_object) {
+        for v in roles.values() {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !out.iter().any(|x| x == s) {
+                    out.push(s.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(customs) = hub.get("customModels").and_then(Value::as_array) {
+        for cm in customs {
+            let cid = cm.get("id").and_then(Value::as_str).unwrap_or("").trim();
+            let mid = cm.get("modelName").and_then(Value::as_str).unwrap_or("").trim();
+            if !mid.is_empty() {
+                let entry = if !cid.is_empty() {
+                    format!("{cid}::{mid}")
+                } else {
+                    mid.to_owned()
+                };
+                if !out.iter().any(|x| x == &entry) {
+                    out.push(entry);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_model_preserved(reg_pid: &str, mid: &str, preserved_ids: &[String]) -> bool {
+    let clean_mid = normalize_model_id_for_provider(reg_pid, mid);
+    if clean_mid.is_empty() {
+        return false;
+    }
+    for item in preserved_ids {
+        let trimmed = item.trim();
+        if let Some((p_pid, p_mid)) = trimmed.split_once("::") {
+            if p_pid.trim() == reg_pid
+                && normalize_model_id_for_provider(reg_pid, p_mid) == clean_mid
+            {
+                return true;
+            }
+        } else if normalize_model_id_for_provider(reg_pid, trimmed) == clean_mid {
+            return true;
+        }
+    }
+    false
+}
+
+fn catalog_replaces_target(catalog: &Value, cat_pid: &str, mid: &str) -> Option<String> {
+    let replaces = catalog.get("replaces").and_then(Value::as_object)?;
+    let stripped = mid.trim().strip_prefix("models/").unwrap_or(mid.trim());
+    let prefixed = format!("{cat_pid}/{stripped}");
+    for key in [mid.trim(), stripped, prefixed.as_str()] {
+        if let Some(target) = replaces.get(key).and_then(Value::as_str) {
+            if !target.trim().is_empty() {
+                return Some(target.trim().to_owned());
+            }
+        }
+    }
+    let lower_stripped = stripped.to_ascii_lowercase();
+    let lower_prefixed = prefixed.to_ascii_lowercase();
+    for (k, v) in replaces {
+        let kl = k.to_ascii_lowercase();
+        if kl == lower_stripped || kl == lower_prefixed {
+            if let Some(target) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(target.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn curated_model_ids_for_provider(catalog: &Value, reg_pid: &str) -> Vec<String> {
+    let Some(cat_pid) = registry_to_catalog_provider_id(reg_pid) else {
+        return Vec::new();
+    };
+    catalog
+        .get("providers")
+        .and_then(|p| p.get(cat_pid))
+        .and_then(|p| p.get("models"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("id").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_deprecated_or_bloat_model(
+    reg_pid: &str,
+    mid: &str,
+    catalog: Option<&Value>,
+    cat_curated_ids: &[String],
+) -> bool {
+    let clean = normalize_model_id_for_provider(reg_pid, mid);
+    if clean.is_empty() {
+        return true;
+    }
+    if cat_curated_ids
+        .iter()
+        .any(|c| normalize_model_id_for_provider(reg_pid, c) == clean)
+    {
+        return false;
+    }
+    if let Some(cat) = catalog {
+        let cat_pid = registry_to_catalog_provider_id(reg_pid).unwrap_or(reg_pid);
+        if catalog_replaces_target(cat, cat_pid, &clean).is_some() {
+            return true;
+        }
+    }
+    if !is_chat_model_id(&clean) {
+        return true;
+    }
+    let l = clean.to_ascii_lowercase();
+    l.contains("preview")
+        || l.contains("happyhorse")
+        || l.contains("-image")
+        || l.contains("video")
+        || l.contains("-i2v")
+        || l.contains("-r2v")
+        || l.contains("-t2v")
+        || l.contains("transcribe")
+        || l.contains("robotics")
+        || l.contains("computer-use")
+        || l.contains("deep-research")
+        || l.contains("veo")
+        || l.contains("lyria")
+        || l.contains("gemma")
+        || l.contains("omni")
+        || l.starts_with("gpt-3.5")
+        || l.starts_with("gpt-4")
+        || l.starts_with("gpt-5")
+        || l.starts_with("gpt-6-")
+        || l == "gpt-6.2-astra"
+        || l == "astra-6"
+        || l == "chat-latest"
+        || l.starts_with("o1")
+        || l.starts_with("o3")
+        || l.starts_with("o4")
+        || l.starts_with("chatgpt-")
+        || l.starts_with("gemini-1.")
+        || l.starts_with("gemini-2.")
+        || l.starts_with("gemini-3.")
+        || l == "gemini-4-argon"
+        || l == "gemini-4-carbon"
+        || l.starts_with("qwen2")
+        || l.starts_with("qwen3.5")
+        || l.starts_with("qwen3.6")
+        || l.starts_with("qwen3.7")
+        || l == "qwen3.8-max"
+        || l == "qwen3.8-27b"
+        || l == "qwen3-coder-next"
+        || l.starts_with("glm-4")
+        || l == "glm-5"
+        || l == "glm-5-turbo"
+        || l == "glm-5v-turbo"
+        || l == "glm-5.1"
+        || l == "glm-5.3"
+        || l.starts_with("kimi-k2")
+        || l == "kimi-k3"
+        || l == "kimi-k3.1"
+        || l.starts_with("moonshot-v1")
+        || l.starts_with("minimax-m2")
+        || l == "minimax-m3"
+        || l.starts_with("abab")
+        || l.starts_with("doubao-seed-1")
+        || l.starts_with("doubao-seed-2-0-code")
+        || l.starts_with("doubao-seed-2-0-lite")
+        || l.starts_with("doubao-seed-2-0-mini")
+        || l.starts_with("claude-3")
+        || l.starts_with("claude-sonnet-4")
+        || l.starts_with("claude-opus-4")
+        || l.starts_with("claude-haiku-4")
+        || l.starts_with("claude-fable")
+        || l == "claude-opus-5"
+        || l == "claude-sonnet-5"
+        || l.starts_with("grok-2")
+        || l.starts_with("grok-3")
+        || l.starts_with("grok-4.3")
+        || l.starts_with("grok-4.5")
+        || l.starts_with("grok-4.6")
+        || l.starts_with("grok-build")
+}
+
+fn get_url_curl_with_timeout(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<String, &'static str> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("PROVIDER_INVALID_URL");
+    }
+    let curl_bin = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let mut cmd = std::process::Command::new(curl_bin);
+    let max_time = timeout_secs.max(1).to_string();
+    let connect_timeout = timeout_secs.clamp(1, 2).to_string();
+    cmd.args([
+        "-fsS",
+        "--connect-timeout",
+        &connect_timeout,
+        "--max-time",
+        &max_time,
+        "--noproxy",
+        "127.0.0.1,localhost",
+        "-X",
+        "GET",
+        trimmed,
+    ]);
+    for (k, v) in headers {
+        cmd.args(["-H", &format!("{k}: {v}")]);
+    }
+    let output = cmd.output().map_err(|_| "PROVIDER_UNREACHABLE")?;
+    if !output.status.success() {
+        return Err("PROVIDER_UNREACHABLE");
+    }
+    String::from_utf8(output.stdout).map_err(|_| "PROVIDER_INVALID_RESPONSE")
+}
+
+fn project_knowledge_feed_to_catalog(feed: &Value) -> Option<Value> {
+    if feed.get("providers").and_then(Value::as_object).is_some() {
+        return Some(feed.clone());
+    }
+    let feed_obj = feed.as_object()?;
+    let mut replaces = serde_json::Map::new();
+    let mut providers = serde_json::Map::new();
+
+    for cat_pid in CATALOG_PROVIDER_IDS {
+        let Some(pobj) = feed_obj.get(cat_pid).and_then(Value::as_object) else {
+            continue;
+        };
+        let models_obj = pobj.get("models").and_then(Value::as_object);
+        if let Some(m_map) = models_obj {
+            for (mid, minfo) in m_map {
+                if let Some(target) = minfo.get("replaced_by").and_then(Value::as_str) {
+                    let t = target.trim();
+                    if !t.is_empty() {
+                        replaces.insert(mid.clone(), json!(t));
+                    }
+                }
+            }
+        }
+
+        let mut selected_ids: Vec<(String, &'static str)> = Vec::new();
+        if let Some(curated) = pobj.get("curated_active").and_then(Value::as_object) {
+            for tier_key in ["pro", "flash"] {
+                if let Some(mid) = curated.get(tier_key).and_then(Value::as_str).map(str::trim) {
+                    if !mid.is_empty() && !selected_ids.iter().any(|(id, _)| id == mid) {
+                        selected_ids.push((mid.to_owned(), tier_key));
+                    }
+                }
+            }
+        }
+        if selected_ids.is_empty() {
+            if let Some(m_map) = models_obj {
+                for (mid, minfo) in m_map {
+                    if selected_ids.len() >= 2 {
+                        break;
+                    }
+                    let status = minfo.get("status").and_then(Value::as_str).unwrap_or("");
+                    if status == "deprecated" || !is_chat_model_id(mid) {
+                        continue;
+                    }
+                    selected_ids.push((mid.clone(), "curated"));
+                }
+            }
+        }
+        if selected_ids.is_empty() {
+            continue;
+        }
+
+        let mut model_entries = Vec::new();
+        for (mid, fallback_tier) in &selected_ids {
+            let minfo = models_obj.and_then(|m| m.get(mid));
+            let label = minfo
+                .and_then(|m| m.get("display_name").or_else(|| m.get("label")))
+                .and_then(Value::as_str)
+                .unwrap_or(mid.as_str());
+            let tier = minfo
+                .and_then(|m| m.get("tier"))
+                .and_then(Value::as_str)
+                .unwrap_or(*fallback_tier);
+            let input_usd = minfo
+                .and_then(|m| m.get("input_usd").and_then(Value::as_f64))
+                .or_else(|| {
+                    minfo
+                        .and_then(|m| m.get("input_price_cny_per_1m").and_then(Value::as_f64))
+                        .map(|c| (c / 7.2 * 1000.0).round() / 1000.0)
+                })
+                .unwrap_or(0.0);
+            let output_usd = minfo
+                .and_then(|m| m.get("output_usd").and_then(Value::as_f64))
+                .or_else(|| {
+                    minfo
+                        .and_then(|m| m.get("output_price_cny_per_1m").and_then(Value::as_f64))
+                        .map(|c| (c / 7.2 * 1000.0).round() / 1000.0)
+                })
+                .unwrap_or(0.0);
+            let mut entry = json!({
+                "id": mid,
+                "label": label,
+                "tier": tier,
+                "input_usd": input_usd,
+                "output_usd": output_usd,
+            });
+            if let Some(cw) = minfo.and_then(|m| m.get("context_window")).and_then(Value::as_u64) {
+                entry["context_window"] = json!(cw);
+            }
+            if let Some(mt) = minfo
+                .and_then(|m| m.get("max_output_tokens").or_else(|| m.get("max_tokens")))
+                .and_then(Value::as_u64)
+            {
+                entry["max_tokens"] = json!(mt);
+            }
+            if let Some(caps) = minfo.and_then(|m| m.get("capabilities")).and_then(Value::as_array) {
+                entry["capabilities"] = Value::Array(caps.clone());
+            }
+            model_entries.push(entry);
+        }
+
+        let default_model = pobj
+            .get("curated_active")
+            .and_then(|c| c.get("flash").or_else(|| c.get("pro")))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| selected_ids[0].0.clone());
+        let base_url = pobj
+            .get("api_base_openai_compat")
+            .or_else(|| pobj.get("api_base"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim_end_matches('/')
+            .to_owned();
+        let name = pobj
+            .get("display_name")
+            .and_then(Value::as_str)
+            .unwrap_or(cat_pid);
+
+        providers.insert(
+            cat_pid.to_owned(),
+            json!({
+                "id": cat_pid,
+                "name": name,
+                "base_url": base_url,
+                "default_model": default_model,
+                "models": model_entries,
+            }),
+        );
+    }
+
+    if providers.is_empty() {
+        return None;
+    }
+    let verified_date = feed_obj
+        .get("_last_global_verified")
+        .and_then(Value::as_str)
+        .unwrap_or("2026-12-12");
+    Some(json!({
+        "schema_version": "1.0.0",
+        "verified_date": verified_date,
+        "replaces": replaces,
+        "providers": providers,
+    }))
+}
+
+pub fn fetch_curated_catalog() -> Option<Value> {
+    let mut urls = Vec::new();
+    let mut skip_network = false;
+    if let Ok(custom) = std::env::var("BOB_MODEL_CATALOG_URL") {
+        let trimmed = custom.trim();
+        if matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "off" | "none" | "disabled"
+        ) {
+            skip_network = true;
+        } else if !trimmed.is_empty() {
+            urls.push(trimmed.to_owned());
+        }
+    }
+    if !skip_network {
+        for fallback in [CURATED_CATALOG_LOCAL_URL, CURATED_CATALOG_PUBLIC_URL] {
+            if !urls.iter().any(|u| u == fallback) {
+                urls.push(fallback.to_owned());
+            }
+        }
+        for url in urls {
+            if let Ok(body) = get_url_curl_with_timeout(&url, &[("Accept", "application/json")], 4) {
+                if let Ok(val) = serde_json::from_str::<Value>(&body) {
+                    if val.get("providers").and_then(Value::as_object).is_some() {
+                        return Some(val);
+                    }
+                }
+            }
+        }
+    }
+    ModelHubRuntime::try_load_knowledge_feed()
+        .and_then(|feed| project_knowledge_feed_to_catalog(&feed))
+}
+
+pub fn apply_curated_catalog_to_registry(
+    registry: &mut Value,
+    catalog: &Value,
+    preserved_ids: &[String],
+) -> bool {
+    let Some(cat_providers) = catalog.get("providers").and_then(Value::as_object) else {
+        return false;
+    };
+    let before = registry.clone();
+    if !registry.is_object() {
+        *registry = json!({ "$schema_version": 4, "providers": [] });
+    }
+    if !registry["providers"].is_array() {
+        registry["providers"] = json!([]);
+    }
+
+    for (cat_pid, cat_prov) in cat_providers {
+        let Some(reg_pid) = catalog_to_registry_provider_id(cat_pid) else {
+            continue;
+        };
+        let Some(cat_models) = cat_prov.get("models").and_then(Value::as_array) else {
+            continue;
+        };
+        let default_model = cat_prov
+            .get("default_model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let mut curated_models: Vec<Value> = Vec::with_capacity(cat_models.len());
+        for (idx, cm) in cat_models.iter().enumerate() {
+            let Some(mid) = cm.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let label = cm
+                .get("label")
+                .or_else(|| cm.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or(mid);
+            let tier = cm.get("tier").and_then(Value::as_str).unwrap_or("");
+            let input_usd = cm
+                .get("input_usd")
+                .or_else(|| cm.get("input_price_usd_per_1m"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let output_usd = cm
+                .get("output_usd")
+                .or_else(|| cm.get("output_price_usd_per_1m"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let has_vision = cm
+                .get("capabilities")
+                .and_then(Value::as_array)
+                .map(|caps| caps.iter().any(|c| c.as_str() == Some("vision")))
+                .unwrap_or(false);
+            let is_default = default_model.map_or(idx == 0, |dm| dm == mid);
+
+            let is_cn_cny_provider = matches!(
+                reg_pid,
+                "deepseek" | "qwen" | "zhipu" | "kimi" | "minimax" | "doubao"
+            );
+            let (pricing_in, pricing_out) = if is_cn_cny_provider {
+                (
+                    (input_usd * 7.2 * 100.0).round() / 100.0,
+                    (output_usd * 7.2 * 100.0).round() / 100.0,
+                )
+            } else {
+                (input_usd, output_usd)
+            };
+
+            let mut entry = json!({
+                "id": mid,
+                "name": label,
+                "label": label,
+                "tier": tier,
+                "visible": true,
+                "vision": has_vision,
+                "default": is_default,
+                "pricing": { "input": pricing_in, "output": pricing_out },
+                "input_price_usd_per_1m": input_usd,
+                "output_price_usd_per_1m": output_usd,
+            });
+            if let Some(cw) = cm.get("context_window").and_then(Value::as_u64) {
+                entry["context_window"] = json!(cw);
+            }
+            if let Some(mt) = cm.get("max_tokens").and_then(Value::as_u64) {
+                entry["max_tokens"] = json!(mt);
+            }
+            curated_models.push(entry);
+        }
+        if curated_models.is_empty() {
+            continue;
+        }
+
+        let catalog_base_url = if reg_pid == "deepseek" {
+            cat_prov
+                .get("openai_base_url")
+                .and_then(Value::as_str)
+                .unwrap_or("https://api.deepseek.com")
+        } else {
+            cat_prov
+                .get("openai_base_url")
+                .or_else(|| cat_prov.get("base_url"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        }
+        .trim()
+        .to_owned();
+
+        let providers_arr = registry["providers"].as_array_mut().unwrap();
+        if let Some(existing_prov) = providers_arr
+            .iter_mut()
+            .find(|p| p.get("id").and_then(Value::as_str) == Some(reg_pid))
+        {
+            if let Some(existing_models) = existing_prov.get("models").and_then(Value::as_array) {
+                for em in existing_models {
+                    let em_id = em.get("id").and_then(Value::as_str).unwrap_or("").trim();
+                    if em_id.is_empty() {
+                        continue;
+                    }
+                    let clean_em_id = normalize_model_id_for_provider(reg_pid, em_id);
+                    let already_curated = curated_models.iter().any(|cm| {
+                        let cid = cm.get("id").and_then(Value::as_str).unwrap_or("");
+                        normalize_model_id_for_provider(reg_pid, cid) == clean_em_id
+                    });
+                    if !already_curated && is_model_preserved(reg_pid, em_id, preserved_ids) {
+                        let mut preserved_entry = em.clone();
+                        if let Some(newer) = catalog_replaces_target(catalog, cat_pid, em_id) {
+                            preserved_entry["replaced_by"] = json!(newer);
+                        }
+                        curated_models.push(preserved_entry);
+                    }
+                }
+            }
+            existing_prov["models"] = Value::Array(curated_models);
+            if let Some(dm) = default_model {
+                existing_prov["default_model"] = json!(dm);
+            }
+            let current_base = existing_prov
+                .get("base_url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if (current_base.is_empty()
+                || (current_base.starts_with("http://") && catalog_base_url.starts_with("https://")))
+                && !catalog_base_url.is_empty()
+            {
+                existing_prov["base_url"] = json!(catalog_base_url);
+            }
+        } else {
+            let pname = cat_prov
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(reg_pid);
+            let mut new_prov = json!({
+                "id": reg_pid,
+                "name": pname,
+                "base_url": catalog_base_url,
+                "supports_model_list": true,
+                "models": curated_models,
+            });
+            if let Some(dm) = default_model {
+                new_prov["default_model"] = json!(dm);
+            }
+            providers_arr.push(new_prov);
+        }
+    }
+
+    if let Some(verified) = catalog
+        .get("verified_date")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        registry["last_updated"] = json!(verified);
+    }
+
+    *registry != before
 }
 
 fn get_https_curl(
@@ -2400,6 +3135,279 @@ mod tests {
             .expect("clear remote node token");
         let nodes3 = snap3["remoteNodes"].as_array().unwrap();
         assert_eq!(nodes3[0]["hasToken"], json!(false));
+    }
+
+    #[test]
+    fn curated_catalog_prunes_bloat_and_retains_preserved_active_roles() {
+        let mut registry = json!({
+            "$schema_version": 4,
+            "last_updated": "2026-10-30",
+            "providers": [
+                {
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "base_url": "https://api.openai.com/v1",
+                    "models": [
+                        { "id": "gpt-3.5-turbo", "name": "gpt-3.5-turbo", "visible": false },
+                        { "id": "gpt-4o", "name": "GPT-4o", "visible": true },
+                        { "id": "gpt-6.2-astra", "name": "GPT 6.2 Astra", "visible": true }
+                    ]
+                },
+                {
+                    "id": "gemini",
+                    "name": "Google Gemini",
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "models": [
+                        { "id": "models/gemini-2.5-flash", "name": "Gemini 2.5 Flash", "visible": true },
+                        { "id": "gemini-4-argon", "name": "Gemini 4 Argon", "visible": true },
+                        { "id": "gemini-3.8-flash", "name": "Gemini 3.8 Flash", "visible": true }
+                    ]
+                },
+                {
+                    "id": "qwen",
+                    "name": "阿里云百炼",
+                    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "models": [
+                        { "id": "happyhorse-1.0-i2v", "name": "HappyHorse", "visible": true },
+                        { "id": "qwen3.5-plus", "name": "Qwen 3.5 Plus", "visible": true },
+                        { "id": "qwen3.8-max", "name": "Qwen 3.8 Max", "visible": true }
+                    ]
+                }
+            ]
+        });
+
+        let catalog = json!({
+            "schema_version": "1.0.0",
+            "verified_date": "2026-12-12",
+            "replaces": {
+                "gpt-6.2-astra": "gpt-6.3-astra",
+                "gpt-4o": "gpt-6.2-sol",
+                "gemini-4-argon": "gemini-4-neon",
+                "gemini-2.5-flash": "gemini-4-hydrogen",
+                "gemini-3.8-flash": "gemini-4-hydrogen",
+                "happyhorse-1.0-i2v": "qwen3.8-flash",
+                "qwen3.5-plus": "qwen3.8-flash"
+            },
+            "providers": {
+                "openai": {
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "base_url": "https://api.openai.com/v1",
+                    "default_model": "gpt-6.2-sol",
+                    "models": [
+                        {
+                            "id": "gpt-6.3-astra",
+                            "label": "OpenAI Astra 6.3",
+                            "tier": "pro",
+                            "input_usd": 8.0,
+                            "output_usd": 40.0,
+                            "context_window": 1050000,
+                            "max_tokens": 128000,
+                            "capabilities": ["chat", "code", "vision"]
+                        },
+                        {
+                            "id": "gpt-6.2-sol",
+                            "label": "OpenAI Sol 6.2",
+                            "tier": "flash",
+                            "input_usd": 1.5,
+                            "output_usd": 6.0,
+                            "context_window": 1000000,
+                            "max_tokens": 64000,
+                            "capabilities": ["chat", "code", "vision"]
+                        }
+                    ]
+                },
+                "google": {
+                    "id": "google",
+                    "name": "Google Gemini",
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "default_model": "gemini-4-neon",
+                    "models": [
+                        {
+                            "id": "gemini-4-neon",
+                            "label": "Gemini 4 Neon",
+                            "tier": "pro",
+                            "input_usd": 0.8,
+                            "output_usd": 3.0,
+                            "context_window": 1048576,
+                            "max_tokens": 65536,
+                            "capabilities": ["chat", "code", "vision"]
+                        },
+                        {
+                            "id": "gemini-4-hydrogen",
+                            "label": "Gemini 4 Hydrogen",
+                            "tier": "flash",
+                            "input_usd": 0.5,
+                            "output_usd": 2.0,
+                            "context_window": 1048576,
+                            "max_tokens": 65536,
+                            "capabilities": ["chat", "code", "vision"]
+                        }
+                    ]
+                },
+                "qwen": {
+                    "id": "qwen",
+                    "name": "Qwen",
+                    "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                    "default_model": "qwen3.8-flash",
+                    "models": [
+                        {
+                            "id": "qwen4-max",
+                            "label": "Qwen4 Max",
+                            "tier": "pro",
+                            "input_usd": 2.0,
+                            "output_usd": 6.0,
+                            "context_window": 1000000,
+                            "max_tokens": 32768,
+                            "capabilities": ["chat", "code", "vision"]
+                        },
+                        {
+                            "id": "qwen3.8-flash",
+                            "label": "Qwen3.8 Flash",
+                            "tier": "flash",
+                            "input_usd": 0.15,
+                            "output_usd": 0.469,
+                            "context_window": 1000000,
+                            "max_tokens": 16384,
+                            "capabilities": ["chat", "code"]
+                        }
+                    ]
+                }
+            }
+        });
+
+        let preserved = vec!["gemini::gemini-3.8-flash".to_owned()];
+        let changed = apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved);
+        assert!(changed);
+        assert_eq!(registry["last_updated"], "2026-12-12");
+
+        let providers = registry["providers"].as_array().unwrap();
+        let openai_ids: Vec<&str> = providers
+            .iter()
+            .find(|p| p["id"] == "openai")
+            .unwrap()["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(openai_ids, vec!["gpt-6.3-astra", "gpt-6.2-sol"]);
+
+        let gemini_models = providers
+            .iter()
+            .find(|p| p["id"] == "gemini")
+            .unwrap()["models"]
+            .as_array()
+            .unwrap();
+        let gemini_ids: Vec<&str> = gemini_models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            gemini_ids,
+            vec!["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
+        );
+        let preserved_entry = gemini_models
+            .iter()
+            .find(|m| m["id"] == "gemini-3.8-flash")
+            .unwrap();
+        assert_eq!(preserved_entry["replaced_by"], "gemini-4-hydrogen");
+
+        let qwen_ids: Vec<&str> = providers
+            .iter()
+            .find(|p| p["id"] == "qwen")
+            .unwrap()["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(qwen_ids, vec!["qwen4-max", "qwen3.8-flash"]);
+
+        // Idempotent second application returns false
+        assert!(!apply_curated_catalog_to_registry(
+            &mut registry,
+            &catalog,
+            &preserved
+        ));
+    }
+
+    #[test]
+    fn sync_registry_from_curated_catalog_fetches_http_and_saves_atomically() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = json!({
+            "schema_version": "1.0.0",
+            "verified_date": "2026-12-12",
+            "replaces": { "gpt-3.5-turbo": "gpt-6.2-sol" },
+            "providers": {
+                "openai": {
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "base_url": "https://api.openai.com/v1",
+                    "default_model": "gpt-6.2-sol",
+                    "models": [
+                        { "id": "gpt-6.3-astra", "label": "OpenAI Astra 6.3", "tier": "pro", "input_usd": 8.0, "output_usd": 40.0, "context_window": 1050000, "max_tokens": 128000, "capabilities": ["chat", "vision"] },
+                        { "id": "gpt-6.2-sol", "label": "OpenAI Sol 6.2", "tier": "flash", "input_usd": 1.5, "output_usd": 6.0, "context_window": 1000000, "max_tokens": 64000, "capabilities": ["chat", "vision"] }
+                    ]
+                }
+            }
+        })
+        .to_string();
+
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ModelHubRuntime::with_file_vault(dir.path().to_path_buf()).unwrap();
+        // Seed bloated registry on disk
+        runtime
+            .save_registry(&json!({
+                "$schema_version": 4,
+                "providers": [{
+                    "id": "openai",
+                    "name": "OpenAI",
+                    "base_url": "https://api.openai.com/v1",
+                    "models": [
+                        { "id": "gpt-3.5-turbo", "name": "gpt-3.5-turbo", "visible": false },
+                        { "id": "gpt-4o", "name": "GPT-4o", "visible": true }
+                    ]
+                }]
+            }))
+            .unwrap();
+
+        let prev_env = std::env::var("BOB_MODEL_CATALOG_URL").ok();
+        std::env::set_var("BOB_MODEL_CATALOG_URL", format!("http://{addr}/catalog"));
+        let updated = runtime.sync_registry_from_curated_catalog();
+        if let Some(prev) = prev_env {
+            std::env::set_var("BOB_MODEL_CATALOG_URL", prev);
+        } else {
+            std::env::remove_var("BOB_MODEL_CATALOG_URL");
+        }
+        let _ = handle.join();
+
+        assert!(updated);
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("model_providers.json")).unwrap(),
+        )
+        .unwrap();
+        let openai_models = saved["providers"][0]["models"].as_array().unwrap();
+        assert_eq!(openai_models.len(), 2);
+        assert_eq!(openai_models[0]["id"], "gpt-6.3-astra");
+        assert_eq!(openai_models[1]["id"], "gpt-6.2-sol");
     }
 }
 

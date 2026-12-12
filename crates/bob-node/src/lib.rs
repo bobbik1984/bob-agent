@@ -126,6 +126,10 @@ impl NodeContext {
         let db_path = config.data_dir.join("kernel.sqlite");
         let app = LocalApp::open(&db_path).map_err(|_| "KERNEL_OPEN_FAILED")?;
         let runtime = ModelHubRuntime::with_file_vault(config.data_dir.clone())?;
+        #[cfg(not(test))]
+        {
+            let _ = runtime.sync_registry_from_curated_catalog();
+        }
         let online_store_path = config.data_dir.join("online_work_store.json");
         let online = load_online_state(&online_store_path);
         let mut ctx = Self {

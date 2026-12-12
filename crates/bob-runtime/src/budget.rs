@@ -132,8 +132,8 @@ pub fn resolve_model_price(
                                     .unwrap_or(0.0);
                                 if input > 0.0 || output > 0.0 {
                                     let currency = match prov_id {
-                                        "openai" | "anthropic" | "google" | "groq" | "mistral"
-                                        | "openrouter" => PriceCurrency::Usd,
+                                        "openai" | "anthropic" | "google" | "gemini" | "xai"
+                                        | "groq" | "mistral" | "openrouter" => PriceCurrency::Usd,
                                         _ => PriceCurrency::Cny,
                                     };
                                     return Ok(ModelPrice {
@@ -142,6 +142,21 @@ pub fn resolve_model_price(
                                         currency,
                                     });
                                 }
+                            }
+                            let input_usd = m
+                                .get("input_price_usd_per_1m")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0);
+                            let output_usd = m
+                                .get("output_price_usd_per_1m")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0);
+                            if input_usd > 0.0 || output_usd > 0.0 {
+                                return Ok(ModelPrice {
+                                    input_per_million: input_usd,
+                                    output_per_million: output_usd,
+                                    currency: PriceCurrency::Usd,
+                                });
                             }
                         }
                     }

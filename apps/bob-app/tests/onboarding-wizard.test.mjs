@@ -142,7 +142,7 @@ test('Step 2 provider presets auto-pair Clerk (fast reply) and Maker (deep worke
     {
       provider_id: 'deepseek',
       display_name: 'DeepSeek Official',
-      clerk_model: 'deepseek-v4.1-flash-1017',
+      clerk_model: 'deepseek-flash',
       maker_model: 'deepseek-v4-pro',
       recommended: true,
     },
@@ -153,16 +153,16 @@ test('Step 2 provider presets auto-pair Clerk (fast reply) and Maker (deep worke
   assert.deepEqual(featured, ['deepseek', 'gemini', 'openai', 'anthropic', 'openrouter']);
 
   const dsPair = resolveAutoPairedModels(merged, 'deepseek');
-  assert.equal(dsPair.clerkModel, 'deepseek-v4.1-flash-1017');
+  assert.equal(dsPair.clerkModel, 'deepseek-flash');
   assert.equal(dsPair.makerModel, 'deepseek-v4-pro');
 
   const geminiPair = resolveAutoPairedModels(merged, 'gemini');
-  assert.equal(geminiPair.clerkModel, 'models/gemini-2.5-flash');
-  assert.equal(geminiPair.makerModel, 'models/gemini-2.5-pro');
+  assert.equal(geminiPair.clerkModel, 'gemini-4-hydrogen');
+  assert.equal(geminiPair.makerModel, 'gemini-4-neon');
 
   const qwenPair = resolveAutoPairedModels(merged, 'qwen');
   assert.equal(qwenPair.clerkModel, 'qwen3.8-flash');
-  assert.equal(qwenPair.makerModel, 'qwen3.8-max');
+  assert.equal(qwenPair.makerModel, 'qwen4-max');
 });
 
 test('3-Step Onboarding HTTP flow: status -> claim (token + rate-limit/front-run guards) -> provider -> persona', async () => {
