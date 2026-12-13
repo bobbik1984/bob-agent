@@ -10,6 +10,10 @@ import JarvisWidgetGrid from './JarvisWidgetGrid.vue';
 import FeatureTrialBanner from './FeatureTrialBanner.vue';
 import VirtualBrowserModal from './VirtualBrowserModal.vue';
 
+function isStaleWaitingConfirmation(message) {
+  return message?.role === 'assistant' && String(message?.content || '').trim() === '[Waiting for confirmation]';
+}
+
 const {
   t,
   brandLogo,
@@ -271,7 +275,18 @@ function latestWorkerStepSummary(task) {
             }}
           </span>
           <span v-if="message.source === 'native_session_result'" class="message-state">{{ t('assistantNativeResult') }}</span>
-          <MessageContent :content="message.content" :plain="message.role === 'user'" :stream="message.role === 'assistant' && msgIdx === messages.length - 1 && message.id === streamingMsgId" />
+          <div
+            v-if="isStaleWaitingConfirmation(message)"
+            class="waiting-confirmation-notice"
+            role="status"
+          >
+            {{
+              jarvisHome?.cardsForMessage(message)?.length
+                ? t('waitingForConfirmationActive')
+                : t('waitingForConfirmationExpired')
+            }}
+          </div>
+          <MessageContent v-else :content="message.content" :plain="message.role === 'user'" :stream="message.role === 'assistant' && msgIdx === messages.length - 1 && message.id === streamingMsgId" />
           <div v-if="jarvisHome?.cardsForMessage(message)?.length" class="message-action-cards">
             <ActionCard
               v-for="c in jarvisHome.cardsForMessage(message)"
@@ -1037,5 +1052,16 @@ function latestWorkerStepSummary(task) {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.waiting-confirmation-notice {
+  margin-top: var(--gap-2xs);
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--line);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
 }
 </style>

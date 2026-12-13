@@ -15,6 +15,7 @@ import {readingCache,readingKey,connectionPrefix} from '../reading-cache.mjs';
 import {isTestOrScratchSession} from '../conversation-directory.mjs';
 import {createPersistentPreviewCache} from '../persistent-preview-cache.mjs';
 import {CHUNK_UPLOAD_THRESHOLD,MAX_ATTACHMENT_BYTES,bytesToBase64,prepareAttachmentBinary,uploadAttachmentChunks} from '../attachment-upload.mjs';
+import { buildHarnessEffortOptions, buildHarnessModelOptions } from '../harness-models.mjs';
 const props=defineProps({nodes:{type:Array,default:()=>[]}, target:{type:Object,default:null}});
 const {t}=useI18n();
 const connection=ref(''), sessions=ref([]), selected=ref(null), history=ref(null), search=ref(''), busy=ref(false), sending=ref(false), error=ref(''), notice=ref(''), draft=ref(''), pending=ref(null);
@@ -343,52 +344,19 @@ watch([connection, supportsModelOverride], ([cid, ok]) => {
 }, { immediate: true });
 
 const modelOptions = computed(() => {
-  const def = [{ value: '', label: t('modelNodeDefault') }];
   const dynamicList = nodeModelsByConnection.value[connection.value || '']?.[sessionHarnessKind.value];
-  if (Array.isArray(dynamicList) && dynamicList.length > 0) {
-    return [...def, ...dynamicList.map(m => ({ value: m.id, label: m.label || m.id }))];
-  }
-  switch (sessionHarnessKind.value) {
-    case 'codex':
-      return [...def, { value: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' }, { value: 'gpt-6.2-astra', label: 'GPT-6.2-Astra' }, { value: 'gpt-6.1-sol', label: 'GPT-6.1-Sol' }, { value: 'gpt-6-sol', label: 'GPT-6-Sol' }];
-    case 'claude':
-      return [...def, { value: 'sonnet', label: 'Claude Sonnet' }, { value: 'opus', label: 'Claude Opus' }, { value: 'haiku', label: 'Claude Haiku' }];
-    case 'copilot':
-      return [...def, { value: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5' }, { value: 'gpt-5', label: 'GPT-5' }, { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' }];
-    case 'pi':
-    case 'dsh':
-      return [...def, { value: 'deepseek-chat', label: 'deepseek-chat' }, { value: 'deepseek-reasoner', label: 'deepseek-reasoner' }];
-    default:
-      return def;
-  }
+  return buildHarnessModelOptions(sessionHarnessKind.value, dynamicList, t('modelNodeDefault'));
 });
 
-const EFFORT_I18N_KEYS = {
-  low: 'effortLow',
-  medium: 'effortMedium',
-  high: 'effortHigh',
-  xhigh: 'effortXHigh',
-  max: 'effortMax',
-  ultra: 'effortUltra',
-};
-
 const effortOptions = computed(() => {
-  const def = { value: '', label: t('effortNodeDefault') };
   const dynamicList = nodeModelsByConnection.value[connection.value || '']?.[sessionHarnessKind.value];
-  let efforts = ['low', 'medium', 'high'];
-  if (Array.isArray(dynamicList) && dynamicList.length > 0) {
-    const matched = dynamicList.find(m => m.id === selectedModel.value) || dynamicList[0];
-    if (Array.isArray(matched?.efforts) && matched.efforts.length > 0) {
-      efforts = matched.efforts;
-    }
-  }
-  return [
-    def,
-    ...efforts.map(e => ({
-      value: e,
-      label: EFFORT_I18N_KEYS[e] ? t(EFFORT_I18N_KEYS[e]) : e,
-    })),
-  ];
+  return buildHarnessEffortOptions(
+    sessionHarnessKind.value,
+    selectedModel.value,
+    dynamicList,
+    t('effortNodeDefault'),
+    t,
+  );
 });
 
 function onSelectSessionModel(val) {

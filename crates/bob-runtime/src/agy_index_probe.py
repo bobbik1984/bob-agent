@@ -3398,7 +3398,7 @@ def _claude_tool_arguments(cfg):
 def _codex_turn_policies(mode, creating=False, userns_restricted=None):
     if userns_restricted is None:
         userns_restricted = _linux_userns_restricted()
-    if creating or mode in ('deny', 'read_only', None, ''):
+    if mode in ('deny', 'read_only', None, '') or (creating and mode not in ('full_auto', 'workspace_auto', 'interactive')):
         return False, 'never', 'read-only', {'type': 'readOnly'}
     if mode == 'full_auto':
         return True, 'on-request', 'danger-full-access', {'type': 'dangerFullAccess'}
@@ -3910,9 +3910,25 @@ def setup_native_session(cfg):
         if not isinstance(text,str) or not text.strip() or len(text.encode('utf-8')) > 32000 or not Path(cwd).is_dir():
             raise ValueError('HARNESS_SETUP_INVALID')
         source = globals().get('__BOB_PROBE_SRC__') or Path(__file__).read_text(encoding='utf-8')
+        raw_mode = str(cfg.get('approvalMode') or cfg.get('approval_mode') or 'full_auto').strip().lower()
+        if raw_mode == 'read_only':
+            approval_mode = 'deny'
+        elif raw_mode in ('full_auto', 'workspace_auto', 'interactive', 'deny'):
+            approval_mode = raw_mode
+        else:
+            approval_mode = 'full_auto'
+        claude_tools = [t for t in (cfg.get('claudeTools') or []) if isinstance(t, str) and t.strip()]
+        if tool == 'claude' and approval_mode not in ('deny', 'read_only') and not claude_tools:
+            approval_mode = 'deny'
         worker = {'session_id':sid,'request_id':rid,'text':text,'work_cwd':cwd,'project_cwd':cwd,
-                  'new_harness':tool,'policy_path':cfg.get('policyPath'),'approval_mode':'deny','claude_tools':[],
+                  'new_harness':tool,'policy_path':cfg.get('policyPath'),'approval_mode':approval_mode,'claude_tools':claude_tools,
                   'pi_session_dir':cfg.get('piDataDir') or ''}
+        model_override = str(cfg.get('model') or cfg.get('model_override') or '').strip()
+        if model_override:
+            worker['model_override'] = model_override
+        reasoning_effort = str(cfg.get('reasoningEffort') or cfg.get('reasoning_effort') or '').strip().lower()
+        if reasoning_effort in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra'):
+            worker['reasoning_effort'] = reasoning_effort
         if tool == 'pi' and not worker['pi_session_dir']:
             raise ValueError('HARNESS_WORKSPACE_MISSING')
         # Scope is included in the persisted fingerprint before spawning.

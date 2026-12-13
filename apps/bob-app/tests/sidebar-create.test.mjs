@@ -3,6 +3,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import {markRecentProject} from '../src/recent-projects.mjs';
+import {
+  buildHarnessEffortOptions,
+  buildHarnessModelOptions,
+  deriveConversationTitle,
+  isAbsoluteWorkspacePath,
+  mapCreationErrorKey,
+  splitParentAndSlug,
+} from '../src/harness-models.mjs';
 
 const source = readFileSync(new URL('../src/composables/useChatSession.mjs', import.meta.url), 'utf8');
 const readSection = (from, through) => source.slice(source.indexOf(from), source.indexOf(through));
@@ -13,6 +21,12 @@ function mount(bridge, storage = new Map()) {
   const opened = [];
   const ctx = vm.createContext({
     markRecentProject, setTimeout, clearTimeout,
+    buildHarnessEffortOptions,
+    buildHarnessModelOptions,
+    deriveConversationTitle,
+    isAbsoluteWorkspacePath,
+    mapCreationErrorKey,
+    splitParentAndSlug,
     ref: value => ({value}),
     computed: get => ({get value() { return get(); }}),
     ctx: {modelHub: {value: {state: {remote_nodes: [identity]}}}},
@@ -87,7 +101,7 @@ test('a lost create reply and a lost project-link reply recover the same native 
   assert.equal(linkWrites, 1);
   assert.deepEqual(calls, Array(3).fill([identity.id,'session-test-uuid',workspace,'Demo']));
   assert.equal(restored.opened[0].session.id, 'session-test-uuid');
-  assert.equal(restored.storage.size, 0);
+  assert.equal(restored.storage.get('bob-dsh-create-v1'), undefined);
 });
 
 test('read-only project associations cannot launch a remote session', async () => {
@@ -143,5 +157,5 @@ test('native creation dispatches the first message once and attaches the returne
   assert.equal(requests[1].text, 'First message');
   assert.equal(requests[1].requestId, requests[2].requestId);
   assert.equal(restored.opened[0].session.id, session);
-  assert.equal(restored.storage.size, 0);
+  assert.equal(restored.storage.get('bob-dsh-create-v1'), undefined);
 });

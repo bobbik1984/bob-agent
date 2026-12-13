@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue';
 import { nodeCreationKey, nodeLabel } from '../conversation-directory.mjs';
+import { CREATION_PERMISSION_OPTIONS, isAbsoluteWorkspacePath } from '../harness-models.mjs';
 
 const {
   t,
@@ -23,12 +24,38 @@ const {
   creationNodeLoading,
   creationBusy,
   creationError,
+  creationErrorDetail,
+  creationModel,
+  creationEffort,
+  creationApprovalMode,
+  showUnavailableTools,
+  creationSupportsModel,
+  creationSupportsEffort,
+  creationModelOptions,
+  creationEffortOptions,
   remoteCreation,
   selectCreationDevice,
   selectCreationTool,
+  unlockRemoteCreation,
   cancelCreateItem,
   submitCreateItem,
 } = inject('bobAppShell');
+
+const readyTools = computed(() =>
+  creationAvailableTools.value.filter(
+    tool => !tool.loaded || tool.available || tool.id === creationMode.value || tool.kind !== 'remote',
+  ),
+);
+const unavailableTools = computed(() =>
+  creationAvailableTools.value.filter(
+    tool => tool.loaded && !tool.available && tool.id !== creationMode.value && tool.kind === 'remote',
+  ),
+);
+const recentWorkspaceChips = computed(() => (creationWorkspaces.value || []).slice(0, 6));
+const showsShortNameHint = computed(() => {
+  const ws = String(creationWorkspace.value || '').trim();
+  return ws.length > 0 && !isAbsoluteWorkspacePath(ws);
+});
 
 const titleInputRef = ref(null);
 const projectSelectRef = ref(null);
@@ -165,7 +192,7 @@ function submitLabelKey() {
                     type="text"
                     maxlength="256"
                     class="modal-control"
-                    :placeholder="t(creatingKind === 'project' ? 'createProjectTitleHint' : 'createConversationTitleHint')"
+                    :placeholder="t(creatingKind === 'project' ? 'createProjectTitleHint' : 'createTitleAutoPlaceholder')"
                     :required="creatingKind === 'project'"
                   />
                 </label>
@@ -247,24 +274,48 @@ function submitLabelKey() {
               <p v-else-if="creationNodeLoading" class="step-note">
                 {{ t('createLoadingDeviceTools') }}
               </p>
-              <div v-else class="tool-grid" role="radiogroup" :aria-label="t('createStepTool')">
-                <button
-                  v-for="tool in creationAvailableTools"
-                  :key="tool.id"
-                  type="button"
-                  class="tool-chip"
-                  :class="{ active: creationMode === tool.id, unavailable: tool.loaded && !tool.available }"
-                  :disabled="tool.loaded && !tool.available"
-                  :aria-pressed="creationMode === tool.id"
-                  @click="selectCreationTool(tool.id)"
-                >
-                  <span class="tool-chip-name">{{ tool.label || t(tool.labelKey) }}</span>
-                  <span class="tool-chip-count">
-                    <template v-if="!tool.loaded">{{ t('dshLoading') }}</template>
-                    <template v-else-if="tool.available">{{ t(tool.stale?'createToolStale':tool.state==='authenticated'?'createToolReady':'createToolAuthUnknown') }}</template>
-                    <template v-else>{{ t(tool.state==='login_required'?'createToolLoginRequired':'createToolUnavailable') }}</template>
-                  </span>
-                </button>
+              <div v-else class="tool-selector-group">
+                <div class="tool-grid" role="radiogroup" :aria-label="t('createStepTool')">
+                  <button
+                    v-for="tool in readyTools"
+                    :key="tool.id"
+                    type="button"
+                    class="tool-chip"
+                    :class="{ active: creationMode === tool.id, unavailable: tool.loaded && !tool.available }"
+                    :disabled="tool.loaded && !tool.available"
+                    :aria-pressed="creationMode === tool.id"
+                    @click="selectCreationTool(tool.id)"
+                  >
+                    <span class="tool-chip-name">{{ tool.label || t(tool.labelKey) }}</span>
+                    <span class="tool-chip-count">
+                      <template v-if="!tool.loaded">{{ t('dshLoading') }}</template>
+                      <template v-else-if="tool.available">{{ t(tool.stale?'createToolStale':tool.state==='authenticated'?'createToolReady':'createToolAuthUnknown') }}</template>
+                      <template v-else>{{ t(tool.state==='login_required'?'createToolLoginRequired':'createToolUnavailable') }}</template>
+                    </span>
+                  </button>
+                </div>
+
+                <div v-if="unavailableTools.length" class="unavailable-tools-wrap">
+                  <button
+                    type="button"
+                    class="tool-toggle-btn"
+                    @click="showUnavailableTools = !showUnavailableTools"
+                  >
+                    {{ showUnavailableTools ? t('createHideUnavailableTools') : t('createShowUnavailableTools', { count: unavailableTools.length }) }}
+                  </button>
+                  <div v-if="showUnavailableTools" class="tool-grid tool-grid-muted">
+                    <button
+                      v-for="tool in unavailableTools"
+                      :key="tool.id"
+                      type="button"
+                      class="tool-chip unavailable"
+                      disabled
+                    >
+                      <span class="tool-chip-name">{{ tool.label || t(tool.labelKey) }}</span>
+                      <span class="tool-chip-count">{{ t(tool.state==='login_required'?'createToolLoginRequired':'createToolUnavailable') }}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <button v-if="creationConnectionId" type="button" :disabled="creationNodeLoading || creationBusy || Boolean(remoteCreation)" @click="selectCreationDevice(creationDeviceId, true)">{{ t('createReloadTools') }}</button>
@@ -287,10 +338,59 @@ function submitLabelKey() {
 
               <label class="field-label">
                 <span>{{ t('createSessionWorkspace') }}</span>
-                <input v-model="creationWorkspace" list="bob-create-workspaces" :disabled="creationBusy || Boolean(remoteCreation)" :placeholder="t('createWorkspacePath')" />
+                <div v-if="recentWorkspaceChips.length" class="workspace-chip-row" :aria-label="t('createWorkspaceQuickPick')">
+                  <button
+                    v-for="ws in recentWorkspaceChips"
+                    :key="ws"
+                    type="button"
+                    class="workspace-chip"
+                    :class="{ active: creationWorkspace.trim() === ws }"
+                    :title="ws"
+                    @click="creationWorkspace = ws"
+                  >
+                    {{ ws.split(/[\\/]/).filter(Boolean).pop() || ws }}
+                  </button>
+                </div>
+                <input
+                  v-model="creationWorkspace"
+                  list="bob-create-workspaces"
+                  class="modal-control"
+                  :disabled="creationBusy || Boolean(remoteCreation)"
+                  :placeholder="t('createWorkspacePath')"
+                />
                 <datalist id="bob-create-workspaces"><option v-for="workspace in creationWorkspaces" :key="workspace" :value="workspace" /></datalist>
-                <small>{{ t('createWorkspaceAuthorization') }}</small>
+                <small v-if="showsShortNameHint" class="field-hint field-hint-accent">
+                  {{ t('createWorkspaceAutoCreateHint', { name: creationWorkspace.trim() }) }}
+                </small>
+                <small v-else class="field-hint">{{ t('createWorkspaceAuthorization') }}</small>
               </label>
+
+              <div v-if="creationMode !== 'dsh'" class="turn-options-grid">
+                <label v-if="creationSupportsModel" class="field-label">
+                  <span>{{ t('createSessionModel') }}</span>
+                  <select v-model="creationModel" class="modal-control">
+                    <option v-for="opt in creationModelOptions" :key="opt.value" :value="opt.value">
+                      {{ opt.label }}
+                    </option>
+                  </select>
+                </label>
+                <label v-if="creationSupportsEffort" class="field-label">
+                  <span>{{ t('createSessionEffort') }}</span>
+                  <select v-model="creationEffort" class="modal-control">
+                    <option v-for="opt in creationEffortOptions" :key="opt.value" :value="opt.value">
+                      {{ opt.label }}
+                    </option>
+                  </select>
+                </label>
+                <label class="field-label">
+                  <span>{{ t('createSessionPermission') }}</span>
+                  <select v-model="creationApprovalMode" class="modal-control">
+                    <option v-for="opt in CREATION_PERMISSION_OPTIONS" :key="opt.value" :value="opt.value">
+                      {{ t(opt.labelKey) }}
+                    </option>
+                  </select>
+                </label>
+              </div>
 
               <label v-if="creationMode !== 'dsh' && creationWorkspace" class="field-label">
                 <span>{{ t('createFirstMessage') }}</span>
@@ -301,16 +401,29 @@ function submitLabelKey() {
                   :placeholder="t('createFirstMessageHint')"
                   required
                 />
-                <small class="field-hint">{{ t('createFirstMessagePermission') }}</small>
               </label>
             </section>
           </fieldset>
 
           <pre v-if="nativeSetupReply" class="setup-reply">{{ nativeSetupReply }}</pre>
-          <p v-if="creationError" class="create-error" role="status">{{ t(creationError) }}</p>
+          <div v-if="creationError" class="create-error" role="status">
+            <div>{{ t(creationError) }}</div>
+            <div v-if="creationErrorDetail && creationErrorDetail !== creationError" class="create-error-detail">
+              {{ creationErrorDetail }}
+            </div>
+          </div>
         </div>
 
         <footer class="create-modal-footer">
+          <button
+            v-if="remoteCreation"
+            type="button"
+            class="btn-secondary"
+            :disabled="creationBusy"
+            @click="unlockRemoteCreation"
+          >
+            {{ t('createUnlockEdit') }}
+          </button>
           <button type="button" class="btn-secondary" :disabled="creationBusy" @click="cancelCreateItem">
             {{ t('cancelAction') }}
           </button>
@@ -714,5 +827,82 @@ function submitLabelKey() {
 .btn-secondary:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.tool-selector-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.unavailable-tools-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.tool-toggle-btn {
+  align-self: flex-start;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-sm, 8px);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+
+.tool-toggle-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.workspace-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.workspace-chip {
+  padding: 0.24rem 0.58rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  cursor: pointer;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-chip:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.workspace-chip.active {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.field-hint-accent {
+  color: var(--accent-primary);
+}
+
+.turn-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 0.55rem;
+}
+
+.create-error-detail {
+  margin-top: 0.22rem;
+  font-size: 0.72rem;
+  opacity: 0.86;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 </style>

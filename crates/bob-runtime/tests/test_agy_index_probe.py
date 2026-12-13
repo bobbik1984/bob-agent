@@ -283,6 +283,67 @@ class IndexTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, expected):
                     probe.preview_native_file({**cfg, 'path': bad})
 
+    def test_codex_turn_policies_honors_explicit_approval_mode_on_first_turn(self):
+        self.assertEqual(
+            probe._codex_turn_policies('full_auto', creating=True, userns_restricted=False),
+            (True, 'on-request', 'danger-full-access', {'type': 'dangerFullAccess'}),
+        )
+        self.assertEqual(
+            probe._codex_turn_policies('workspace_auto', creating=True, userns_restricted=False),
+            (True, 'on-request', 'danger-full-access', {'type': 'dangerFullAccess'}),
+        )
+        self.assertEqual(
+            probe._codex_turn_policies('read_only', creating=True, userns_restricted=False),
+            (False, 'never', 'read-only', {'type': 'readOnly'}),
+        )
+        self.assertEqual(
+            probe._codex_turn_policies(None, creating=True, userns_restricted=False),
+            (False, 'never', 'read-only', {'type': 'readOnly'}),
+        )
+
+    def test_setup_native_session_propagates_model_effort_and_approval_mode(self):
+        import json
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / 'winter'
+            ws.mkdir()
+            rid = 'setup-01a21d81-4e24-7753-aaa1-b23b74224dac'
+            db_path = Path(tmp) / 'stream.sqlite3'
+            with mock.patch.object(probe, '_stream_db', side_effect=lambda: probe.sqlite3.connect(str(db_path)) if hasattr(probe, 'sqlite3') else __import__('sqlite3').connect(str(db_path))):
+                conn = __import__('sqlite3').connect(str(db_path))
+                conn.execute('CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, session TEXT, input_hash TEXT, body TEXT)')
+                conn.commit()
+                conn.close()
+                captured = {}
+                def fake_native_start(worker, source):
+                    captured['worker'] = worker
+                    return {'status': 'accepted', 'session_id': worker['session_id'], 'request_id': worker['request_id']}
+                with mock.patch.object(probe, '_native_start', side_effect=fake_native_start):
+                    res = probe.setup_native_session({
+                        'requestId': rid,
+                        'harness': 'codex',
+                        'workspace': str(ws),
+                        'action': 'start',
+                        'text': 'Bootstrap winter shelter',
+                        'model': 'gpt-6.3-astra',
+                        'reasoningEffort': 'high',
+                        'approvalMode': 'full_auto',
+                    })
+                    self.assertEqual(res['status'], 'accepted')
+                    self.assertEqual(captured['worker']['model_override'], 'gpt-6.3-astra')
+                    self.assertEqual(captured['worker']['reasoning_effort'], 'high')
+                    self.assertEqual(captured['worker']['approval_mode'], 'full_auto')
+
+                    probe.setup_native_session({
+                        'requestId': rid,
+                        'harness': 'codex',
+                        'workspace': str(ws),
+                        'action': 'start',
+                        'text': 'Bootstrap winter shelter',
+                        'approvalMode': 'read_only',
+                    })
+                    self.assertEqual(captured['worker']['approval_mode'], 'deny')
+
 
 if __name__ == '__main__':
     unittest.main()

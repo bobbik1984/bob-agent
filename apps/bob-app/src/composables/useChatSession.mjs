@@ -7,6 +7,14 @@ import { kernelBridge } from '../native-bridge.mjs';
 import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
 import { createSendController } from '../send-controller.mjs';
 import {
+  buildHarnessEffortOptions,
+  buildHarnessModelOptions,
+  deriveConversationTitle,
+  isAbsoluteWorkspacePath,
+  mapCreationErrorKey,
+  splitParentAndSlug,
+} from '../harness-models.mjs';
+import {
   createExecutionController,
   canCancelExecution,
   executionStatusKey,
@@ -110,10 +118,32 @@ const creationLoading = ref(false);
 const creationNodeLoading = ref(false);
 const creationBusy = ref(false);
 const creationError = ref('');
+const creationErrorDetail = ref('');
+const creationModel = ref('');
+const creationEffort = ref('');
+const creationApprovalMode = ref('full_auto');
+const showUnavailableTools = ref(false);
 const remoteCreation = ref(null);
 const directoryCreationRevision = ref(0);
 const creationJournalKey = 'bob-dsh-create-v1';
+const CREATE_PREFS_KEY = 'bob.createPrefs:v1';
 const creationToolOrder = ['dsh', 'claude', 'codex', 'agy', 'pi', 'copilot', 'kimi', 'qoder', 'zcode', 'workbuddy', 'goose'];
+function loadSavedCreatePrefs() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(CREATE_PREFS_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCreatePrefs(prefs) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(CREATE_PREFS_KEY, JSON.stringify(prefs));
+  } catch {}
+}
 const creationNodes = computed(() => (ctx.modelHub.value?.state?.remote_nodes || []).filter(node => node.enabled !== false));
 const pairedCreationOwners = computed(() => browserClient ? [] : creationNodes.value.filter(node =>
   node.remark === 'web_host' || node.selectedProjectId === 'web_host'));
@@ -131,6 +161,22 @@ function dshSetupBridge(owner) {
       call('app_dsh_inventory', { connectionId: mapTarget(connectionId), refresh }),
     dshWorkspaceGrant: (connectionId, path) =>
       call('app_dsh_workspace_grant', { connectionId: mapTarget(connectionId), path }),
+    nodeBootstrapWorkspace: ({
+      connectionId = 'local',
+      slug,
+      gitUrl = null,
+      branch = null,
+      parentDir = null,
+      title = null,
+    }) =>
+      call('app_node_bootstrap_workspace', {
+        connectionId: mapTarget(connectionId),
+        slug,
+        gitUrl: gitUrl ?? null,
+        branch: branch ?? null,
+        parentDir: parentDir ?? null,
+        title: title ?? null,
+      }),
     dshList: (connectionId) => call('app_dsh_list', { connectionId: mapTarget(connectionId) }),
     dshCreate: async (connectionId, sessionId, workspace, title) => {
       const res = await call('app_dsh_create', {
@@ -205,6 +251,31 @@ const creationAvailableTools = computed(() => {
       loaded: hasCache,
     };
   });
+});
+
+const creationSupportsModel = computed(() =>
+  ['codex', 'claude', 'copilot', 'pi', 'dsh'].includes(creationMode.value),
+);
+const creationSupportsEffort = computed(() =>
+  ['codex', 'claude', 'pi', 'dsh'].includes(creationMode.value),
+);
+const creationModelOptions = computed(() => {
+  const dynamicList = creationNodeSessionsCache.value[creationConnectionId.value]?.tools?.find(
+    item => item.id === creationMode.value,
+  )?.models;
+  return buildHarnessModelOptions(creationMode.value, dynamicList, t('modelNodeDefault'));
+});
+const creationEffortOptions = computed(() => {
+  const dynamicList = creationNodeSessionsCache.value[creationConnectionId.value]?.tools?.find(
+    item => item.id === creationMode.value,
+  )?.models;
+  return buildHarnessEffortOptions(
+    creationMode.value,
+    creationModel.value,
+    dynamicList,
+    t('effortNodeDefault'),
+    t,
+  );
 });
 
 async function loadCreationWorkspaces() {
@@ -1050,21 +1121,73 @@ function beginCreateItem(kind, projectId) {
   } catch {}
   remoteCreation.value = saved || null;
   creatingKind.value = saved?.kind || kind;
-  creatingForProjectId.value = saved?.projectId || projectId;
+  creatingForProjectId.value = saved?.projectId ?? projectId;
   newItemTitle.value = saved?.title || '';
-  creationMode.value = saved ? saved.harness || 'dsh' : kind === 'project' ? 'none' : 'local';
   firstSessionMessage.value = saved?.text || '';
   nativeSetupReply.value = '';
-  creationConnectionId.value = saved?.connectionId || '';
-  creationDeviceId.value = saved ? (saved.connectionId ? nodeCreationKey(saved.connectionId) : 'local') : (kind === 'project' ? 'none' : 'local');
-  creationWorkspace.value = saved?.workspace || '';
-  creationWorkspaces.value = saved ? [saved.workspace] : [];
-  if (!saved) creationNodeSessionsCache.value = {};
   creationNodeLoading.value = false;
   creationLoading.value = false;
   creationError.value = saved ? 'createRemoteRetry' : '';
+  creationErrorDetail.value = '';
+  showUnavailableTools.value = false;
   workspaceRead++;
   navigationOpen.value = false;
+
+  if (saved) {
+    creationMode.value = saved.harness || 'dsh';
+    creationConnectionId.value = saved.connectionId || '';
+    creationDeviceId.value = saved.connectionId ? nodeCreationKey(saved.connectionId) : 'local';
+    creationWorkspace.value = saved.workspace || '';
+    creationWorkspaces.value = saved.workspace ? [saved.workspace] : [];
+    creationModel.value = saved.model || '';
+    creationEffort.value = saved.effort || '';
+    creationApprovalMode.value = saved.approvalMode || 'full_auto';
+    return;
+  }
+
+  creationNodeSessionsCache.value = {};
+  creationWorkspaces.value = [];
+  creationWorkspace.value = '';
+  const prefs = kind === 'conversation' ? loadSavedCreatePrefs() : null;
+  const savedDevice = String(prefs?.deviceId || '');
+  const savedConn = parseNodeConnectionId(savedDevice);
+  const matchingNode = savedConn
+    ? creationNodes.value.find(n => n.id === savedConn)
+    : (remoteCreationEnabled.value && creationNodes.value.length === 1 ? creationNodes.value[0] : null);
+
+  if (matchingNode) {
+    const devKey = nodeCreationKey(matchingNode);
+    creationMode.value = typeof prefs?.mode === 'string' && Object.hasOwn(remoteHarnesses, prefs.mode) ? prefs.mode : '';
+    creationModel.value = typeof prefs?.model === 'string' ? prefs.model : '';
+    creationEffort.value = typeof prefs?.effort === 'string' ? prefs.effort : '';
+    creationApprovalMode.value = typeof prefs?.approvalMode === 'string' && prefs.approvalMode ? prefs.approvalMode : 'full_auto';
+    void selectCreationDevice(devKey, false);
+    return;
+  }
+
+  if (kind === 'conversation' && savedDevice === 'local') {
+    creationMode.value = 'local';
+    creationConnectionId.value = '';
+    creationDeviceId.value = 'local';
+  } else {
+    creationMode.value = kind === 'project' ? 'none' : 'local';
+    creationConnectionId.value = '';
+    creationDeviceId.value = kind === 'project' ? 'none' : 'local';
+  }
+  creationModel.value = typeof prefs?.model === 'string' ? prefs.model : '';
+  creationEffort.value = typeof prefs?.effort === 'string' ? prefs.effort : '';
+  creationApprovalMode.value = typeof prefs?.approvalMode === 'string' && prefs.approvalMode ? prefs.approvalMode : 'full_auto';
+}
+
+function unlockRemoteCreation() {
+  if (creationBusy.value) return;
+  clearTimeout(nativeSetupTimer);
+  remoteCreation.value = null;
+  creationError.value = '';
+  creationErrorDetail.value = '';
+  try {
+    localStorage.removeItem(creationJournalKey);
+  } catch {}
 }
 
 function chooseBestWorkspaceForSelection(workspaces) {
@@ -1139,6 +1262,11 @@ async function selectCreationDevice(deviceId, forceRefresh = false) {
 function selectCreationTool(toolId) {
   if (creationBusy.value || remoteCreation.value) return;
   creationError.value = '';
+  creationErrorDetail.value = '';
+  if (creationMode.value && creationMode.value !== toolId) {
+    creationModel.value = '';
+    creationEffort.value = '';
+  }
   creationMode.value = toolId;
   if (toolId === 'none' || toolId === 'local') {
     creationDeviceId.value = toolId;
@@ -1174,6 +1302,44 @@ function cancelCreateItem() {
   creatingKind.value = null;
 }
 
+async function resolveAndGrantCreationWorkspace(bridge, nodeId, rawWorkspace, resolvedTitle) {
+  const wsInput = String(rawWorkspace || '').trim();
+  if (!wsInput) {
+    creationError.value = 'createWorkspaceRequired';
+    return '';
+  }
+  if (!isAbsoluteWorkspacePath(wsInput)) {
+    const booted = await bridge.nodeBootstrapWorkspace({
+      connectionId: nodeId,
+      slug: wsInput,
+      title: resolvedTitle || wsInput,
+    });
+    const resolved = String(booted?.path || '').trim();
+    if (!resolved) throw Error('BOOTSTRAP_PATH_UNRESOLVED');
+    creationWorkspace.value = resolved;
+    return resolved;
+  }
+  try {
+    await bridge.dshWorkspaceGrant(nodeId, wsInput);
+    return wsInput;
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (!msg.includes('HOST_DIR_NOT_FOUND')) throw err;
+    const parts = splitParentAndSlug(wsInput);
+    if (!parts) throw err;
+    const booted = await bridge.nodeBootstrapWorkspace({
+      connectionId: nodeId,
+      slug: parts.slug,
+      parentDir: parts.parentDir,
+      title: resolvedTitle || parts.slug,
+    });
+    const resolved = String(booted?.path || '').trim();
+    if (!resolved) throw Error('BOOTSTRAP_PATH_UNRESOLVED');
+    creationWorkspace.value = resolved;
+    return resolved;
+  }
+}
+
 async function submitRemoteCreation(title, checking) {
   const harness = creationMode.value;
   const isDsh = harness === 'dsh';
@@ -1183,8 +1349,13 @@ async function submitRemoteCreation(title, checking) {
     return;
   }
   const node = creationNode.value;
-  if (!node || !creationWorkspace.value) {
+  const rawWs = creationWorkspace.value.trim();
+  if (!node) {
     creationError.value = 'createNodeUnavailable';
+    return;
+  }
+  if (!rawWs) {
+    creationError.value = 'createWorkspaceRequired';
     return;
   }
   const owner = pairedCreationOwner.value;
@@ -1193,20 +1364,41 @@ async function submitRemoteCreation(title, checking) {
     return;
   }
   const bridge = dshSetupBridge(owner);
-  const attempt = remoteCreation.value || {
-    ownerId: owner?.id || null,
-    ownerEndpoint: owner?.url || owner?.baseUrl || null,
-    kind: creatingKind.value,
-    title,
-    projectId: creatingKind.value === 'project'
-      ? 'proj-' + crypto.randomUUID()
-      : creatingForProjectId.value,
-    connectionId: node.id,
-    endpoint: node.url || node.baseUrl || '',
-    workspace: creationWorkspace.value,
-    sessionId: 'session-' + crypto.randomUUID(),
-    ...(isDsh ? {} : {harness,text,requestId:'setup-' + crypto.randomUUID()}),
-  };
+  let resolvedTitle = String(title || '').trim();
+  if (!resolvedTitle && creatingKind.value === 'conversation') {
+    resolvedTitle = deriveConversationTitle(text, rawWs);
+  }
+  let attempt = remoteCreation.value;
+  if (!attempt) {
+    const resolvedWs = await resolveAndGrantCreationWorkspace(bridge, node.id, rawWs, resolvedTitle);
+    if (!resolvedWs) return;
+    if (!resolvedTitle && creatingKind.value === 'conversation') {
+      resolvedTitle = deriveConversationTitle(text, resolvedWs);
+    }
+    attempt = {
+      ownerId: owner?.id || null,
+      ownerEndpoint: owner?.url || owner?.baseUrl || null,
+      kind: creatingKind.value,
+      title: resolvedTitle,
+      projectId: creatingKind.value === 'project'
+        ? 'proj-' + crypto.randomUUID()
+        : creatingForProjectId.value,
+      connectionId: node.id,
+      endpoint: node.url || node.baseUrl || '',
+      workspace: resolvedWs,
+      sessionId: 'session-' + crypto.randomUUID(),
+      ...(isDsh
+        ? {}
+        : {
+            harness,
+            text,
+            requestId: 'setup-' + crypto.randomUUID(),
+            model: creationModel.value || '',
+            effort: creationEffort.value || '',
+            approvalMode: creationApprovalMode.value || 'full_auto',
+          }),
+    };
+  }
   if (attempt.endpoint !== (node.url || node.baseUrl || '') || (attempt.ownerId || null) !== (owner?.id || null)
       || (attempt.ownerEndpoint || null) !== (owner?.url || owner?.baseUrl || null)) {
     creationError.value = 'createTargetChanged';
@@ -1226,13 +1418,15 @@ async function submitRemoteCreation(title, checking) {
       }
     }
   }
+  if (!checking && remoteCreation.value) {
+    await resolveAndGrantCreationWorkspace(bridge, attempt.connectionId, attempt.workspace, attempt.title);
+  }
   try {
     localStorage.setItem(creationJournalKey, JSON.stringify(attempt));
   } catch {
     creationError.value = 'createRetryStorageError';
     return;
   }
-  if (!checking) await bridge.dshWorkspaceGrant(attempt.connectionId, attempt.workspace);
   remoteCreation.value = attempt;
   if (!checking && attempt.kind === 'project') {
     const snap = await bridge.createProject(attempt.projectId, attempt.title);
@@ -1243,6 +1437,9 @@ async function submitRemoteCreation(title, checking) {
   let result;
   let sessionId = attempt.sessionId;
   if (isDsh) {
+    const dispatched = { ...attempt, sent: true };
+    localStorage.setItem(creationJournalKey, JSON.stringify(dispatched));
+    remoteCreation.value = dispatched;
     result = await bridge.dshCreate(node.id, sessionId, attempt.workspace, attempt.title || t('newConversation'));
     if (result?.address?.connection_id !== node.id || result.address.session_id !== sessionId
         || result.workspace !== attempt.workspace || result.source_kind !== 'dsh_native' || !result.title) {
@@ -1255,8 +1452,16 @@ async function submitRemoteCreation(title, checking) {
       const dispatched = {...attempt,sent:true};
       localStorage.setItem(creationJournalKey, JSON.stringify(dispatched));
       remoteCreation.value = dispatched;
-      result = await bridge.nativeSetup({...request,action:'start',text:attempt.text});
+      result = await bridge.nativeSetup({
+        ...request,
+        action: 'start',
+        text: attempt.text,
+        ...(attempt.model ? { model: attempt.model } : {}),
+        ...(attempt.effort ? { reasoningEffort: attempt.effort } : {}),
+        approvalMode: attempt.approvalMode || 'full_auto',
+      });
     }
+    if (result?.error) throw Error(result.error);
     if (result?.request_id !== attempt.requestId) throw Error(result?.error || 'HARNESS_IDENTITY_UNCONFIRMED');
     nativeSetupReply.value = result.reply || '';
     if (['accepted','running','persisting'].includes(result.status)) {
@@ -1291,9 +1496,27 @@ async function submitRemoteCreation(title, checking) {
       throw Error('PROJECT_LINK_CONFLICT');
     }
   }
+  saveCreatePrefs({
+    deviceId: creationDeviceId.value,
+    mode: harness,
+    model: attempt.model || '',
+    effort: attempt.effort || '',
+    approvalMode: attempt.approvalMode || 'full_auto',
+  });
+  if (sessionId && (attempt.model || attempt.effort)) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          `bob.sessionModelPrefs:${node.id}:${sessionId}`,
+          JSON.stringify({ model: attempt.model || '', effort: attempt.effort || '' }),
+        );
+      }
+    } catch {}
+  }
   localStorage.removeItem(creationJournalKey);
   remoteCreation.value = null;
   creationError.value = '';
+  creationErrorDetail.value = '';
   creatingKind.value = null;
   directoryCreationRevision.value++;
   if (owner) void reload();
@@ -1303,7 +1526,10 @@ async function submitRemoteCreation(title, checking) {
 
 async function submitCreateItem(checking = false) {
   if (!available || !creatingKind.value || creationBusy.value) return;
-  const title = newItemTitle.value.trim();
+  const rawTitle = newItemTitle.value.trim();
+  const title = rawTitle || (creatingKind.value === 'conversation'
+    ? deriveConversationTitle(firstSessionMessage.value, creationWorkspace.value)
+    : '');
   if (creatingKind.value === 'project' && !title) return;
   if (!['none', 'local'].includes(creationMode.value) && !Object.hasOwn(remoteHarnesses, creationMode.value)) {
     creationError.value = 'createNoToolsOnDevice';
@@ -1315,11 +1541,16 @@ async function submitCreateItem(checking = false) {
   }
   creationBusy.value = true;
   creationError.value = '';
+  creationErrorDetail.value = '';
   try {
     if (Object.hasOwn(remoteHarnesses,creationMode.value)) await submitRemoteCreation(title, checking === true);
     else await submitLocalCreation(title);
-  } catch {
-    if (!creationError.value) creationError.value = remoteCreation.value ? 'createRemoteRetry' : 'createItemFailed';
+  } catch (err) {
+    const mapped = mapCreationErrorKey(err);
+    creationErrorDetail.value = mapped.detail;
+    if (!creationError.value) {
+      creationError.value = remoteCreation.value?.sent ? 'createRemoteRetry' : mapped.key;
+    }
   } finally {
     creationBusy.value = false;
   }
@@ -1667,6 +1898,15 @@ const statusKeys = {
     creationNodeLoading,
     creationBusy,
     creationError,
+    creationErrorDetail,
+    creationModel,
+    creationEffort,
+    creationApprovalMode,
+    showUnavailableTools,
+    creationSupportsModel,
+    creationSupportsEffort,
+    creationModelOptions,
+    creationEffortOptions,
     remoteCreation,
     remoteCreationEnabled,
     creationNodes,
@@ -1674,6 +1914,7 @@ const statusKeys = {
     loadCreationWorkspaces,
     selectCreationDevice,
     selectCreationTool,
+    unlockRemoteCreation,
     cancelCreateItem,
     directoryCreationRevision,
     layoutState,

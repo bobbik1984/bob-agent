@@ -567,6 +567,27 @@ pub fn setup_native_session(data: &Path, connection: &str, args: &Value) -> Resu
     let all = grants(data)?;
     let grant = all.iter().find(|g| g.connection_id == connection).ok_or("DSH_CONNECTION_REQUIRED")?;
     require_native_harness_grant(grant, &format!("{tool}:setup"))?;
+    let approval_mode_override = args
+        .get("approvalMode")
+        .or_else(|| args.get("approval_mode"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let model_override = normalize_optional_override(
+        args.get("model").or_else(|| args.get("modelOverride")).and_then(Value::as_str),
+        128,
+    );
+    let reasoning_effort = normalize_optional_override(
+        args.get("reasoningEffort").or_else(|| args.get("reasoning_effort")).and_then(Value::as_str),
+        32,
+    );
+    let claude_tools = effective_claude_tools_for_mode(grant, tool == "claude", approval_mode_override);
+    let prefix_session_id = if tool == "claude" {
+        "claude-jsonl:setup".to_string()
+    } else {
+        format!("{tool}:setup")
+    };
+    let approval_mode = resolve_approval_mode(&prefix_session_id, approval_mode_override, &claude_tools);
     let text = if action == "start" {
         crate::tool_policy::require(data,connection,tool)?;
         let text = args["text"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 32000)
@@ -578,7 +599,9 @@ pub fn setup_native_session(data: &Path, connection: &str, args: &Value) -> Resu
         Some(text)
     } else { None };
     let payload = json!({"mode":"setup","policyPath":data.join("tool_policy.json"),"action":action,"harness":tool,"workspace":workspace,
-        "requestId":request,"text":text,"agyDataDir":grant.agy_data_dir,"claudeDataDir":grant.claude_data_dir,
+        "requestId":request,"text":text,"approvalMode":approval_mode,"claudeTools":claude_tools,
+        "model":model_override,"reasoningEffort":reasoning_effort,
+        "agyDataDir":grant.agy_data_dir,"claudeDataDir":grant.claude_data_dir,
         "piDataDir":grant.pi_data_dir,"codexDataDir":grant.codex_data_dir});
     let bytes = run_ssh_python(&grant.ssh_target, &payload.to_string(), 25)?;
     let mut result: Value = serde_json::from_slice(&bytes).map_err(|_| "HARNESS_SETUP_UNCONFIRMED")?;
@@ -695,16 +718,7 @@ pub fn prompt_session_with_model_options(
     let all=grants(data)?;
     let Some(g)=all.iter().find(|g|g.connection_id==connection) else { return Err("DSH_CONNECTION_REQUIRED") };
     require_native_harness_grant(g, session_id)?;
-    let claude_tools = if !session_id.starts_with("claude-jsonl:") || approval_mode_override == Some("deny") {
-        Vec::new()
-    } else if approval_mode_override == Some("read_only") {
-        g.effective_claude_tools()
-            .into_iter()
-            .filter(|t| matches!(t.as_str(), "Read" | "Grep" | "Glob" | "AskUserQuestion" | "WebFetch" | "WebSearch"))
-            .collect()
-    } else {
-        g.effective_claude_tools()
-    };
+    let claude_tools = effective_claude_tools_for_mode(g, session_id.starts_with("claude-jsonl:"), approval_mode_override);
     let approval_mode = resolve_approval_mode(session_id, approval_mode_override, &claude_tools);
     let arg_str=serde_json::to_string(&json!({
         "mode": "prompt",
@@ -716,8 +730,8 @@ pub fn prompt_session_with_model_options(
         "text": text,
         "requestId": request_id,
         "attachments": attachments,
-        "model": model_override.map(str::trim).filter(|s| !s.is_empty()),
-        "reasoningEffort": reasoning_effort.map(str::trim).filter(|s| !s.is_empty()),
+        "model": normalize_optional_override(model_override, 128),
+        "reasoningEffort": normalize_optional_override(reasoning_effort, 32),
         "agyDataDir": g.agy_data_dir,
         "claudeDataDir": g.claude_data_dir,
         "piDataDir": g.pi_data_dir,
@@ -737,6 +751,29 @@ pub fn prompt_session_with_model_options(
     let cache_path=data.join(format!("remote-page-{:x}.json",hash.finalize()));
     let _=fs::remove_file(cache_path);
     Ok(res)
+}
+
+fn normalize_optional_override<'a>(raw: Option<&'a str>, max_len: usize) -> Option<&'a str> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= max_len && !s.chars().any(char::is_control))
+}
+
+fn effective_claude_tools_for_mode(
+    grant: &HostGrant,
+    is_claude: bool,
+    approval_mode_override: Option<&str>,
+) -> Vec<String> {
+    if !is_claude || approval_mode_override == Some("deny") {
+        Vec::new()
+    } else if approval_mode_override == Some("read_only") {
+        grant
+            .effective_claude_tools()
+            .into_iter()
+            .filter(|t| matches!(t.as_str(), "Read" | "Grep" | "Glob" | "AskUserQuestion" | "WebFetch" | "WebSearch"))
+            .collect()
+    } else {
+        grant.effective_claude_tools()
+    }
 }
 
 fn resolve_approval_mode(session_id: &str, approval_mode_override: Option<&str>, claude_tools: &[String]) -> &'static str {

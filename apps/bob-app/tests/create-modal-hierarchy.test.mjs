@@ -4,6 +4,14 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { markRecentProject } from '../src/recent-projects.mjs';
 import { nodeCreationKey } from '../src/conversation-directory.mjs';
+import {
+  buildHarnessEffortOptions,
+  buildHarnessModelOptions,
+  deriveConversationTitle,
+  isAbsoluteWorkspacePath,
+  mapCreationErrorKey,
+  splitParentAndSlug,
+} from '../src/harness-models.mjs';
 
 const chatSessionSrc = readFileSync(new URL('../src/composables/useChatSession.mjs', import.meta.url), 'utf8');
 const modalSrc = readFileSync(new URL('../src/components/SidebarCreateForm.vue', import.meta.url), 'utf8');
@@ -18,6 +26,12 @@ function mountCreateModalState(bridge, projects = [], remoteNodes = null) {
   const navigationOpen = { value: true };
   const ctx = vm.createContext({
     markRecentProject, setTimeout, clearTimeout,
+    buildHarnessEffortOptions,
+    buildHarnessModelOptions,
+    deriveConversationTitle,
+    isAbsoluteWorkspacePath,
+    mapCreationErrorKey,
+    splitParentAndSlug,
     ref: value => ({ value }),
     computed: get => ({ get value() { return get(); } }),
     ctx: {

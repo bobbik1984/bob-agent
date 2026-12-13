@@ -444,6 +444,27 @@ pub fn issue_offline_online_pairing(
     })
 }
 
+fn map_bootstrap_error_code(err: String) -> &'static str {
+    let trimmed = err.trim();
+    if trimmed.starts_with("NODE_NOT_PAIRED_BOB_NODE") {
+        return "NODE_NOT_PAIRED_BOB_NODE";
+    }
+    match trimmed {
+        "BOOTSTRAP_SLUG_REQUIRED" => "BOOTSTRAP_SLUG_REQUIRED",
+        "BOOTSTRAP_SLUG_INVALID" => "BOOTSTRAP_SLUG_INVALID",
+        "BOOTSTRAP_PARENT_INVALID" => "BOOTSTRAP_PARENT_INVALID",
+        "BOOTSTRAP_MKDIR_FAILED" => "BOOTSTRAP_MKDIR_FAILED",
+        "BOOTSTRAP_TARGET_NOT_DIR" => "BOOTSTRAP_TARGET_NOT_DIR",
+        "BOOTSTRAP_PATH_UNRESOLVED" => "BOOTSTRAP_PATH_UNRESOLVED",
+        "BOOTSTRAP_GIT_URL_INVALID" => "BOOTSTRAP_GIT_URL_INVALID",
+        "BOOTSTRAP_GIT_CLONE_FAILED" => "BOOTSTRAP_GIT_CLONE_FAILED",
+        "BOOTSTRAP_GIT_EXEC_FAILED" => "BOOTSTRAP_GIT_EXEC_FAILED",
+        "BOOTSTRAP_BRANCH_INVALID" => "BOOTSTRAP_BRANCH_INVALID",
+        "DSH_CONNECTION_REQUIRED" => "DSH_CONNECTION_REQUIRED",
+        _ => "NODE_BOOTSTRAP_FAILED",
+    }
+}
+
 fn discover_local_cli_harnesses(data_dir: &std::path::Path) -> Vec<String> {
     bob_runtime::agy_directory::ensure_local_grant_registered(data_dir, "local")
         .and_then(|g| g.get("harnesses").cloned())
@@ -547,7 +568,7 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
         }
         "app_node_bootstrap_workspace" => {
             orchestration::execute_node_bootstrap_workspace(&ctx.runtime.data_dir, args)
-                .map_err(|_| "NODE_BOOTSTRAP_FAILED")
+                .map_err(map_bootstrap_error_code)
         }
         "app_chief_orders_list" => chief_service::list_owner_orders(&ctx.runtime.data_dir, args),
         "app_chief_order_complete" => chief_service::record_order_receipt(&ctx.runtime.data_dir, args, at),
@@ -3210,7 +3231,7 @@ fn execute_unlocked_harness_rpc_inner(
             }
         }
     }
-    if command.starts_with("app_dsh_") || matches!(command, "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission") {
+    if command.starts_with("app_dsh_") || matches!(command, "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_node_bootstrap_workspace") {
         let connection = args["connectionId"].as_str().ok_or("DSH_CONNECTION_REQUIRED")?;
         let runtime = ModelHubRuntime::with_file_vault(data_dir.to_path_buf())?;
         if let Some(result) = bob_runtime::node_pairing::route_paired_node_rpc(&runtime, connection, command, args)? {

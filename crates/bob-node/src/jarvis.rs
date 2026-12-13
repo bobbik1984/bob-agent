@@ -88,6 +88,27 @@ pub fn approval_card_to_wire(approval: &PendingApprovalCard) -> Value {
     })
 }
 
+pub fn format_waiting_confirmation_text(
+    approval: Option<&Value>,
+    fallback_summary: Option<&str>,
+) -> String {
+    let summary = approval
+        .and_then(|v| {
+            v.get("title")
+                .or_else(|| v.get("summary"))
+                .or_else(|| v.get("tool_name"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| fallback_summary.map(str::trim).filter(|s| !s.is_empty()));
+    if let Some(detail) = summary {
+        format!("等待确认：{detail}（请在下方卡片点击允许或拒绝）")
+    } else {
+        "需要你的确认后才能继续执行（请在下方卡片操作，如卡片已消失请直接回复继续）。".to_string()
+    }
+}
+
 pub fn budget_status_to_json(st: &BudgetStatus) -> Value {
     let cap = st.cap_usd;
     let spent = st.spent_usd;
@@ -1054,8 +1075,12 @@ pub fn handle_http_stream(
     let mut captured_usage = TurnUsageSummary::default();
     let mut dispatched_workers: Vec<DispatchedWorkerSpec> = Vec::new();
     let mut deferred_done_wire: Option<Value> = None;
+    let mut last_approval_wire: Option<Value> = None;
 
     let run_res = harness.run_turn_for_request(&conv_id, &user_text, Some(&req_id), &mut |evt| {
+        if let JarvisStreamEvent::ApprovalRequired { ref approval } = evt {
+            last_approval_wire = Some(approval_card_to_wire(approval));
+        }
         if let JarvisStreamEvent::TaskDispatched {
             ref task_id,
             ref title,
@@ -1104,7 +1129,7 @@ pub fn handle_http_stream(
         let waiting_text = if !captured_full_text.trim().is_empty() {
             captured_full_text
         } else {
-            "[Waiting for confirmation]".to_string()
+            format_waiting_confirmation_text(last_approval_wire.as_ref(), None)
         };
 
         if let Ok(mut guard) = state.lock() {
@@ -1329,7 +1354,7 @@ pub fn chat(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &'st
         let waiting_text = if !captured_full_text.trim().is_empty() {
             captured_full_text
         } else {
-            "[Waiting for confirmation]".to_string()
+            format_waiting_confirmation_text(approvals.last(), None)
         };
 
         let mut guard = state.lock().map_err(|_| "NODE_LOCK_POISONED")?;
@@ -1480,7 +1505,7 @@ pub fn chat_with_ctx(ctx: &mut NodeContext, args: &Value) -> Result<Value, &'sta
         let waiting_text = if !captured_full_text.trim().is_empty() {
             captured_full_text
         } else {
-            "[Waiting for confirmation]".to_string()
+            format_waiting_confirmation_text(approvals.last(), None)
         };
 
         let _ = ctx.app.finish_direct_execution(
@@ -1634,10 +1659,11 @@ pub fn approve(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &
                         },
                     );
                     let _ = save_suspended_turns(&data_dir, &st);
+                    let reply = format_waiting_confirmation_text(pending_approval.as_ref(), None);
                     return Ok(json!({
                         "ok": true,
                         "approvalId": approval_id,
-                        "reply": "[Waiting for confirmation]",
+                        "reply": reply,
                         "cards": cards,
                         "approval": pending_approval,
                     }));
@@ -1802,10 +1828,11 @@ pub fn approve_with_ctx(ctx: &mut NodeContext, args: &Value) -> Result<Value, &'
                         },
                     );
                     let _ = save_suspended_turns(&data_dir, &st);
+                    let reply = format_waiting_confirmation_text(pending_approval.as_ref(), None);
                     return Ok(json!({
                         "ok": true,
                         "approvalId": approval_id,
-                        "reply": "[Waiting for confirmation]",
+                        "reply": reply,
                         "cards": cards,
                         "approval": pending_approval,
                     }));
@@ -1921,10 +1948,14 @@ pub fn approve_direct(data_dir: &Path, args: &Value) -> Result<Value, &'static s
         harness.suspended_turn = Some(persisted.suspended.clone());
 
         let mut cards = Vec::new();
+        let mut pending_approval: Option<Value> = None;
         let mut resumed_full_text = String::new();
         let res = harness.resume_after_approval(approval_id, true, &mut |evt| {
             match evt {
                 JarvisStreamEvent::Card { card } => cards.push(card_to_wire(&card)),
+                JarvisStreamEvent::ApprovalRequired { approval } => {
+                    pending_approval = Some(approval_card_to_wire(&approval));
+                }
                 JarvisStreamEvent::Done { full_text: ft, .. } => {
                     resumed_full_text = ft;
                 }
@@ -1945,10 +1976,11 @@ pub fn approve_direct(data_dir: &Path, args: &Value) -> Result<Value, &'static s
                         },
                     );
                     let _ = save_suspended_turns(data_dir, &st);
+                    let reply = format_waiting_confirmation_text(pending_approval.as_ref(), None);
                     return Ok(json!({
                         "ok": true,
                         "approvalId": approval_id,
-                        "reply": "[Waiting for confirmation]",
+                        "reply": reply,
                         "cards": cards,
                     }));
                 }
@@ -3379,5 +3411,23 @@ mod tests {
         assert!(hist_str.contains("Weekly Ops Digest completed with urgent deadlines highlighted"));
 
         server.shutdown();
+    }
+
+    #[test]
+    fn format_waiting_confirmation_text_uses_descriptive_chinese_instead_of_placeholder() {
+        let with_title = format_waiting_confirmation_text(
+            Some(&json!({ "title": "启动 Colab A100 运行时" })),
+            None,
+        );
+        assert!(with_title.contains("启动 Colab A100 运行时"));
+        assert!(!with_title.contains("[Waiting for confirmation]"));
+
+        let with_fallback = format_waiting_confirmation_text(None, Some("dispatch_to_node_session"));
+        assert!(with_fallback.contains("dispatch_to_node_session"));
+        assert!(!with_fallback.contains("[Waiting for confirmation]"));
+
+        let generic = format_waiting_confirmation_text(None, None);
+        assert!(generic.contains("确认"));
+        assert!(!generic.contains("[Waiting for confirmation]"));
     }
 }
