@@ -91,6 +91,7 @@ fn merge_registry_with_embedded_defaults(mut disk_val: Value, embedded_val: &Val
                             let mut extra = dm.clone();
                             if let Some(obj) = extra.as_object_mut() {
                                 obj.remove("default");
+                                obj.insert("visible".to_owned(), json!(false));
                             }
                             merged_models.push(extra);
                         }
@@ -1919,6 +1920,39 @@ pub(crate) async fn app_model_visibility_set<R: Runtime>(
     build_model_hub_snapshot_and_sync(&host, &state).await
 }
 
+pub(crate) async fn sync_local_registry_from_curated_catalog<R: Runtime>(
+    host: &AppHandle<R>,
+    data_dir: &std::path::Path,
+) -> bool {
+    let url = bob_runtime::CURATED_CATALOG_PUBLIC_URL.to_owned();
+    let Ok((status, body)) = execute_http_get(
+        Some(host),
+        url,
+        vec![("Accept".to_owned(), "application/json".to_owned())],
+        Duration::from_secs(6),
+    )
+    .await
+    else {
+        return false;
+    };
+    if !(200..300).contains(&status) {
+        return false;
+    }
+    let Ok(catalog) = serde_json::from_str::<Value>(&body) else {
+        return false;
+    };
+    if catalog.get("providers").and_then(Value::as_object).is_none() {
+        return false;
+    }
+    let mut registry = load_or_init_registry(data_dir);
+    let hub = load_hub_state(data_dir);
+    let preserved = bob_runtime::collect_preserved_model_ids(&hub);
+    if bob_runtime::apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved) {
+        return save_registry_file(data_dir, &registry).is_ok();
+    }
+    false
+}
+
 #[tauri::command]
 pub(crate) async fn app_models_discover<R: Runtime>(
     host: AppHandle<R>,
@@ -1930,6 +1964,7 @@ pub(crate) async fn app_models_discover<R: Runtime>(
         .app_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
+    let synced_curated = sync_local_registry_from_curated_catalog(&host, &data_dir).await;
     let mut registry = load_or_init_registry(&data_dir);
     let hub = load_hub_state(&data_dir);
     let variants = hub
@@ -2114,6 +2149,7 @@ pub(crate) async fn app_models_discover<R: Runtime>(
         }
     }
 
+    let _ = synced_curated;
     if any_updated {
         let _ = save_registry_file(&data_dir, &registry);
     }
@@ -4894,11 +4930,11 @@ pub(crate) fn is_remote_home_command_allowed(command: &str) -> bool {
             | "app_local_archive_export"
             | "app_remote_home_import_archive"
             | "app_remote_home_stream"
+            | "app_model_hub_get"
     ) || cmd.starts_with("app_security_lock_")
         || cmd.starts_with("app_pairing_")
         || cmd.starts_with("app_remote_node_")
         || cmd.starts_with("app_online_")
-        || cmd.starts_with("app_model_hub_")
     {
         return false;
     }
@@ -4917,6 +4953,14 @@ pub(crate) fn is_remote_home_command_allowed(command: &str) -> bool {
             | "app_morning_brief"
             | "app_dream_run"
             | "app_paired_session_setup"
+            | "app_model_hub_snapshot"
+            | "app_model_role_assign"
+            | "app_models_discover"
+            | "app_model_visibility_set"
+            | "app_provider_variant_set"
+            | "app_provider_key_set"
+            | "app_custom_model_save"
+            | "app_custom_model_delete"
     ) || cmd.starts_with("app_assistant_")
         || cmd.starts_with("app_jarvis_")
         || cmd.starts_with("app_schedule_")

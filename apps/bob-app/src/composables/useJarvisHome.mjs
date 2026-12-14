@@ -156,6 +156,8 @@ export function useJarvisHome(ctx = {}) {
   // 3. Jarvis Streaming, Clerk/Worker Dual-Mode StepLedger, Cards & Approvals
   const jarvisStreaming = ref(false);
   const jarvisSpeaking = ref(false);
+  const lastTurnStoppedByUser = ref(false);
+  let activeTurnAbortController = null;
   const streamingReplyText = ref('');
   const streamingSessionId = ref(null);
   const messageCards = ref({});
@@ -954,8 +956,11 @@ export function useJarvisHome(ctx = {}) {
   async function runJarvisTurn({ sessionId, requestId, messageId, content, onDelta }) {
     jarvisStreaming.value = true;
     jarvisSpeaking.value = false;
+    lastTurnStoppedByUser.value = false;
     streamingReplyText.value = '';
     streamingSessionId.value = sessionId;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeTurnAbortController = controller;
 
     try {
       if (isBobNodeRuntime()) {
@@ -963,10 +968,14 @@ export function useJarvisHome(ctx = {}) {
           const res = await streamJarvisTurn(
             { sessionId, requestId, messageId, content },
             evt => handleStreamEvent(evt, { sessionId, requestId, messageId, content, onDelta }),
+            { signal: controller?.signal },
           );
           return res || { id: requestId, ok: true };
         } catch (streamErr) {
           const msg = String(streamErr?.message || '');
+          if (streamErr?.name === 'AbortError' || controller?.signal?.aborted || lastTurnStoppedByUser.value) {
+            return { id: requestId, ok: true, stopped: true };
+          }
           if (!msg.includes('HTTP_404') && !msg.includes('NOT_FOUND')) {
             throw streamErr;
           }
@@ -985,6 +994,9 @@ export function useJarvisHome(ctx = {}) {
               messageId,
               content,
             });
+            if (controller?.signal?.aborted || lastTurnStoppedByUser.value) {
+              return { id: requestId, ok: true, stopped: true };
+            }
             const events = Array.isArray(res?.events) ? res.events : [];
             for (const evt of events) {
               handleStreamEvent(evt, { sessionId, requestId, messageId, content, onDelta });
@@ -993,6 +1005,9 @@ export function useJarvisHome(ctx = {}) {
               res?.done && res.done !== null && typeof res.done === 'object' ? res.done : null;
             return doneEvt || { id: requestId, ok: true };
           } catch (remoteStreamErr) {
+            if (remoteStreamErr?.name === 'AbortError' || controller?.signal?.aborted || lastTurnStoppedByUser.value) {
+              return { id: requestId, ok: true, stopped: true };
+            }
             const rmsg = String(remoteStreamErr?.message || '');
             if (
               !rmsg.includes('HTTP_404') &&
@@ -1004,6 +1019,10 @@ export function useJarvisHome(ctx = {}) {
             }
           }
         }
+      }
+
+      if (controller?.signal?.aborted || lastTurnStoppedByUser.value) {
+        return { id: requestId, ok: true, stopped: true };
       }
 
       // Fallback 1: kernelBridge.jarvisChat
@@ -1043,12 +1062,31 @@ export function useJarvisHome(ctx = {}) {
 
       return { id: requestId, ok: true };
     } finally {
+      if (activeTurnAbortController === controller) {
+        activeTurnAbortController = null;
+      }
       jarvisStreaming.value = false;
       jarvisSpeaking.value = false;
       try {
         void ctx.loadPersonalOps?.();
       } catch {}
     }
+  }
+
+  async function stopJarvisTurn({ sessionId = null, cancelWorkers = false } = {}) {
+    lastTurnStoppedByUser.value = true;
+    try {
+      activeTurnAbortController?.abort?.();
+    } catch {}
+    jarvisStreaming.value = false;
+    jarvisSpeaking.value = false;
+    if (cancelWorkers) {
+      const targets = activeWorkerTasks.value.filter(
+        task => !sessionId || !task.conversation_id || task.conversation_id === sessionId,
+      );
+      await Promise.all(targets.map(task => cancelWorkerTask(task.task_id).catch(() => null)));
+    }
+    return { stopped: true };
   }
 
   const state = {
@@ -1074,8 +1112,10 @@ export function useJarvisHome(ctx = {}) {
     visibleWidgets,
     jarvisStreaming,
     jarvisSpeaking,
+    lastTurnStoppedByUser,
     streamingReplyText,
     streamingSessionId,
+    stopJarvisTurn,
     workerTasks,
     activeWorkerTasks,
     refreshWorkerTasks,

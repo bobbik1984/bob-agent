@@ -224,6 +224,36 @@ fn main() {
 
     let data_dir = resolve_cli_data_dir(explicit_data_dir, one_shot_pair);
 
+    if let Some(idx) = args.iter().position(|a| a == "--set-provider-key") {
+        let Some(provider_id) = args.get(idx + 1).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
+            eprintln!("--set-provider-key requires a provider id");
+            std::process::exit(1);
+        };
+        let mut api_key = String::new();
+        std::io::stdin()
+            .take(4096)
+            .read_to_string(&mut api_key)
+            .expect("api key input unavailable");
+        let trimmed = api_key.trim();
+        if trimmed.is_empty() {
+            eprintln!("API key stdin cannot be empty");
+            std::process::exit(1);
+        }
+        std::fs::create_dir_all(&data_dir).expect("failed to create data_dir");
+        let runtime = bob_runtime::ModelHubRuntime::with_file_vault(data_dir.clone())
+            .expect("failed to open file vault");
+        let mut app = bob_kernel::app::LocalApp::open(&data_dir.join("kernel.sqlite"))
+            .expect("failed to open kernel sqlite");
+        match runtime.set_provider_key(&mut app, &provider_id, Some(trimmed), false) {
+            Ok(_) => println!("Provider key configured: {provider_id}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--set-pairing-password") {
         let mut password = String::new();
         std::io::stdin()

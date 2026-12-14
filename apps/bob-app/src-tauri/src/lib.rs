@@ -1272,6 +1272,23 @@ fn app_system_bar_appearance<R: tauri::Runtime>(app: tauri::AppHandle<R>, light:
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     configure(tauri::Builder::default())
+        .setup(|app| {
+            #[cfg(target_os = "android")]
+            let _ = app;
+            #[cfg(not(test))]
+            {
+                let handle = app.handle().clone();
+                if let Ok(dir) = handle.path().app_data_dir() {
+                    tauri::async_runtime::spawn(async move {
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = direct_llm::sync_local_registry_from_curated_catalog(&handle, &dir).await;
+                    });
+                }
+            }
+            #[cfg(test)]
+            let _ = app;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("native host failed");
 }

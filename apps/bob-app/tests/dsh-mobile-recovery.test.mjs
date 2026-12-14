@@ -8,12 +8,13 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {createPersistentPreviewCache} from '../src/persistent-preview-cache.mjs';
 import {createReadingCache,readingKey} from '../src/reading-cache.mjs';
+import {loadQueuedMessages,saveQueuedMessages,enqueueQueuedMessage,coalesceQueuedMessages,queuePreviewText} from '../src/chat-queue.mjs';
 // Exercise the shipped component's state/actions; no duplicate send controller.
 const source=readFileSync(new URL('../src/components/DshSessions.vue',import.meta.url),'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\r?\n/gm,'');
 function mount(storage=new Map(), overrides={}) {
  const calls=[];
  const bridge={dshPage:async(c,s)=>({address:{connection_id:c,session_id:s},messages:[],cursor:20,before:0,has_more:false}),dshPrompt:async(...a)=>{calls.push(a);throw Error('DSH_RECEIPT_UNKNOWN')},dshReceipt:async()=>({status:'unknown'}),...overrides};
- const context={createChatScroll,artifactPath,isNotAcceptedReceipt,unconfirmActivity,settleNativeActivity,orderedNativeActivities,waitingNativeApproval,createPersistentPreviewCache,readingCache:createReadingCache({storage:null}),readingKey,provide:()=>{},nextTick:async()=>{},defineProps:()=>({nodes:[],target:null}),ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},onUnmounted:()=>{},useI18n:()=>({t:x=>x}),kernelBridge:bridge,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},crypto:{randomUUID:()=> 'request-1'},setTimeout:()=>0,clearTimeout:()=>{}};
+ const context={createChatScroll,artifactPath,isNotAcceptedReceipt,unconfirmActivity,settleNativeActivity,orderedNativeActivities,waitingNativeApproval,createPersistentPreviewCache,readingCache:createReadingCache({storage:null}),readingKey,loadQueuedMessages,saveQueuedMessages,enqueueQueuedMessage,coalesceQueuedMessages,queuePreviewText,provide:()=>{},nextTick:async()=>{},defineProps:()=>({nodes:[],target:null}),ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},onUnmounted:()=>{},useI18n:()=>({t:x=>x}),kernelBridge:bridge,localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)},crypto:{randomUUID:()=> 'request-1'},setTimeout:()=>0,clearTimeout:()=>{}};
  vm.createContext(context);vm.runInContext(source+'\nglobalThis.actions={open,send,checkReceipt,connection,draft,pending,notice,error,reader,refresh,loadOlder,history,loadingOlder,nodeActivity,awaitingReply,activityLabel,dshQuestions,dshQuestionBlocking,canStopDsh,dshStop,stopDsh};',context);
  context.actions.connection.value='device';return {a:context.actions,calls,context,storage};
 }

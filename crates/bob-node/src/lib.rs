@@ -1466,7 +1466,7 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
                 .map_err(|_| "DECISION_UPDATE_FAILED")?;
             serde_json::to_value(dec).map_err(|_| "DECISION_UPDATE_FAILED")
         }
-        "app_model_hub_get" => {
+        "app_model_hub_get" | "app_model_hub_snapshot" => {
             let mut snap = ctx.runtime.build_snapshot_and_sync(&mut ctx.app)?;
             if let Some(quotas) = snap.get("subscriptionQuotas") {
                 quota_sync::maybe_sync_in_background(quotas);
@@ -3856,7 +3856,9 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let scope=node_access::authorize(&access_dir,auth_header.as_deref(),now_millis());
             let allowed=match scope {
                 Ok(ref role) if role=="owner" => !path.starts_with("/api/client/v1/"),
-                Ok(_) => path == "/api/ws/browser-takeover" || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
+                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
+                    "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|
+                    "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
                     "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
                     "app_harness_discover"|"app_harness_check_auth"|"app_harness_verify_capabilities"|
                     "app_jarvis_chat"|"app_jarvis_approve"|"app_jarvis_reject"|"app_jarvis_approvals_list"|"app_jarvis_budget_get"|"app_jarvis_budget_set"|"app_jarvis_worker_tasks"|"app_jarvis_worker_cancel"|"app_chief_orders_list"|"app_chief_order_complete"|"app_model_presets_list"|
@@ -3866,11 +3868,18 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     "app_browser_sessions_list"|"app_browser_session_open"|"app_browser_session_clear"|"app_browser_takeover_complete"|"app_browser_takeover_save_routine"|
                     "app_home_archive_import"|"app_personal_snapshot"|"app_schedule_create"|"app_schedule_status"|"app_schedule_edit"|"app_note_upsert"|"app_decision_record"|
                     "app_inbox_list"|"app_inbox_capture"|"app_inbox_triage_set"|"app_inbox_triage_close"|"app_inbox_resolution_set"|"app_inbox_update_content"|"app_inbox_triage_draft"|"app_inbox_check_implemented"|
-                    "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")),
+                    "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")
+                    || cmd.starts_with("app_assistant_")
+                    || cmd.starts_with("app_project_")
+                    || cmd.starts_with("app_conversation_")
+                    || cmd.starts_with("app_note_")
+                    || cmd.starts_with("app_decision_")
+                    || cmd.starts_with("app_capture_")
+                    || cmd.starts_with("app_memory_")),
                 Err(_) => false,
             };
             if !allowed {write_json_response(&mut stream,401,r#"{"error":"NODE_AUTH_REQUIRED"}"#);return;}
-            if scope.as_deref()==Ok("device") && path != "/api/ws/browser-takeover" && parsed.get("connectionId").and_then(Value::as_str)!=Some("local") {
+            if scope.as_deref()==Ok("device") && path != "/api/ws/browser-takeover" && parsed.get("connectionId").and_then(Value::as_str).is_some_and(|cid| cid != "local") {
                 write_json_response(&mut stream,403,r#"{"error":"NODE_SCOPE_DENIED"}"#);return;
             }
         }

@@ -5,6 +5,14 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { partitionNativeActivity } from '../src/native-activity.mjs';
+import { createReadingCache } from '../src/reading-cache.mjs';
+import {
+  loadQueuedMessages,
+  saveQueuedMessages,
+  enqueueQueuedMessage,
+  coalesceQueuedMessages,
+  queuePreviewText,
+} from '../src/chat-queue.mjs';
 import {
   enableApprovalNotifications,
   getApprovalNotificationState,
@@ -190,6 +198,11 @@ test('DshSessions defaults to full_auto, deduplicates settled logs, and requires
     connectionPrefix: c => c,
     isTestOrScratchSession: () => false,
     createPersistentPreviewCache: () => ({ get: () => null, set: () => {}, clear: () => {} }),
+    loadQueuedMessages,
+    saveQueuedMessages,
+    enqueueQueuedMessage,
+    coalesceQueuedMessages,
+    queuePreviewText,
     Error, Map, Set, Array, Object, String, Boolean, Number, Math, JSON, Promise, RegExp,
   };
   vm.runInContext(`${script}\nglobalThis.__dsh = { open, connection, selected, approvalMode, effectiveApprovalMode, supportsApprovalMode, permissionModeOptions, pendingPermissionElevation, onSelectApprovalMode, confirmPermissionElevation, cancelPermissionElevation, nativeDrafts, nativeActivities, pendingNativeApprovals, reader, scrollToNativeApproval };`, vm.createContext(ctx));

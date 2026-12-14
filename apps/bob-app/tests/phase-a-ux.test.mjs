@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import { createPersistentPreviewCache } from '../src/persistent-preview-cache.mjs';
 import { createReadingCache, readingKey } from '../src/reading-cache.mjs';
 import { CHUNK_UPLOAD_THRESHOLD, MAX_ATTACHMENT_BYTES, bytesToBase64, prepareAttachmentBinary, uploadAttachmentChunks } from '../src/attachment-upload.mjs';
+import { loadQueuedMessages, saveQueuedMessages, enqueueQueuedMessage, coalesceQueuedMessages, queuePreviewText } from '../src/chat-queue.mjs';
 
 const dshSource = readFileSync(new URL('../src/components/DshSessions.vue', import.meta.url), 'utf8')
   .split('<script setup>')[1]
@@ -53,6 +54,11 @@ function mountDsh(storage = new Map(), overrides = {}) {
     bytesToBase64,
     prepareAttachmentBinary,
     uploadAttachmentChunks,
+    loadQueuedMessages,
+    saveQueuedMessages,
+    enqueueQueuedMessage,
+    coalesceQueuedMessages,
+    queuePreviewText,
     readingCache: createReadingCache({ storage: null }),
     readingKey,
     provide: (k, v) => {

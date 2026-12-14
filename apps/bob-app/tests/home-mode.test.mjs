@@ -186,6 +186,10 @@ test('switching to Remote Home routes Home commands via app_remote_home_rpc whil
   await invoke('app_home_archive_import', { bundle: {} });
 
   await invoke('app_model_hub_get', {});
+  await invoke('app_model_hub_snapshot', {});
+  await invoke('app_model_role_assign', { role: 'main', modelEntryId: 'openai::gpt-6.3-astra' });
+  await invoke('app_models_discover', { providerId: null });
+  await invoke('app_provider_key_set', { providerId: 'openai', apiKey: null, clearKey: false });
   await invoke('app_remote_node_save', { label: 'test' });
   await invoke('app_security_lock_status', {});
   await invoke('app_pairing_status', {});
@@ -209,9 +213,13 @@ test('switching to Remote Home routes Home commands via app_remote_home_rpc whil
   assert.equal(calls[5].args.command, 'app_home_archive_import');
 
   assert.deepEqual(
-    calls.slice(6).map(c => c.cmd),
+    calls.slice(6).map(c => (c.cmd === 'app_remote_home_rpc' ? `remote:${c.args.command}` : c.cmd)),
     [
       'app_model_hub_get',
+      'remote:app_model_hub_snapshot',
+      'remote:app_model_role_assign',
+      'remote:app_models_discover',
+      'remote:app_provider_key_set',
       'app_remote_node_save',
       'app_security_lock_status',
       'app_pairing_status',

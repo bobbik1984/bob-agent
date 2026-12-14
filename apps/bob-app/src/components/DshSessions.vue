@@ -16,6 +16,7 @@ import {isTestOrScratchSession} from '../conversation-directory.mjs';
 import {createPersistentPreviewCache} from '../persistent-preview-cache.mjs';
 import {CHUNK_UPLOAD_THRESHOLD,MAX_ATTACHMENT_BYTES,bytesToBase64,prepareAttachmentBinary,uploadAttachmentChunks} from '../attachment-upload.mjs';
 import { buildHarnessEffortOptions, buildHarnessModelOptions } from '../harness-models.mjs';
+import { loadQueuedMessages, saveQueuedMessages, enqueueQueuedMessage, coalesceQueuedMessages, queuePreviewText } from '../chat-queue.mjs';
 const props=defineProps({nodes:{type:Array,default:()=>[]}, target:{type:Object,default:null}});
 const {t}=useI18n();
 const connection=ref(''), sessions=ref([]), selected=ref(null), history=ref(null), search=ref(''), busy=ref(false), sending=ref(false), error=ref(''), notice=ref(''), draft=ref(''), pending=ref(null);
@@ -392,9 +393,43 @@ const isSessionResumable = computed(() => Boolean(
   /^(codex|claude-jsonl|copilot|kimi|qoder|zcode|workbuddy|goose|pi|agy|dsh):/.test(String(selected.value?.id || ''))
 ));
 
+const attachmentsUploading = computed(() =>
+  attachments.value.some(a => a.status === 'preparing' || a.status === 'uploading'),
+);
+
+const uploadProgressSummary = computed(() => {
+  const list = attachments.value;
+  const active = list.filter(a => a.status === 'preparing' || a.status === 'uploading');
+  const totalCount = list.length;
+  if (totalCount === 0) return { activeCount: 0, totalCount: 0, pct: 0 };
+  const sumPct = list.reduce((sum, a) => {
+    if (a.status === 'ready' || a.status === 'staged') return sum + 100;
+    if (a.status === 'error') return sum;
+    return sum + (Number(a.progress) || 0);
+  }, 0);
+  return {
+    activeCount: active.length,
+    totalCount,
+    pct: Math.round(sumPct / totalCount),
+  };
+});
+
+const queuedMessages = ref([]);
+const queuedPreview = computed(() => queuePreviewText(queuedMessages.value));
+let dshStoppedByUser = false;
+let dshFlushAfterStop = false;
+function remoteQueueKey() {
+  const cid = connection.value || '';
+  const sid = selected.value?.id || '';
+  return cid && sid ? `bob-dsh-queue:${cid}:${sid}` : '';
+}
+function persistRemoteQueue() {
+  const k = remoteQueueKey();
+  if (k) saveQueuedMessages(k, queuedMessages.value);
+}
+
 const sendDisabledReason = computed(() => {
-  if (sending.value) return t('dshSending');
-  if (attachments.value.some(a => a.status === 'uploading')) return t('sendDisabledUploading');
+  if (attachmentsUploading.value) return t('sendDisabledUploading');
   if (history.value?.execution_enabled === false || selected.value?.execution_enabled === false) return t('toolPolicyDisabled');
   if (isClaudeRemoteControl.value) return t('claudeRemoteControlTitle');
   if (pending.value) return t('sendDisabledPending');
@@ -419,6 +454,14 @@ function cancelPermissionElevation(){
   pendingPermissionElevation.value=null;
 }
 const nodeActivity=ref(null),awaitingReply=ref(null),replying=ref(false);let activityChecked=0;
+const isRemoteBusy = computed(() =>
+  Boolean(
+    sending.value ||
+      replying.value ||
+      awaitingReply.value ||
+      nodeActivity.value?.running === true,
+  ),
+);
 const syncStatus=ref(''),hasNewMessages=ref(false),copiedSeq=ref(null),streamSeq=ref(null),rodIndex=ref(0);let syncTimer,copyTimer,rodTimer;
 const rodFrames=['|','/','-','\\'],stripDots=s=>String(s??'').replace(/\s*(?:…|\.{2,})\s*$/,'');
 const rodFrame=computed(()=>`\u2060${rodFrames[rodIndex.value%rodFrames.length]}\u2060`);
@@ -580,9 +623,10 @@ function settleDshIdle(){
  resetDshStop();replying.value=false;nodeActivity.value={running:false,at:Date.now()};
  notice.value=t('dshStopIdle');
 }
-async function stopDsh(){
+async function stopDsh(opts={}){
  const id=selected.value?.id,cid=connection.value,g=generation;
  if(!id||!canStopDsh.value||dshStop.value||sending.value)return;
+ if(opts?.keepQueueStopped!==false)dshStoppedByUser=true;
  dshStop.value={checking:false};notice.value='';
  try{
   const result=await kernelBridge.dshCancel(cid,id);
@@ -596,8 +640,9 @@ async function stopDsh(){
  finally{if(g===generation&&!disposed)void refresh();}
 }
 const cancellableRequest=computed(()=>/^(codex|pi|agy|claude-jsonl):/.test(selected.value?.id||'')?Object.entries(nativeDrafts.value).find(([,v])=>v.active&&v.cancelSupported)?.[0]:null);
-async function cancelNative(){
+async function cancelNative(opts={}){
  const rid=cancellableRequest.value,g=generation;if(!rid||cancelBusy.value||cancelRequest.value===rid)return;
+ if(opts?.keepQueueStopped!==false)dshStoppedByUser=true;
  cancelBusy.value=true;
  try{const result=await kernelBridge.nativeCancel(connection.value,selected.value.id,rid);
   if(g!==generation)return;
@@ -1249,14 +1294,21 @@ async function appendFilesToAttachments(fileList){
   const files=Array.from(fileList||[]);
   for(const f of files){
     if((f.size||0)>MAX_ATTACHMENT_BYTES)continue;
+    const id=crypto.randomUUID();
+    const initName=f.name||`attachment_${Date.now()}`;
+    const initType=f.type||'';
+    attachments.value.push({id,name:initName,size:f.size||0,type:initType,content:'',base64:'',thumbUrl:'',file:f,bytes:null,status:'preparing',progress:8,uploadId:'',pendingUploadId:'',uploadedChunks:new Set(),sha256:'',errorReason:''});
     let content='',base64='';
     let prepared;
     try{
       prepared=await prepareAttachmentBinary(f);
     }catch{
-      prepared={bytes:new Uint8Array(0),size:f.size||0,name:f.name||`attachment_${Date.now()}`,type:f.type||'',compressed:false,originalSize:f.size||0};
+      prepared={bytes:new Uint8Array(0),size:f.size||0,name:initName,type:initType,compressed:false,originalSize:f.size||0};
     }
-    if((prepared.size||0)>MAX_ATTACHMENT_BYTES)continue;
+    if((prepared.size||0)>MAX_ATTACHMENT_BYTES){
+      attachments.value=attachments.value.filter(a=>a.id!==id);
+      continue;
+    }
     const {bytes,size,name,type}=prepared;
     const useChunked=Boolean(connection.value && kernelBridge.attachmentUploadChunk && kernelBridge.attachmentFinalize && size>CHUNK_UPLOAD_THRESHOLD);
     const thumbBlob=bytes.length>0&&typeof Blob!=='undefined'?new Blob([bytes],{type:type||'application/octet-stream'}):f;
@@ -1265,9 +1317,8 @@ async function appendFilesToAttachments(fileList){
       if(isTextAttachment(f)&&typeof f.text==='function'&&(f.size||0)<=256*1024)content=await f.text();
       if(!useChunked&&bytes.length>0)base64=bytesToBase64(bytes);
     }catch{}
-    const id=crypto.randomUUID();
     const pendingUploadId=useChunked?`up_${crypto.randomUUID().replace(/-/g,'')}`:'';
-    attachments.value.push({id,name,size,type,content,base64,thumbUrl,file:f,bytes,status:useChunked?'uploading':'ready',progress:useChunked?0:100,uploadId:'',pendingUploadId,uploadedChunks:new Set(),sha256:'',errorReason:''});
+    updateAttachmentItem(id,{name,size,type,content,base64,thumbUrl,bytes,status:useChunked?'uploading':'ready',progress:useChunked?10:100,pendingUploadId,errorReason:''});
     if(useChunked)void uploadAttachmentToNode(id);
   }
 }
@@ -1294,7 +1345,7 @@ function removeAttachment(id){
 function formatAttachmentBlock(list){if(!list?.length)return '';return list.map(a=>a.content?`[Attachment: ${a.name}]\n\`\`\`\n${String(a.content).slice(0,16384)}\n\`\`\``:`[Attachment: ${a.name} (${a.size||0} bytes)]`).join('\n\n');}
 function onComposeKeydown(e){if(e?.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}}
 globalThis.__bobForceRefreshDsh=forceRefresh;
-async function open(s){resetDshStop();checkedDshQuestions=false;dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';approvalErrors.value={};pendingDecision.value=null;pendingPermissionElevation.value=null;switchingPermissionMode.value=false;cancelRequest.value=null;cancelBusy.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;chatScroll.reset();clearTimeout(dshLiveTimer);dshLiveState.value=null;dshReadCursor=-1;clearTimeout(nativeTimer);nativeCursor=0;nativeEpoch='';nativeDrafts.value={};nodeActivity.value=null;awaitingReply.value=null;replying.value=false;hasNewMessages.value=false;streamSeq.value=null;syncStatus.value='';pullUpDistance.value=0;attachments.value=[];clearTimeout(syncTimer);activityChecked=0;olderRequested=false;artifactQueue=[];artifactCount=0;persist();++generation;clearTimeout(timer);busy.value=false;loadingOlder.value=false;lastTop=0;selected.value=s;history.value=null;notice.value='';loadSessionModelPrefs();loadAckUnknownIds();const saved=readState();restoring=true;draft.value=saved.draft||'';pending.value=saved.pending||null;restoring=false;if(pending.value)notice.value=t('dshUncertain');const g=generation;const cached=await readingCache.get(historyKey());if(g!==generation||disposed)return;if(cached){try{validatePage(cached,s.id);history.value=cached;syncStatus.value='checking';await nextTick();if(reader.value)reader.value.scrollTop=reader.value.scrollHeight;lastTop=reader.value?.scrollTop||0;}catch{}}if(!canReadOrResume(s)){error.value=t(s.historyReason==='AGY_HISTORY_NOT_LOCAL'?'agyHistoryNotLocal':'agyHistoryPending');return;}await refresh();void refreshNativeEvents();void refreshDshLive()}
+async function open(s){resetDshStop();dshStoppedByUser=false;dshFlushAfterStop=false;checkedDshQuestions=false;dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';approvalErrors.value={};pendingDecision.value=null;pendingPermissionElevation.value=null;switchingPermissionMode.value=false;cancelRequest.value=null;cancelBusy.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;chatScroll.reset();clearTimeout(dshLiveTimer);dshLiveState.value=null;dshReadCursor=-1;clearTimeout(nativeTimer);nativeCursor=0;nativeEpoch='';nativeDrafts.value={};nodeActivity.value=null;awaitingReply.value=null;replying.value=false;hasNewMessages.value=false;streamSeq.value=null;syncStatus.value='';pullUpDistance.value=0;attachments.value=[];clearTimeout(syncTimer);activityChecked=0;olderRequested=false;artifactQueue=[];artifactCount=0;persist();++generation;clearTimeout(timer);busy.value=false;loadingOlder.value=false;lastTop=0;selected.value=s;queuedMessages.value=loadQueuedMessages(remoteQueueKey());history.value=null;notice.value='';loadSessionModelPrefs();loadAckUnknownIds();const saved=readState();restoring=true;draft.value=saved.draft||'';pending.value=saved.pending||null;restoring=false;if(pending.value)notice.value=t('dshUncertain');const g=generation;const cached=await readingCache.get(historyKey());if(g!==generation||disposed)return;if(cached){try{validatePage(cached,s.id);history.value=cached;syncStatus.value='checking';await nextTick();if(reader.value)reader.value.scrollTop=reader.value.scrollHeight;lastTop=reader.value?.scrollTop||0;}catch{}}if(!canReadOrResume(s)){error.value=t(s.historyReason==='AGY_HISTORY_NOT_LOCAL'?'agyHistoryNotLocal':'agyHistoryPending');return;}await refresh();void refreshNativeEvents();void refreshDshLive()}
 function back(){resetDshStop();dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';pendingPermissionElevation.value=null;switchingPermissionMode.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;clearTimeout(dshLiveTimer);dshLiveState.value=null;clearTimeout(nativeTimer);persist();++generation;clearTimeout(timer);clearTimeout(syncTimer);busy.value=false;selected.value=null;history.value=null;syncStatus.value='';hasNewMessages.value=false;notice.value='';load()}
 async function checkReceipt(){
  if(!pending.value || sending.value)return;
@@ -1310,19 +1361,91 @@ async function checkReceipt(){
 function dismissPending(){if(!pending.value||sending.value)return;if(!draft.value.trim()&&pending.value.text)draft.value=pending.value.text;pending.value=null;notice.value='';error.value='';persist();void dismissNativeUnresolved();}
 function sendResumePrompt(){if(!draft.value.trim())draft.value=t('agyResumeDefaultPrompt');void send();}
 async function fillResumePrompt(){if(!draft.value.trim())draft.value=t('agyResumeDefaultPrompt');await nextTick();composerInput.value?.focus?.();}
+async function flushRemoteQueueNow() {
+  if (queuedMessages.value.length === 0) return;
+  if (isRemoteBusy.value) {
+    dshFlushAfterStop = true;
+    dshStoppedByUser = false;
+    if (canStopDsh.value) await stopDsh({ keepQueueStopped: false });
+    else if (cancellableRequest.value) await cancelNative({ keepQueueStopped: false });
+    return;
+  }
+  const merged = coalesceQueuedMessages(queuedMessages.value);
+  queuedMessages.value = [];
+  persistRemoteQueue();
+  dshFlushAfterStop = false;
+  dshStoppedByUser = false;
+  if (merged.text || merged.attachments.length > 0) {
+    await send({ fromQueue: true, queuedText: merged.text, queuedAttachments: merged.attachments });
+  }
+}
+
+function editRemoteQueue() {
+  if (queuedMessages.value.length === 0) return;
+  const merged = coalesceQueuedMessages(queuedMessages.value);
+  queuedMessages.value = [];
+  persistRemoteQueue();
+  draft.value = [draft.value.trim(), merged.text].filter(Boolean).join('\n\n');
+  persist();
+  void nextTick().then(() => composerInput.value?.focus({ preventScroll: true }));
+}
+
+function clearRemoteQueue() {
+  queuedMessages.value = [];
+  persistRemoteQueue();
+}
+
+watch(isRemoteBusy, (busyNow, wasBusy) => {
+  if (wasBusy && !busyNow && queuedMessages.value.length > 0 && !pending.value) {
+    if (dshFlushAfterStop || !dshStoppedByUser) {
+      dshFlushAfterStop = false;
+      dshStoppedByUser = false;
+      const merged = coalesceQueuedMessages(queuedMessages.value);
+      queuedMessages.value = [];
+      persistRemoteQueue();
+      if (merged.text || merged.attachments.length > 0) {
+        void send({ fromQueue: true, queuedText: merged.text, queuedAttachments: merged.attachments });
+      }
+    } else {
+      dshStoppedByUser = false;
+    }
+  } else if (wasBusy && !busyNow) {
+    dshFlushAfterStop = false;
+    dshStoppedByUser = false;
+  }
+});
+
 async function send(opts={}){
   const takeover=opts?.takeover===true;
+  const fromQueue=opts?.fromQueue===true;
   if(!canReadOrResume(selected.value)){error.value=t('agyHistoryPending');return;}
   if(isRemoteProtected.value){notice.value=t(remoteProtectedTitleKey.value);return;}
-  const attBlock=formatAttachmentBlock(attachments.value);
-  const text=[draft.value.trim(),attBlock].filter(Boolean).join('\n\n');
-  if(sending.value||pending.value||nativeUnresolved.value||dshQuestionBlocking.value||dshStop.value||!text)return;
-  if(!takeover&&isExternalHolderBusy.value){
+  const attBlock=fromQueue?'':formatAttachmentBlock(attachments.value);
+  const text=fromQueue?String(opts.queuedText||'').trim():[draft.value.trim(),attBlock].filter(Boolean).join('\n\n');
+  if(!fromQueue&&(attachmentsUploading.value||pending.value||nativeUnresolved.value||dshQuestionBlocking.value||dshStop.value||!text))return;
+  if(fromQueue&&!text&&!(opts.queuedAttachments?.length))return;
+  if(!takeover&&!fromQueue&&isRemoteBusy.value){
+    const attPayload=attachments.value.filter(a=>a.uploadId||a.base64).map(a=>a.uploadId?{name:a.name,type:a.type,size:a.size,uploadId:a.uploadId,sha256:a.sha256}:{name:a.name,type:a.type,size:a.size,base64:a.base64});
+    try{
+      queuedMessages.value=enqueueQueuedMessage(queuedMessages.value,{text,attachments:attPayload});
+      persistRemoteQueue();
+      draft.value='';
+      attachments.value=[];
+      persist();
+      error.value='';
+    }catch{
+      error.value=t('chatQueueLimitReached');
+    }
+    return;
+  }
+  if(!takeover&&!fromQueue&&isExternalHolderBusy.value){
     takeoverPrompt.value=activeTerminalHolder.value||{busy:true,remote_control:false,harness:holderHarness.value,mode:holderMode.value};
     return;
   }
+  dshStoppedByUser=false;
+  dshFlushAfterStop=false;
   const g=generation, address={connection:connection.value,session:selected.value.id};
-  const attPayload=attachments.value.filter(a=>a.uploadId||a.base64).map(a=>a.uploadId?{name:a.name,type:a.type,size:a.size,uploadId:a.uploadId,sha256:a.sha256}:{name:a.name,type:a.type,size:a.size,base64:a.base64});
+  const attPayload=fromQueue?(opts.queuedAttachments||[]):attachments.value.filter(a=>a.uploadId||a.base64).map(a=>a.uploadId?{name:a.name,type:a.type,size:a.size,uploadId:a.uploadId,sha256:a.sha256}:{name:a.name,type:a.type,size:a.size,base64:a.base64});
   pending.value={id:crypto.randomUUID(),text};
   if(!persist()){pending.value=null;return;}
   sending.value=true;error.value='';
@@ -1606,19 +1729,36 @@ onUnmounted(()=>{resetDshStop();stopVoiceInput();chatScroll.dispose();clearTimeo
    <div v-if="syncStatus==='offline_cached' && syncStatusLabel" class="dsh-offline-strip" role="status" aria-live="polite">
     <span>{{ syncStatusLabel }}</span>
    </div>
+   <div v-if="queuedMessages.length" class="dsh-queue-bar" role="status" aria-live="polite">
+    <div class="dsh-queue-meta">
+     <span class="dsh-queue-badge">{{ t('chatQueueCount', { count: queuedMessages.length }) }}</span>
+     <span class="dsh-queue-preview">{{ queuedPreview }}</span>
+    </div>
+    <div class="dsh-queue-actions">
+     <button type="button" class="dsh-queue-btn primary" @click="flushRemoteQueueNow">{{ t('chatQueueSendNow') }}</button>
+     <button type="button" class="dsh-queue-btn" @click="editRemoteQueue">{{ t('chatQueueEdit') }}</button>
+     <button type="button" class="dsh-queue-btn" @click="clearRemoteQueue">{{ t('chatQueueClear') }}</button>
+    </div>
+   </div>
    <div class="dsh-compose-box">
     <p v-if="history?.execution_enabled===false || selected?.execution_enabled===false" role="status">{{t('toolPolicyDisabled')}}</p>
-    <textarea ref="composerInput" v-model="draft" :disabled="sending || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :placeholder="t(isClaudeRemoteControl ? 'claudeRemoteControlTitle' : 'dshPrompt')" :aria-label="t('dshPrompt')" rows="2" @keydown="onComposeKeydown" @paste="onComposerPaste" @dragover.prevent @drop.prevent="onComposerDrop"></textarea>
-    <div v-if="attachments.length" class="composer-attachments"><span v-for="att in attachments" :key="att.id" class="composer-attachment-chip"><img v-if="(att.thumbUrl || att.base64) && att.type?.startsWith('image/')" :src="att.thumbUrl || ('data:' + att.type + ';base64,' + att.base64)" alt="" class="chip-thumb" /><span class="chip-file-name">{{ att.name }}</span><span v-if="att.status==='uploading'" class="chip-upload-status">{{ t('attachmentUploading', { pct: att.progress || 0 }) }}</span><span v-else-if="att.status==='staged'" class="chip-upload-status staged">{{ t('attachmentStaged') }}</span><template v-else-if="att.status==='error'"><span class="chip-upload-status error" :title="att.errorReason || t('attachmentUploadFailed')">{{ t('attachmentUploadFailed') }}</span><button type="button" class="chip-retry-btn" @click="retryAttachmentUpload(att)">{{ t('attachmentRetry') }}</button></template><button type="button" class="chip-remove-btn" :aria-label="t('removeAttachment')" @click="removeAttachment(att.id)">×</button></span></div>
+    <textarea ref="composerInput" v-model="draft" :disabled="history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :placeholder="t(isClaudeRemoteControl ? 'claudeRemoteControlTitle' : 'dshPrompt')" :aria-label="t('dshPrompt')" rows="2" @keydown="onComposeKeydown" @paste="onComposerPaste" @dragover.prevent @drop.prevent="onComposerDrop"></textarea>
+    <div v-if="uploadProgressSummary.activeCount > 0" class="composer-upload-bar" role="status" aria-live="polite">
+     <span class="composer-upload-label">{{ t('attachmentUploadSummary', { count: uploadProgressSummary.activeCount, total: uploadProgressSummary.totalCount, pct: uploadProgressSummary.pct }) }}</span>
+     <div class="composer-upload-track"><div class="composer-upload-fill" :style="{ width: uploadProgressSummary.pct + '%' }"></div></div>
+    </div>
+    <div v-if="attachments.length" class="composer-attachments"><span v-for="att in attachments" :key="att.id" class="composer-attachment-chip"><img v-if="(att.thumbUrl || att.base64) && att.type?.startsWith('image/')" :src="att.thumbUrl || ('data:' + att.type + ';base64,' + att.base64)" alt="" class="chip-thumb" /><span class="chip-file-name">{{ att.name }}</span><span v-if="att.status==='preparing'" class="chip-upload-status">{{ t('attachmentPreparing') }}</span><span v-else-if="att.status==='uploading'" class="chip-upload-status">{{ t('attachmentUploading', { pct: att.progress || 0 }) }}</span><span v-else-if="att.status==='staged'" class="chip-upload-status staged">{{ t('attachmentStaged') }}</span><span v-else-if="att.status==='ready'" class="chip-upload-status staged">{{ t('attachmentReady') }}</span><template v-else-if="att.status==='error'"><span class="chip-upload-status error" :title="att.errorReason || t('attachmentUploadFailed')">{{ t('attachmentUploadFailed') }}</span><button type="button" class="chip-retry-btn" @click="retryAttachmentUpload(att)">{{ t('attachmentRetry') }}</button></template><span v-if="att.status==='preparing' || att.status==='uploading'" class="chip-progress-track"><span class="chip-progress-fill" :style="{ width: (att.progress || 0) + '%' }"></span></span><button type="button" class="chip-remove-btn" :aria-label="t('removeAttachment')" @click="removeAttachment(att.id)">×</button></span></div>
     <div class="dsh-compose-toolbar">
      <div class="dsh-compose-left-tools">
       <input ref="fileInput" type="file" multiple class="visually-hidden" @change="onFilesSelected" />
-      <button type="button" class="composer-tool-btn" :disabled="sending || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :title="t('attachFileBtn')" :aria-label="t('attachFileBtn')" @click="openFilePicker"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
-      <button type="button" class="composer-tool-btn voice-btn" :class="{recording:isListening}" :disabled="sending || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :title="t(isListening ? 'voiceInputListening' : 'voiceInputBtn')" :aria-label="t(isListening ? 'voiceInputListening' : 'voiceInputBtn')" @click="toggleVoiceInput"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
+      <button type="button" class="composer-tool-btn" :disabled="history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :title="t('attachFileBtn')" :aria-label="t('attachFileBtn')" @click="openFilePicker"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+      <button type="button" class="composer-tool-btn voice-btn" :class="{recording:isListening}" :disabled="history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :title="t(isListening ? 'voiceInputListening' : 'voiceInputBtn')" :aria-label="t(isListening ? 'voiceInputListening' : 'voiceInputBtn')" @click="toggleVoiceInput"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
      </div>
-     <button v-if="canStopDsh" type="button" class="composer-submit-btn" :disabled="!!dshStop || sending" @click="stopDsh">{{ t(dshStop ? 'dshStopChecking' : 'dshStop') }}</button>
-     <button v-else-if="cancellableRequest" type="button" class="composer-submit-btn" :disabled="cancelBusy || cancelRequest===cancellableRequest" @click="cancelNative">{{ t(cancelRequest===cancellableRequest?'nativeCancelPending':'nativeCancel') }}</button>
-      <button v-else type="submit" class="composer-submit-btn" :title="sendDisabledReason || t('send')" :disabled="sending || attachments.some(a=>a.status==='uploading') || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl || !!pending || nativeUnresolved || dshQuestionBlocking || (!draft.trim() && !attachments.length) || !isSessionResumable">{{ t(sending?'dshSending':'send') }}</button>
+     <div class="composer-right-actions">
+      <button v-if="canStopDsh" type="button" class="composer-stop-btn" :disabled="!!dshStop || sending" @click="stopDsh">{{ t(dshStop ? 'dshStopChecking' : 'dshStop') }}</button>
+      <button v-else-if="cancellableRequest" type="button" class="composer-stop-btn" :disabled="cancelBusy || cancelRequest===cancellableRequest" @click="cancelNative">{{ t(cancelRequest===cancellableRequest?'nativeCancelPending':'nativeCancel') }}</button>
+      <button type="submit" class="composer-submit-btn" :title="sendDisabledReason || t('send')" :disabled="attachmentsUploading || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl || !!pending || nativeUnresolved || dshQuestionBlocking || (!draft.trim() && !attachments.length) || !isSessionResumable">{{ t(sending?'dshSending':'send') }}</button>
+     </div>
     </div>
    </div>
    <p v-if="sendDisabledReason && !pending && (draft.trim() || attachments.length) && !sending" class="dsh-send-blocked-hint" role="status">{{ sendDisabledReason }} <button v-if="nativeUnresolved" type="button" @click="dismissNativeUnresolved">{{ t('dshUnlockEdit') }}</button></p>
@@ -1725,10 +1865,27 @@ onUnmounted(()=>{resetDshStop();stopVoiceInput();chatScroll.dispose();clearTimeo
 .chip-upload-status{white-space:nowrap;flex-shrink:0;font-size:var(--text-2xs);color:var(--text-secondary)}
 .chip-upload-status.staged{color:var(--success-text)}
 .chip-upload-status.error{color:var(--error-text)}
+.chip-progress-track{width:34px;height:4px;border-radius:var(--radius-pill);background:var(--bg-tertiary);overflow:hidden;flex-shrink:0}
+.chip-progress-fill{display:block;height:100%;background:var(--accent-primary);transition:width .15s ease}
+.composer-upload-bar{display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:var(--radius-sm);border:1px solid var(--border-color);background:var(--bg-primary);font-size:var(--text-2xs);color:var(--text-secondary)}
+.composer-upload-label{white-space:nowrap;flex-shrink:0}
+.composer-upload-track{flex:1;min-width:60px;height:5px;border-radius:var(--radius-pill);background:var(--bg-tertiary);overflow:hidden}
+.composer-upload-fill{height:100%;border-radius:var(--radius-pill);background:var(--accent-primary);transition:width .15s ease}
+.dsh-queue-bar{width:min(100%,46rem);margin:0 auto 4px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:var(--radius-sm);border:1px solid color-mix(in srgb,var(--accent-primary) 35%,var(--border-color));background:color-mix(in srgb,var(--accent-primary) 8%,var(--bg-secondary));font-size:var(--text-xs)}
+.dsh-queue-meta{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
+.dsh-queue-badge{flex-shrink:0;padding:1px 7px;border-radius:var(--radius-pill);background:var(--accent-primary);color:var(--bg-primary);font-size:var(--text-2xs);font-weight:600}
+.dsh-queue-preview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary)}
+.dsh-queue-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.dsh-queue-btn{min-height:1.5rem;padding:2px 8px;border-radius:var(--radius-sm);border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-secondary);font-size:var(--text-2xs);font-weight:600;cursor:pointer}
+.dsh-queue-btn.primary{background:var(--accent-primary);border-color:var(--accent-primary);color:var(--bg-primary)}
+.composer-right-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto;flex-shrink:0}
+.composer-stop-btn{flex-shrink:0;height:1.85rem;min-height:1.85rem;padding:0.3rem 0.7rem;border-radius:var(--radius-md);border:1px solid var(--color-error);background:color-mix(in srgb,var(--color-error) 10%,var(--bg-secondary));color:var(--error-text);font-size:var(--text-xs);font-weight:600;cursor:pointer}
+.composer-stop-btn:disabled{opacity:.5;cursor:not-allowed}
 .chip-retry-btn{white-space:nowrap;flex-shrink:0;padding:2px 8px;min-height:0;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--accent-primary);font-size:var(--text-2xs);font-weight:600;cursor:pointer}
 .chip-remove-btn{white-space:nowrap;flex-shrink:0;border:0;background:transparent;color:var(--text-secondary);cursor:pointer;padding:0 4px;min-height:0;font-size:var(--text-sm);line-height:1}
 
 @media (max-width: 768px){
+ .dsh-queue-bar{width:100%;border-radius:0;border-left:0;border-right:0;margin:0;padding:6px 12px}
  .dsh-sessions.embedded .dsh-reader{scrollbar-gutter:auto;scrollbar-width:none;padding:10px 10px}
  .dsh-sessions.embedded .dsh-reader::-webkit-scrollbar{width:0;height:0}
  .dsh-sessions.embedded .dsh-reader [data-chat-content]{width:100%;padding:0}

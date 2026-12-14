@@ -17,6 +17,7 @@ const LOCAL_ONLY_EXACT = new Set([
   'app_remote_home_stream',
   'app_node_discover',
   'app_node_connect',
+  'app_model_hub_get',
 ]);
 
 const LOCAL_ONLY_PREFIXES = [
@@ -24,7 +25,6 @@ const LOCAL_ONLY_PREFIXES = [
   'app_pairing_',
   'app_remote_node_',
   'app_online_',
-  'app_model_hub_',
 ];
 
 const REMOTE_HOME_EXACT = new Set([
@@ -40,6 +40,14 @@ const REMOTE_HOME_EXACT = new Set([
   'app_morning_brief',
   'app_dream_run',
   'app_paired_session_setup',
+  'app_model_hub_snapshot',
+  'app_model_role_assign',
+  'app_models_discover',
+  'app_model_visibility_set',
+  'app_provider_variant_set',
+  'app_provider_key_set',
+  'app_custom_model_save',
+  'app_custom_model_delete',
 ]);
 
 const REMOTE_HOME_PREFIXES = [

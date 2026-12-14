@@ -1419,5 +1419,14 @@
   "createBootstrapFailed": "Failed to prepare or authorize the workspace. Adjust and try again.",
   "createToolExecutableMissing": "The selected CLI executable was not found on this device.",
   "createSessionBusy": "The target session is currently busy. Try again shortly.",
-  "createNodeNotPaired": "Target node is not paired via Bob Node RPC."
+  "createNodeNotPaired": "Target node is not paired via Bob Node RPC.",
+  "chatQueueCount": "{count} queued",
+  "chatQueueSendNow": "Send now",
+  "chatQueueEdit": "Edit",
+  "chatQueueClear": "Clear",
+  "chatQueueLimitReached": "Queue limit reached (max 10 items). Send or clear queued messages first.",
+  "attachmentPreparing": "Preparing",
+  "attachmentReading": "Reading {pct}%",
+  "attachmentReady": "Ready",
+  "attachmentUploadSummary": "Processing {count}/{total} attachments · {pct}%"
 }

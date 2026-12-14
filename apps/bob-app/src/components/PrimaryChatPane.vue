@@ -78,10 +78,20 @@ const {
   activeExecution,
   canSend,
   composerAttachments,
+  composerAttachmentsUploading,
+  composerUploadSummary,
   composerFileInput,
   openComposerFilePicker,
   handleComposerFiles,
   removeComposerAttachment,
+  queuedMessages,
+  queuedPreview,
+  isMainTurnBusy,
+  canStopMainTurn,
+  stopActiveTurn,
+  flushMainQueueNow,
+  editMainQueue,
+  clearMainQueue,
   historyPullUpDistance,
   onHistoryTouchStart,
   onHistoryTouchMove,
@@ -629,6 +639,17 @@ function latestWorkerStepSummary(task) {
           </div>
         </div>
 
+        <div v-if="queuedMessages?.length" class="composer-queue-bar" role="status" aria-live="polite">
+          <div class="composer-queue-meta">
+            <span class="composer-queue-badge">{{ t('chatQueueCount', { count: queuedMessages.length }) }}</span>
+            <span class="composer-queue-preview">{{ queuedPreview }}</span>
+          </div>
+          <div class="composer-queue-actions">
+            <button type="button" class="composer-queue-btn primary" @click="flushMainQueueNow">{{ t('chatQueueSendNow') }}</button>
+            <button type="button" class="composer-queue-btn" @click="editMainQueue">{{ t('chatQueueEdit') }}</button>
+            <button type="button" class="composer-queue-btn" @click="clearMainQueue">{{ t('chatQueueClear') }}</button>
+          </div>
+        </div>
         <label class="visually-hidden" for="message-input">{{ t('message') }}</label>
         <textarea
           id="message-input"
@@ -641,9 +662,17 @@ function latestWorkerStepSummary(task) {
           @focus="focusComposer"
           @keydown="keydown"
         />
+        <div v-if="composerUploadSummary?.activeCount > 0" class="composer-upload-bar" role="status" aria-live="polite">
+          <span class="composer-upload-label">{{ t('attachmentUploadSummary', { count: composerUploadSummary.activeCount, total: composerUploadSummary.totalCount, pct: composerUploadSummary.pct }) }}</span>
+          <div class="composer-upload-track"><div class="composer-upload-fill" :style="{ width: composerUploadSummary.pct + '%' }"></div></div>
+        </div>
         <div v-if="composerAttachments.length" class="composer-attachments">
           <span v-for="att in composerAttachments" :key="att.id" class="composer-attachment-chip">
             <span class="chip-file-name">{{ att.name }}</span>
+            <span v-if="att.status === 'reading' || att.status === 'uploading'" class="chip-upload-status">{{ t('attachmentReading', { pct: att.progress || 0 }) }}</span>
+            <span v-else-if="att.status === 'ready'" class="chip-upload-status staged">{{ t('attachmentReady') }}</span>
+            <span v-else-if="att.status === 'error'" class="chip-upload-status error">{{ t('attachmentUploadFailed') }}</span>
+            <span v-if="att.status === 'reading' || att.status === 'uploading'" class="chip-progress-track"><span class="chip-progress-fill" :style="{ width: (att.progress || 0) + '%' }"></span></span>
             <button type="button" class="chip-remove-btn" :aria-label="t('removeAttachment')" @click="removeComposerAttachment(att.id)">×</button>
           </span>
         </div>
@@ -653,7 +682,7 @@ function latestWorkerStepSummary(task) {
             <button
               type="button"
               class="composer-tool-btn"
-              :disabled="!sessionId || saving"
+              :disabled="!sessionId"
               :title="t('attachFileBtn')"
               :aria-label="t('attachFileBtn')"
               @click="openComposerFilePicker"
@@ -702,7 +731,7 @@ function latestWorkerStepSummary(task) {
                     ? 'requestingExecution'
                     : saving
                       ? 'saving'
-                      : executionBlocked
+                      : isMainTurnBusy
                         ? 'executionBusyHint'
                         : homeConfigured
                           ? 'homeSendHint'
@@ -713,18 +742,20 @@ function latestWorkerStepSummary(task) {
               }}
             </span>
           </div>
-          <button
-            v-if="activeExecution"
-            type="button"
-            class="composer-submit-btn"
-            :disabled="cancelPending.has(activeExecution.id)"
-            @click="cancel(activeExecution)"
-          >
-            {{ t(cancelPending.has(activeExecution.id) ? 'requestingStop' : 'stopExecution') }}
-          </button>
-          <button v-else type="submit" class="composer-submit-btn" :disabled="!canSend">
-            {{ t('send') }}
-          </button>
+          <div class="composer-right-actions">
+            <button
+              v-if="canStopMainTurn"
+              type="button"
+              class="composer-stop-btn"
+              :disabled="activeExecution && cancelPending.has(activeExecution.id)"
+              @click="stopActiveTurn"
+            >
+              {{ t(activeExecution && cancelPending.has(activeExecution.id) ? 'requestingStop' : 'stopExecution') }}
+            </button>
+            <button type="submit" class="composer-submit-btn" :disabled="!canSend">
+              {{ t('send') }}
+            </button>
+          </div>
         </div>
       </form>
     </main>
@@ -1063,5 +1094,161 @@ function latestWorkerStepSummary(task) {
   color: var(--text-secondary);
   font-size: var(--text-xs);
   line-height: 1.5;
+}
+
+.composer-queue-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, var(--line));
+  background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-secondary));
+  font-size: var(--text-xs);
+}
+
+.composer-queue-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.composer-queue-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+}
+
+.composer-queue-preview {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.composer-queue-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.composer-queue-btn {
+  min-height: 1.5rem;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.composer-queue-btn.primary {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+.composer-upload-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-secondary);
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+}
+
+.composer-upload-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.composer-upload-track {
+  flex: 1;
+  min-width: 60px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-tertiary);
+  overflow: hidden;
+}
+
+.composer-upload-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+  transition: width 0.15s ease;
+}
+
+.chip-upload-status {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+}
+
+.chip-upload-status.staged {
+  color: var(--color-success);
+}
+
+.chip-upload-status.error {
+  color: var(--color-error);
+}
+
+.chip-progress-track {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-tertiary);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.chip-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent-primary);
+  transition: width 0.15s ease;
+}
+
+.composer-right-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.composer-stop-btn {
+  flex-shrink: 0;
+  height: 1.85rem;
+  min-height: 1.85rem;
+  padding: 0.3rem 0.7rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-error);
+  background: color-mix(in srgb, var(--color-error) 10%, var(--bg-secondary));
+  color: var(--color-error);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.composer-stop-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>

@@ -2010,7 +2010,7 @@ pub fn is_chat_model_id(raw_id: &str) -> bool {
 }
 
 const CURATED_CATALOG_LOCAL_URL: &str = "http://127.0.0.1:3080/api/models/catalog";
-const CURATED_CATALOG_PUBLIC_URL: &str = "https://bob.bobbik.org/catalog/models.json";
+pub const CURATED_CATALOG_PUBLIC_URL: &str = "https://bob.bobbik.org/catalog/models.json";
 const CATALOG_PROVIDER_IDS: [&str; 11] = [
     "openai",
     "google",
@@ -2068,7 +2068,7 @@ fn normalize_model_id_for_provider(reg_pid: &str, mid: &str) -> String {
     }
 }
 
-fn collect_preserved_model_ids(hub: &Value) -> Vec<String> {
+pub fn collect_preserved_model_ids(hub: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(roles) = hub.get("activeRoles").and_then(Value::as_object) {
         for v in roles.values() {

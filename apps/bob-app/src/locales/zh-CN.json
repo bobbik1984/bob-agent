@@ -1419,5 +1419,14 @@
   "createBootstrapFailed": "工作区准备或授权失败，请修改后重试。",
   "createToolExecutableMissing": "所选设备上未检测到该 CLI 可执行文件。",
   "createSessionBusy": "目标工具会话当前正忙，请稍后再试。",
-  "createNodeNotPaired": "目标节点尚未完成 Bob 配对。"
+  "createNodeNotPaired": "目标节点尚未完成 Bob 配对。",
+  "chatQueueCount": "已排队 {count} 条",
+  "chatQueueSendNow": "立即发送",
+  "chatQueueEdit": "编辑",
+  "chatQueueClear": "取消",
+  "chatQueueLimitReached": "排队消息已达上限（最多 10 条），请先发送或清理后再试。",
+  "attachmentPreparing": "准备中",
+  "attachmentReading": "读取中 {pct}%",
+  "attachmentReady": "已就绪",
+  "attachmentUploadSummary": "正在处理 {count}/{total} 个附件 · {pct}%"
 }

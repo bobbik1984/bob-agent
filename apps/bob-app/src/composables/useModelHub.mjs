@@ -1,5 +1,7 @@
 import { compactQuota } from './quota-display.mjs';
 import { computed, reactive, ref, onMounted, onUnmounted } from 'vue';
+import { isBobNodeRuntime } from '../http-bridge.mjs';
+import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
 import defaultRegistryData from '../assets/model_providers.json';
 import mobileModelsData from '../assets/mobile_models.json';
 
@@ -369,14 +371,26 @@ function resolveEntryToRoleObj(entryOrObj, registryProviders) {
   };
 }
 
-function applyModelHubSnapshot(snap) {
+function isRemoteHomeModelSyncActive() {
+  if (isBobNodeRuntime()) return false;
+  const hm = getHomeModeState();
+  return hm?.mode === HOME_MODE_REMOTE && Boolean(hm?.remoteOrigin);
+}
+
+function applyModelHubSnapshot(snap, { preserveRemoteNodes = false } = {}) {
   if (!snap) return;
+  const existingRemoteNodes = Array.isArray(modelHub.value?.state?.remote_nodes)
+    ? modelHub.value.state.remote_nodes
+    : [];
   if (snap.registry?.providers?.length) {
     modelHub.value.registry = snap.registry;
   }
   const providers = modelHub.value.registry?.providers || [];
   if (snap.state) {
-    modelHub.value.state = snap.state;
+    modelHub.value.state = {
+      ...snap.state,
+      ...(preserveRemoteNodes ? { remote_nodes: existingRemoteNodes } : {}),
+    };
   }
   const rawRoles = snap.activeRoles || snap.state?.active_roles;
   if (rawRoles) {
@@ -402,7 +416,7 @@ function applyModelHubSnapshot(snap) {
       base_url: cm.baseUrl || cm.base_url,
     }));
   }
-  if (Array.isArray(snap.remoteNodes)) {
+  if (!preserveRemoteNodes && Array.isArray(snap.remoteNodes)) {
     modelHub.value.state.remote_nodes = snap.remoteNodes;
     if(restoreRemoteSelection.value){restoreRemoteSelection.value=false;try{const saved=JSON.parse(localStorage.getItem('bob-active-remote')||'null');const node=snap.remoteNodes.find(n=>n.id===saved?.nodeId&&n.enabled!==false);if(node&&saved?.session?.id)remoteConversation.value={node,session:saved.session};}catch{}}
     const activeNode =
@@ -470,6 +484,14 @@ async function loadModelHub() {
     const snap = await kernelBridge.modelHubGet().catch(() => null);
     if (snap) {
       applyModelHubSnapshot(snap);
+    }
+    if (isRemoteHomeModelSyncActive() && typeof kernelBridge.modelHubRemoteSnapshot === 'function') {
+      const remoteSnap = await kernelBridge.modelHubRemoteSnapshot().catch(() => null);
+      if (remoteSnap) {
+        applyModelHubSnapshot(remoteSnap, { preserveRemoteNodes: true });
+      }
+    }
+    if (snap) {
       maybeAutoDiscoverModels();
       return;
     }
@@ -495,7 +517,7 @@ async function saveProviderKey(providerId) {
         .providerKeySet(providerId, rawKey, false)
         .catch(() => null);
       if (snap) {
-        applyModelHubSnapshot(snap);
+        applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
       } else {
         modelHub.value.configured_keys[providerId] = true;
       }
@@ -518,7 +540,7 @@ async function clearProviderKey(providerId) {
         .providerKeySet(providerId, null, true)
         .catch(() => null);
       if (snap) {
-        applyModelHubSnapshot(snap);
+        applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
       } else {
         modelHub.value.configured_keys[providerId] = false;
       }
@@ -551,7 +573,7 @@ async function selectRoleModel(roleKey, providerObj, modelObj) {
     if (!available || !kernelBridge.modelRoleAssign) throw new Error('UNAVAILABLE');
     const snap = await kernelBridge.modelRoleAssign(payload);
     if (!snap) throw new Error('SAVE_UNCONFIRMED');
-    applyModelHubSnapshot(snap);
+    applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
     fault.value = null;
   } catch {
     fault.value = 'modelSelectionSaveFailed';
@@ -574,7 +596,7 @@ async function discoverLatestModels(providerId = null) {
     if (available && kernelBridge.modelsDiscover) {
       const snap = await kernelBridge.modelsDiscover(providerId).catch(() => null);
       if (snap) {
-        applyModelHubSnapshot(snap);
+        applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
         try {
           if (typeof localStorage !== 'undefined' && !providerId) {
             localStorage.setItem(MODEL_DISCOVER_KEY, String(Date.now()));
@@ -596,7 +618,7 @@ async function setProviderVariant(providerId, variant) {
   modelHub.value.state.provider_variants[providerId] = variant;
   if (available && kernelBridge.providerVariantSet) {
     const snap = await kernelBridge.providerVariantSet(providerId, variant).catch(() => null);
-    if (snap) applyModelHubSnapshot(snap);
+    if (snap) applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
   }
 }
 
@@ -617,7 +639,7 @@ async function addCustomModel() {
         apiKey: api_key || null,
       })
       .catch(() => null);
-    if (snap) applyModelHubSnapshot(snap);
+    if (snap) applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
   } else {
     modelHub.value.state.custom_models.push({ id, name, model_id, base_url });
   }
@@ -630,7 +652,7 @@ async function addCustomModel() {
 async function removeCustomModel(id) {
   if (available && kernelBridge.customModelDelete) {
     const snap = await kernelBridge.customModelDelete(id).catch(() => null);
-    if (snap) applyModelHubSnapshot(snap);
+    if (snap) applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
   } else {
     modelHub.value.state.custom_models = (modelHub.value.state.custom_models || []).filter(
       m => m.id !== id,

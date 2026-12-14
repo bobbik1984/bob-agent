@@ -8,6 +8,7 @@ import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import {createPersistentPreviewCache} from '../src/persistent-preview-cache.mjs';
 import {createReadingCache} from '../src/reading-cache.mjs';
+import {loadQueuedMessages,saveQueuedMessages,enqueueQueuedMessage,coalesceQueuedMessages,queuePreviewText} from '../src/chat-queue.mjs';
 
 const source=readFileSync(new URL('../src/components/DshSessions.vue',import.meta.url),'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\r?\n/gm,'');
 
@@ -23,6 +24,7 @@ function mount(overrides={}){
  const context={
   createChatScroll,artifactPath,isNotAcceptedReceipt,unconfirmActivity,settleNativeActivity,orderedNativeActivities,waitingNativeApproval,
   createPersistentPreviewCache,readingCache:createReadingCache({storage:null}),readingKey:(...parts)=>parts.join(':'),
+  loadQueuedMessages,saveQueuedMessages,enqueueQueuedMessage,coalesceQueuedMessages,queuePreviewText,
   provide:()=>{},nextTick:async()=>{},defineProps:()=>({nodes:[],target:null}),
   ref:value=>({value}),computed:f=>({get value(){return f()}}),watch:()=>{},onUnmounted:()=>{},
   useI18n:()=>({t:x=>x}),kernelBridge:bridge,

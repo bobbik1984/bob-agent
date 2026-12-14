@@ -1,6 +1,6 @@
 {
   "$schema_version": 4,
-  "last_updated": "2026-12-12",
+  "last_updated": "2026-12-14",
   "providers": [
     {
       "base_url": "https://api.deepseek.com",
@@ -428,14 +428,14 @@
           "vision": true
         },
         {
-          "default": true,
+          "default": false,
           "id": "gemini-3.5-flash",
           "name": "Gemini 3.5 Flash (Vertex)",
           "pricing": {
             "input": 0.15,
             "output": 0.6
           },
-          "visible": true,
+          "visible": false,
           "vision": true
         },
         {
@@ -445,8 +445,9 @@
             "input": 2.5,
             "output": 10
           },
-          "visible": true,
-          "vision": true
+          "visible": false,
+          "vision": true,
+          "default": false
         }
       ],
       "name": "Google Vertex AI",
@@ -470,7 +471,8 @@
             "input": 0.0,
             "output": 0.0
           },
-          "visible": true
+          "visible": false,
+          "default": false
         },
         {
           "id": "ZhipuAI/GLM-5.2",
@@ -479,7 +481,8 @@
             "input": 0.0,
             "output": 0.0
           },
-          "visible": true
+          "visible": false,
+          "default": false
         },
         {
           "id": "Tencent-Hunyuan/Hy3",
@@ -488,7 +491,8 @@
             "input": 0,
             "output": 0
           },
-          "visible": true
+          "visible": false,
+          "default": false
         },
         {
           "id": "deepseek-ai/DeepSeek-V4-Pro",
@@ -497,7 +501,9 @@
             "input": 0.0,
             "output": 0.0
           },
-          "visible": true
+          "visible": true,
+          "vision": true,
+          "default": true
         },
         {
           "id": "deepseek-ai/DeepSeek-V4-Flash-DSpark",
@@ -506,7 +512,8 @@
             "input": 0.0,
             "output": 0.0
           },
-          "visible": true
+          "visible": true,
+          "vision": true
         },
         {
           "id": "deepseek-ai/DeepSeek-V4-Pro-DSpark",
@@ -515,7 +522,8 @@
             "input": 0.0,
             "output": 0.0
           },
-          "visible": true
+          "visible": false,
+          "default": false
         }
       ],
       "name": "ModelScope",
@@ -641,5 +649,6 @@
         }
       ]
     }
-  ]
+  ],
+  "": 5
 }

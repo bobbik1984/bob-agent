@@ -5,6 +5,13 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import {
+  loadQueuedMessages,
+  saveQueuedMessages,
+  enqueueQueuedMessage,
+  coalesceQueuedMessages,
+  queuePreviewText,
+} from '../src/chat-queue.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -143,6 +150,11 @@ function mountDshSessions({ bridgeOverrides = {}, zhMessages } = {}) {
     connectionPrefix: (c) => `conv-${c}:`,
     isTestOrScratchSession: () => false,
     createPersistentPreviewCache: () => ({ get: () => null, set: () => {}, clear: () => {} }),
+    loadQueuedMessages,
+    saveQueuedMessages,
+    enqueueQueuedMessage,
+    coalesceQueuedMessages,
+    queuePreviewText,
     Error, Map, Set, Array, Object, String, Boolean, Number, Math, JSON, Date, Promise, RegExp,
   };
   vm.runInContext(script, vm.createContext(ctx));

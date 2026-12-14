@@ -7,6 +7,13 @@ import { kernelBridge } from '../native-bridge.mjs';
 import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
 import { createSendController } from '../send-controller.mjs';
 import {
+  coalesceQueuedMessages,
+  enqueueQueuedMessage,
+  loadQueuedMessages,
+  queuePreviewText,
+  saveQueuedMessages,
+} from '../chat-queue.mjs';
+import {
   buildHarnessEffortOptions,
   buildHarnessModelOptions,
   deriveConversationTitle,
@@ -643,22 +650,74 @@ function isTextComposerFile(f) {
 async function handleComposerFiles(event) {
   const files = Array.from(event?.target?.files || []);
   for (const f of files) {
-    let content = '';
-    try {
-      if (isTextComposerFile(f) && typeof f.text === 'function' && (f.size || 0) <= 256 * 1024) {
-        content = await f.text();
-      }
-    } catch {}
-    composerAttachments.value.push({
-      id: crypto.randomUUID(),
+    const id = crypto.randomUUID();
+    const textCandidate =
+      isTextComposerFile(f) && (f.size || 0) <= 256 * 1024;
+    const item = {
+      id,
       name: f.name || 'file',
       size: f.size || 0,
       type: f.type || '',
-      content,
-    });
+      content: '',
+      status: textCandidate ? 'reading' : 'ready',
+      progress: textCandidate ? 5 : 100,
+      errorReason: '',
+    };
+    composerAttachments.value = [...composerAttachments.value, item];
+    if (textCandidate) {
+      const updateItem = patch => {
+        composerAttachments.value = composerAttachments.value.map(att =>
+          att.id === id ? { ...att, ...patch } : att,
+        );
+      };
+      try {
+        let content = '';
+        if (typeof FileReader !== 'undefined' && typeof Blob !== 'undefined' && f instanceof Blob) {
+          content = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onprogress = evt => {
+              if (evt.lengthComputable && evt.total > 0) {
+                const pct = Math.min(99, Math.max(5, Math.round((evt.loaded / evt.total) * 100)));
+                updateItem({ progress: pct });
+              }
+            };
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(reader.error || new Error('FILE_READ_FAILED'));
+            reader.readAsText(f);
+          });
+        } else if (typeof f.text === 'function') {
+          updateItem({ progress: 50 });
+          content = await f.text();
+        }
+        updateItem({ content, status: 'ready', progress: 100 });
+      } catch {
+        updateItem({ status: 'error', progress: 0, errorReason: 'FILE_READ_FAILED' });
+      }
+    }
   }
   if (event?.target) event.target.value = '';
 }
+
+const composerAttachmentsUploading = computed(() =>
+  composerAttachments.value.some(att => att.status === 'reading' || att.status === 'uploading'),
+);
+
+const composerUploadSummary = computed(() => {
+  const list = composerAttachments.value;
+  const active = list.filter(att => att.status === 'reading' || att.status === 'uploading');
+  const totalCount = list.length;
+  if (totalCount === 0) return { activeCount: 0, totalCount: 0, pct: 0 };
+  const sumPct = list.reduce((sum, att) => {
+    if (att.status === 'ready' || att.status === 'staged') return sum + 100;
+    if (att.status === 'error') return sum;
+    return sum + (Number(att.progress) || 0);
+  }, 0);
+  return {
+    activeCount: active.length,
+    totalCount,
+    pct: Math.round(sumPct / totalCount),
+  };
+});
 
 function removeComposerAttachment(id) {
   composerAttachments.value = composerAttachments.value.filter(a => a.id !== id);
@@ -777,13 +836,54 @@ const activeExecution = computed(() => {
   }
   return executions.value.find(run => canCancelExecution(run));
 });
+
+const queuedMessages = ref([]);
+const queuedPreview = computed(() => queuePreviewText(queuedMessages.value));
+let mainStoppedByUser = false;
+let flushMainQueueAfterStop = false;
+
+function mainQueueStorageKey(sid = sessionId.value) {
+  return sid ? `bob-main-queue:${sid}` : '';
+}
+
+function persistMainQueue() {
+  const key = mainQueueStorageKey();
+  if (key) saveQueuedMessages(key, queuedMessages.value);
+}
+
+watch(
+  sessionId,
+  sid => {
+    queuedMessages.value = sid ? loadQueuedMessages(mainQueueStorageKey(sid)) : [];
+    mainStoppedByUser = false;
+    flushMainQueueAfterStop = false;
+  },
+  { immediate: true },
+);
+
+const isMainTurnBusy = computed(() =>
+  Boolean(
+    saving.value ||
+      dispatchPending.value ||
+      activeExecution.value ||
+      ctx.jarvisHome?.jarvisStreaming?.value,
+  ),
+);
+
+const canStopMainTurn = computed(() =>
+  Boolean(
+    activeExecution.value ||
+      dispatchPending.value ||
+      ctx.jarvisHome?.jarvisStreaming?.value,
+  ),
+);
+
 const canSend = computed(
   () =>
     !!sessionId.value &&
     (!!draft.value.trim() || composerAttachments.value.length > 0) &&
     !loading.value &&
-    !saving.value &&
-    !executionBlocked.value,
+    !composerAttachmentsUploading.value,
 );
 
 function resolveEffectiveTheme(value) {
@@ -1697,13 +1797,79 @@ async function openAssistantSessionDraft(text) {
   return true;
 }
 
-async function send() {
-  if (sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
+async function stopActiveTurn({ keepQueueStopped = true } = {}) {
+  mainStoppedByUser = keepQueueStopped;
+  if (typeof ctx.jarvisHome?.stopJarvisTurn === 'function') {
+    await ctx.jarvisHome.stopJarvisTurn({ sessionId: sessionId.value, cancelWorkers: false }).catch(() => null);
+  }
+  if (activeExecution.value) {
+    await cancel(activeExecution.value);
+  }
+}
+
+async function flushMainQueueNow() {
+  if (queuedMessages.value.length === 0) return;
+  if (isMainTurnBusy.value) {
+    flushMainQueueAfterStop = true;
+    await stopActiveTurn({ keepQueueStopped: false });
+    return;
+  }
+  const merged = coalesceQueuedMessages(queuedMessages.value);
+  queuedMessages.value = [];
+  persistMainQueue();
+  flushMainQueueAfterStop = false;
+  mainStoppedByUser = false;
+  if (merged.text) {
+    await send({ fromQueue: true, queuedText: merged.text });
+  }
+}
+
+function editMainQueue() {
+  if (queuedMessages.value.length === 0) return;
+  const merged = coalesceQueuedMessages(queuedMessages.value);
+  queuedMessages.value = [];
+  persistMainQueue();
+  const nextDraft = [draft.value.trim(), merged.text].filter(Boolean).join('\n\n');
+  updateDraft(nextDraft);
+  void nextTick().then(() => input.value?.focus());
+}
+
+function clearMainQueue() {
+  queuedMessages.value = [];
+  persistMainQueue();
+}
+
+watch(isMainTurnBusy, (busyNow, wasBusy) => {
+  if (wasBusy && !busyNow && queuedMessages.value.length > 0) {
+    if (flushMainQueueAfterStop || !mainStoppedByUser) {
+      flushMainQueueAfterStop = false;
+      mainStoppedByUser = false;
+      const merged = coalesceQueuedMessages(queuedMessages.value);
+      queuedMessages.value = [];
+      persistMainQueue();
+      if (merged.text) {
+        void send({ fromQueue: true, queuedText: merged.text });
+      }
+    } else {
+      mainStoppedByUser = false;
+    }
+  } else if (wasBusy && !busyNow) {
+    flushMainQueueAfterStop = false;
+    mainStoppedByUser = false;
+  }
+});
+
+async function send(opts = {}) {
+  const fromQueue = opts?.fromQueue === true;
+  if (!fromQueue && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
       && /^(?:\/new-(?:dsh|claude|codex|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose)|新建\s*(?:DSH|Claude(?: Code)?|Codex|AGY|Pi|Copilot|Kimi(?: Code)?|Qoder|ZCode|WorkBuddy|Goose)\s*(?:会话|对话))(?:\s*\||$)/i.test(draft.value.trim())
       && await openAssistantSessionDraft(draft.value.trim())) return;
-  if (!canSend.value) return;
-  const attBlock = formatComposerAttachments(composerAttachments.value);
-  const sentText = [draft.value.trim(), attBlock].filter(Boolean).join('\n\n') || draft.value;
+  if (!fromQueue && !canSend.value) return;
+  const attBlock = fromQueue ? '' : formatComposerAttachments(composerAttachments.value);
+  const sentText = fromQueue
+    ? String(opts.queuedText || '').trim()
+    : [draft.value.trim(), attBlock].filter(Boolean).join('\n\n') || draft.value;
+  if (!sentText.trim()) return;
   const organizePrompt = typeof t === 'function' ? t('smartGroupAgentPrompt') : '';
   const isOrganizeTurn = Boolean(
     pendingOrganizeRequest || (organizePrompt && sentText.trim() === organizePrompt.trim()),
@@ -1715,9 +1881,26 @@ async function send() {
     input.value?.focus();
     return;
   }
+  if (!fromQueue && isMainTurnBusy.value) {
+    try {
+      queuedMessages.value = enqueueQueuedMessage(queuedMessages.value, { text: sentText });
+      persistMainQueue();
+      controller.setDraft('');
+      draft.value = '';
+      composerAttachments.value = [];
+      clientState.blankDraft = '';
+      saveClientState(clientState);
+      fault.value = null;
+    } catch {
+      fault.value = 'chatQueueLimitReached';
+    }
+    return;
+  }
+  mainStoppedByUser = false;
+  flushMainQueueAfterStop = false;
   saving.value = true;
   fault.value = null;
-  if (attBlock) {
+  if (attBlock || fromQueue) {
     controller.setDraft(sentText);
   }
   const shouldExecute = executionEnabled.value || isOrganizeTurn;
@@ -1968,10 +2151,20 @@ const statusKeys = {
     input,
     historyRegion,
     composerAttachments,
+    composerAttachmentsUploading,
+    composerUploadSummary,
     composerFileInput,
     openComposerFilePicker,
     handleComposerFiles,
     removeComposerAttachment,
+    queuedMessages,
+    queuedPreview,
+    isMainTurnBusy,
+    canStopMainTurn,
+    stopActiveTurn,
+    flushMainQueueNow,
+    editMainQueue,
+    clearMainQueue,
     historyPullUpDistance,
     onHistoryTouchStart,
     onHistoryTouchMove,
