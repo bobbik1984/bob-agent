@@ -235,26 +235,62 @@ function sessionTitleStorageKey() {
 
 function loadCustomSessionTitle() {
   customSessionTitle.value = '';
-  try {
-    const key = sessionTitleStorageKey();
-    if (key && typeof localStorage !== 'undefined') {
-      const saved = localStorage.getItem(key);
-      if (saved && saved.trim()) customSessionTitle.value = saved.trim();
-    }
-  } catch {}
+  const cid = connection.value || '';
+  const sid = selected.value?.id || '';
+  const fallback = selected.value?.customTitle || '';
+  if (fallback && fallback.trim()) {
+    customSessionTitle.value = fallback.trim();
+  } else {
+    try {
+      const key = sessionTitleStorageKey();
+      if (key && typeof localStorage !== 'undefined') {
+        const saved = localStorage.getItem(key);
+        if (saved && saved.trim()) customSessionTitle.value = saved.trim();
+      }
+    } catch {}
+  }
   remoteSessionTitleOverride.value = customSessionTitle.value;
+  if (cid && sid && typeof kernelBridge.remoteSessionTitles === 'function') {
+    Promise.resolve().then(() => kernelBridge.remoteSessionTitles()).then(res => {
+      if ((connection.value || '') !== cid || (selected.value?.id || '') !== sid) return;
+      const serverTitle = String(res?.titles?.[`${cid}::${sid}`] || '').trim();
+      if (serverTitle) {
+        customSessionTitle.value = serverTitle;
+        remoteSessionTitleOverride.value = serverTitle;
+      }
+    }).catch(() => {});
+  }
 }
 
 function saveCustomSessionTitle() {
   const clean = customSessionTitle.value.trim();
+  const cid = connection.value || '';
+  const sid = selected.value?.id || '';
   remoteSessionTitleOverride.value = clean;
   try {
     const key = sessionTitleStorageKey();
-    if (!key || typeof localStorage === 'undefined') return;
-    if (clean) localStorage.setItem(key, clean);
-    else localStorage.removeItem(key);
+    if (key && typeof localStorage !== 'undefined') {
+      if (clean) localStorage.setItem(key, clean);
+      else localStorage.removeItem(key);
+    }
   } catch {}
+  if (typeof window !== 'undefined' && cid && sid) {
+    window.dispatchEvent(new CustomEvent('bob:remote-title-changed', { detail: { connectionId: cid, sessionId: sid, title: clean } }));
+  }
+  if (cid && sid && typeof kernelBridge.setRemoteSessionTitle === 'function') {
+    void Promise.resolve().then(() => kernelBridge.setRemoteSessionTitle(cid, sid, clean)).catch(() => {});
+  }
 }
+
+function onRemoteTitleChangedEvent(event) {
+  const detail = event?.detail;
+  if (!detail) return;
+  if ((connection.value || '') !== detail.connectionId || (selected.value?.id || '') !== detail.sessionId) return;
+  const clean = String(detail.title || '').trim();
+  customSessionTitle.value = clean;
+  remoteSessionTitleOverride.value = clean;
+}
+if (typeof window !== 'undefined') window.addEventListener('bob:remote-title-changed', onRemoteTitleChangedEvent);
 
 function sessionPrefsStorageKey() {
   const cid = connection.value || '';
@@ -1481,7 +1517,7 @@ async function send(opts={}){
   }
 }
 watch(()=>props.target, async target=>{if(!target)return;connection.value=target.node.id;await open(target.session)},{immediate:true});
-onUnmounted(()=>{resetDshStop();stopVoiceInput();chatScroll.dispose();clearTimeout(dshLiveTimer);clearTimeout(nativeTimer);if(globalThis.__bobForceRefreshDsh===forceRefresh)globalThis.__bobForceRefreshDsh=null;clearTimeout(syncPulseTimer);if(typeof globalThis.__bobSetRemoteSyncPhase==='function')globalThis.__bobSetRemoteSyncPhase('');if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);clearTimeout(wheelResetTimer);clearTimeout(artifactTimer);clearTimeout(syncTimer);clearTimeout(copyTimer);artifactQueue=[];fileCache.clear();persist();disposed=true;++generation;clearTimeout(timer)});
+onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('bob:remote-title-changed',onRemoteTitleChangedEvent);resetDshStop();stopVoiceInput();chatScroll.dispose();clearTimeout(dshLiveTimer);clearTimeout(nativeTimer);if(globalThis.__bobForceRefreshDsh===forceRefresh)globalThis.__bobForceRefreshDsh=null;clearTimeout(syncPulseTimer);if(typeof globalThis.__bobSetRemoteSyncPhase==='function')globalThis.__bobSetRemoteSyncPhase('');if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);clearTimeout(wheelResetTimer);clearTimeout(artifactTimer);clearTimeout(syncTimer);clearTimeout(copyTimer);artifactQueue=[];fileCache.clear();persist();disposed=true;++generation;clearTimeout(timer)});
 </script>
 <template>
  <DshFilePreview v-if="preview" :address="preview" @close="closePreview" @quote="onQuoteToPrompt" />

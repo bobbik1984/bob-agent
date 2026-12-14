@@ -287,6 +287,23 @@ async fn app_conversation_create(
 }
 
 #[tauri::command]
+async fn app_conversation_rename(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    title: String,
+) -> Result<CatalogSnapshot, &'static str> {
+    let state = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_app(&state, |app| {
+            app.rename_conversation(&conversation_id, &title, now()?)
+                .map_err(|_| "CONVERSATION_RENAME_FAILED")
+        })
+    })
+    .await
+    .map_err(|_| "CONVERSATION_RENAME_FAILED")?
+}
+
+#[tauri::command]
 async fn app_conversation_promote(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -727,6 +744,41 @@ async fn app_project_links(state: State<'_, AppState>) -> Result<serde_json::Val
 }
 
 #[tauri::command]
+async fn app_conversation_remote_titles<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<serde_json::Value, &'static str> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "SESSION_TITLE_READ_FAILED")?;
+    let _ = std::fs::create_dir_all(&dir);
+    Ok(serde_json::json!({
+        "titles": bob_runtime::read_remote_session_titles(&dir),
+    }))
+}
+
+#[tauri::command]
+async fn app_conversation_remote_title_set<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    target_connection_id: String,
+    session_id: String,
+    title: String,
+) -> Result<serde_json::Value, &'static str> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
+    let _ = std::fs::create_dir_all(&dir);
+    let titles = bob_runtime::set_remote_session_title(
+        &dir,
+        &target_connection_id,
+        &session_id,
+        &title,
+    )?;
+    Ok(serde_json::json!({ "titles": titles }))
+}
+
+#[tauri::command]
 async fn app_inbox_list(
     state: State<'_, AppState>,
     status: Option<String>,
@@ -1117,9 +1169,12 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
             app_assistant_conversation,
             app_project_create,
             app_conversation_create,
+            app_conversation_rename,
             app_conversation_promote,
             app_conversation_delete,
             app_conversation_select,
+            app_conversation_remote_titles,
+            app_conversation_remote_title_set,
             app_view_state_save,
             app_preferences_save,
             app_personal_snapshot,

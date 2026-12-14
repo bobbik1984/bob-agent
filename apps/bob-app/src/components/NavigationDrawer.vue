@@ -29,6 +29,7 @@ const {
   directorySyncRevision,
   selectConversation,
   deleteLocalConversation,
+  renameLocalConversation,
   selectRemoteConversation,
 } = inject('bobAppShell');
 
@@ -169,7 +170,7 @@ function handleSmartOrganize() {
       </button>
     </div>
 
-    <ConversationDirectory :nodes="modelHub.state.remote_nodes || []" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" @select-remote="selectRemoteConversation" />
+    <ConversationDirectory :nodes="modelHub.state.remote_nodes || []" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" @select-remote="selectRemoteConversation" />
   </nav>
 
   <div v-else v-show="navigationOpen" class="navigation-overlay" @keydown.esc="navigationOpen = false">
@@ -300,7 +301,7 @@ function handleSmartOrganize() {
       </button>
     </div>
 
-      <ConversationDirectory :nodes="modelHub.state.remote_nodes || []" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" @select-remote="selectRemoteConversation" />
+      <ConversationDirectory :nodes="modelHub.state.remote_nodes || []" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" @select-remote="selectRemoteConversation" />
     </nav>
   </div>
 </template>

@@ -121,6 +121,16 @@ export function createKernelBridge(invoke, isAvailable) {
     },
     deleteConversation: conversationId =>
       call('app_conversation_delete', { conversationId }),
+    renameConversation: (conversationId, title) =>
+      call('app_conversation_rename', { conversationId, title }),
+    remoteSessionTitles: () =>
+      call('app_conversation_remote_titles', {}),
+    setRemoteSessionTitle: (targetConnectionId, sessionId, title) =>
+      call('app_conversation_remote_title_set', {
+        targetConnectionId,
+        sessionId,
+        title: title ?? '',
+      }),
     selectConversation: conversationId =>
       call('app_conversation_select', { conversationId }),
     saveViewState: ({

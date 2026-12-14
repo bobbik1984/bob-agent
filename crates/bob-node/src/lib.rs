@@ -852,6 +852,23 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
                 .map_err(|_| "CATALOG_READ_FAILED")?;
             serde_json::to_value(snap).map_err(|_| "CATALOG_READ_FAILED")
         }
+        "app_conversation_rename" => {
+            let conversation_id = args
+                .get("conversationId")
+                .or_else(|| args.get("conversation_id"))
+                .and_then(Value::as_str)
+                .ok_or("CONVERSATION_RENAME_FAILED")?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or("CONVERSATION_RENAME_FAILED")?;
+            let snap = ctx
+                .app
+                .rename_conversation(conversation_id, title, at)
+                .map_err(|_| "CONVERSATION_RENAME_FAILED")?;
+            ctx.sync_catalog_into_online_store();
+            serde_json::to_value(snap).map_err(|_| "CATALOG_READ_FAILED")
+        }
         "app_conversation_promote" => {
             let conversation_id = args
                 .get("conversationId")
@@ -1568,6 +1585,32 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
             ctx.runtime.delete_custom_model(&mut ctx.app, id)
         }
         "app_project_links" => ctx.app.project_session_links().map_err(|_| "PROJECT_LINK_READ_FAILED"),
+        "app_conversation_remote_titles" => Ok(json!({
+            "titles": bob_runtime::read_remote_session_titles(&ctx.runtime.data_dir),
+        })),
+        "app_conversation_remote_title_set" => {
+            let target_connection_id = args
+                .get("targetConnectionId")
+                .or_else(|| args.get("connectionId"))
+                .and_then(Value::as_str)
+                .ok_or("SESSION_TITLE_TARGET_INVALID")?;
+            let session_id = args
+                .get("sessionId")
+                .or_else(|| args.get("session_id"))
+                .and_then(Value::as_str)
+                .ok_or("SESSION_TITLE_TARGET_INVALID")?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let titles = bob_runtime::set_remote_session_title(
+                &ctx.runtime.data_dir,
+                target_connection_id,
+                session_id,
+                title,
+            )?;
+            Ok(json!({ "titles": titles }))
+        }
         "app_project_link_set" => {
             ctx.app.set_project_session_link(
                 args["connectionId"].as_str().ok_or("PROJECT_LINK_TARGET_REQUIRED")?,
@@ -3879,7 +3922,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 Err(_) => false,
             };
             if !allowed {write_json_response(&mut stream,401,r#"{"error":"NODE_AUTH_REQUIRED"}"#);return;}
-            if scope.as_deref()==Ok("device") && path != "/api/ws/browser-takeover" && parsed.get("connectionId").and_then(Value::as_str).is_some_and(|cid| cid != "local") {
+            if scope.as_deref()==Ok("device") && path != "/api/ws/browser-takeover" && path != "/api/rpc/app_conversation_remote_title_set" && parsed.get("connectionId").and_then(Value::as_str).is_some_and(|cid| cid != "local") {
                 write_json_response(&mut stream,403,r#"{"error":"NODE_SCOPE_DENIED"}"#);return;
             }
         }
@@ -6048,6 +6091,98 @@ mod tests {
             json!("Double check artifacts page back button\nand voice input entry")
         );
         assert_eq!(matches[0]["end_at"], json!(due_ms));
+
+        srv.shutdown();
+    }
+
+    #[test]
+    fn conversation_rename_and_remote_titles_sync_including_paired_device_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = now_millis();
+        node_access::initialize(dir.path(), "owner-secret-password-123").unwrap();
+        let owner = node_access::issue_owner_token(dir.path(), "owner-test", ts).unwrap();
+        let owner_auth = format!("Bearer {}", owner["access_token"].as_str().unwrap());
+        let inv = node_access::route(dir.path(), "POST", "invitations", Some(&owner_auth), &json!({}), ts).unwrap();
+        let ex = node_access::route(dir.path(), "POST", "exchange", None, &json!({
+            "pairing_id": inv["pairing_id"],
+            "code": inv["user_code"],
+            "device_name": "mobile-test"
+        }), ts).unwrap();
+        assert_eq!(ex["scope"], json!("device"));
+        let dev_token = ex["access_token"].as_str().unwrap().to_owned();
+        let srv = spawn_node_server(BobNodeConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            data_dir: dir.path().to_path_buf(),
+            static_dir: None,
+            legacy_db_path: None,
+        })
+        .unwrap();
+
+        let (st, _) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_project_create",
+            Some(&dev_token),
+            Some(&json!({ "projectId": "p-sync", "title": "Project Sync" }).to_string()),
+        );
+        assert_eq!(st, 200);
+
+        let (st, _) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_conversation_create",
+            Some(&dev_token),
+            Some(&json!({ "conversationId": "c-sync", "projectId": "p-sync", "title": "Initial Name" }).to_string()),
+        );
+        assert_eq!(st, 200);
+
+        let (st, ren_res) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_conversation_rename",
+            Some(&dev_token),
+            Some(&json!({ "conversationId": "c-sync", "title": "Renamed Shared Session" }).to_string()),
+        );
+        assert_eq!(st, 200);
+        let conv = ren_res["result"]["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "c-sync")
+            .unwrap();
+        assert_eq!(conv["title"], json!("Renamed Shared Session"));
+        assert_eq!(conv["project_id"], json!("p-sync"));
+
+        let (st, set_res) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_conversation_remote_title_set",
+            Some(&dev_token),
+            Some(&json!({
+                "connectionId": "node-vps3",
+                "targetConnectionId": "node-vps3",
+                "sessionId": "sess-99",
+                "title": "Custom Remote Name"
+            }).to_string()),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(
+            set_res["result"]["titles"]["node-vps3::sess-99"],
+            json!("Custom Remote Name")
+        );
+
+        let (st, list_res) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_conversation_remote_titles",
+            Some(&dev_token),
+            Some("{}"),
+        );
+        assert_eq!(st, 200);
+        assert_eq!(
+            list_res["result"]["titles"]["node-vps3::sess-99"],
+            json!("Custom Remote Name")
+        );
 
         srv.shutdown();
     }

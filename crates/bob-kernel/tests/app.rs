@@ -69,3 +69,22 @@ fn captured_real_cli_reply_is_atomic_idempotent_and_restored_without_fake_delive
     assert_eq!(h[1].content,"BOB_REPLY_OK 2+3=5");assert_eq!(h[1].reply_to.as_deref(),Some("source"));
     assert_eq!(h[0].send_state,"local_saved");assert!(!app.readiness().unwrap().execution_available);
 }
+
+#[test]
+fn conversation_rename_preserves_project_and_history() {
+    let d = tempfile::tempdir().unwrap();
+    let mut app = LocalApp::open(&d.path().join("app.sqlite")).unwrap();
+    app.create_project("proj-rename", "Original Project", 1).unwrap();
+    app.create_conversation("conv-r1", Some("proj-rename"), "Old Title", 2).unwrap();
+    app.accept("req-r1", "msg-r1", "conv-r1", "keep history".into(), 3).unwrap();
+
+    let snap = app.rename_conversation("conv-r1", "  New Clear Name  ", 4).unwrap();
+    let renamed = snap.conversations.iter().find(|c| c.id == "conv-r1").unwrap();
+    assert_eq!(renamed.title, "New Clear Name");
+    assert_eq!(renamed.project_id.as_deref(), Some("proj-rename"));
+    assert_eq!(renamed.message_count, 1);
+    assert_eq!(app.history("conv-r1").unwrap().len(), 1);
+    assert!(app.rename_conversation("conv-r1", "   ", 5).is_err());
+    assert!(app.rename_conversation("assistant:local", "Cannot Rename Assistant", 5).is_err());
+    assert!(app.rename_conversation("missing-conv", "No Such Conv", 5).is_err());
+}

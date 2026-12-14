@@ -1428,5 +1428,13 @@
   "attachmentPreparing": "准备中",
   "attachmentReading": "读取中 {pct}%",
   "attachmentReady": "已就绪",
-  "attachmentUploadSummary": "正在处理 {count}/{total} 个附件 · {pct}%"
+  "attachmentUploadSummary": "正在处理 {count}/{total} 个附件 · {pct}%",
+  "renameSessionAction": "重命名会话",
+  "renameSessionLabel": "重命名会话：{title}",
+  "renameSessionTitle": "重命名会话",
+  "renameSessionHint": "仅修改展示名称，不影响项目归属、会话上下文和历史关联。",
+  "renameSessionResetHint": "远端会话支持留空恢复原始名称。",
+  "renameSessionSave": "保存名称",
+  "renameSessionFailed": "重命名失败，请稍后重试。",
+  "filterShowRyWorkSessions": "显示 ry 工作会话 ({count})"
 }

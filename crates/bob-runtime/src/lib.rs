@@ -3409,6 +3409,80 @@ mod tests {
         assert_eq!(openai_models[0]["id"], "gpt-6.3-astra");
         assert_eq!(openai_models[1]["id"], "gpt-6.2-sol");
     }
+
+    #[test]
+    fn remote_session_titles_roundtrip_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_remote_session_titles(dir.path()).is_empty());
+        let saved = set_remote_session_title(dir.path(), "node-x1t", "sess-1", "  Sea2 Render Fix  ").unwrap();
+        assert_eq!(saved.get("node-x1t::sess-1").map(String::as_str), Some("Sea2 Render Fix"));
+        let reloaded = read_remote_session_titles(dir.path());
+        assert_eq!(reloaded.get("node-x1t::sess-1").map(String::as_str), Some("Sea2 Render Fix"));
+        let cleared = set_remote_session_title(dir.path(), "node-x1t", "sess-1", "   ").unwrap();
+        assert!(!cleared.contains_key("node-x1t::sess-1"));
+        assert!(read_remote_session_titles(dir.path()).is_empty());
+        assert!(set_remote_session_title(dir.path(), "", "sess-1", "Bad").is_err());
+    }
+}
+
+pub fn read_remote_session_titles(data_dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let path = data_dir.join("session_titles.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return std::collections::BTreeMap::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+        return std::collections::BTreeMap::new();
+    };
+    let Some(map) = parsed.get("titles").and_then(Value::as_object) else {
+        return std::collections::BTreeMap::new();
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (k, v) in map {
+        if let Some(title) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert(k.clone(), title.to_owned());
+        }
+    }
+    out
+}
+
+pub fn set_remote_session_title(
+    data_dir: &Path,
+    connection_id: &str,
+    session_id: &str,
+    title: &str,
+) -> Result<std::collections::BTreeMap<String, String>, &'static str> {
+    let cid = connection_id.trim();
+    let sid = session_id.trim();
+    if cid.is_empty()
+        || cid.len() > 512
+        || cid.contains('\0')
+        || sid.is_empty()
+        || sid.len() > 512
+        || sid.contains('\0')
+    {
+        return Err("SESSION_TITLE_TARGET_INVALID");
+    }
+    let clean = title.trim();
+    if clean.len() > 256 || clean.contains('\0') {
+        return Err("SESSION_TITLE_INVALID");
+    }
+    let mut titles = read_remote_session_titles(data_dir);
+    let key = format!("{cid}::{sid}");
+    if clean.is_empty() {
+        titles.remove(&key);
+    } else {
+        titles.insert(key, clean.to_owned());
+    }
+    let payload = json!({
+        "version": 1,
+        "titles": titles,
+    });
+    let encoded = serde_json::to_string_pretty(&payload).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
+    let path = data_dir.join("session_titles.json");
+    let tmp = data_dir.join("session_titles.json.tmp");
+    std::fs::write(&tmp, encoded).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
+    std::fs::rename(&tmp, &path).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
+    Ok(titles)
 }
 
 /// No authenticated provider quota feed is configured yet. Local token/step counts

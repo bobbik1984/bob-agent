@@ -1213,6 +1213,15 @@ async function deleteLocalConversation(id) {
   }
 }
 
+async function renameLocalConversation(id, title) {
+  const clean = String(title || '').trim();
+  if (!id || !clean) throw new Error('CONVERSATION_RENAME_FAILED');
+  const snapshot = await kernelBridge.renameConversation(id, clean);
+  applyCatalogPreferences(snapshot);
+  directorySyncRevision.value += 1;
+  return snapshot;
+}
+
 function beginCreateItem(kind, projectId) {
   if (creationBusy.value) return;
   let saved;
@@ -2187,6 +2196,7 @@ const statusKeys = {
     openAssistant,
     selectConversation,
     deleteLocalConversation,
+    renameLocalConversation,
     startCreateProject,
     startCreateConversation,
     submitCreateItem,

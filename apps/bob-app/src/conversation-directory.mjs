@@ -71,7 +71,11 @@ const STOP_TOKENS = new Set([
 ]);
 
 export function inferSmartTopic(row) {
-  const title = String(row.title || '').trim();
+  const rawTitle = String(row.rawTitle || '').trim();
+  const title = [row.title, rawTitle && rawTitle !== row.title ? rawTitle : '']
+    .map(v => String(v || '').trim())
+    .filter(Boolean)
+    .join(' ');
   const ws = workspaceName(row.workspace || '');
   const wsLower = String(ws || '').toLocaleLowerCase();
   const normWs = String(row.workspace || '').replace(/\\/g, '/').toLocaleLowerCase();
@@ -177,8 +181,9 @@ export function rowTopicInfo(row) {
 }
 
 export function extractFilterOptions(rows, options = null) {
+  const showRy = options?.showRyWorkSessions === true;
   const nonLegacy = attachInferredProjects(
-    (rows || []).filter(r => !r.legacy && !isRuntimeDaemonSession(r)),
+    (rows || []).filter(r => !r.legacy && !isRuntimeDaemonSession(r) && (showRy || !isRyWorkSession(r))),
     options?.projects,
     options?.ownerInstance
   );
@@ -254,11 +259,13 @@ export function filterAndSortRows(rows, pinnedSet = null, options = null) {
         : null;
   const topicFilter = String(opts.selectedTopic || 'all');
   const sortBy = String(opts.sortBy || 'time_desc');
+  const showRy = opts.showRyWorkSessions === true;
   const enriched = attachInferredProjects(rows, opts.projects, opts.ownerInstance);
 
   const filtered = (enriched || []).filter(row => {
     if (row.legacy) return false;
     if (!pins.has(row.uid || row.id) && isRuntimeDaemonSession(row)) return false;
+    if (!showRy && !pins.has(row.uid || row.id) && isRyWorkSession(row)) return false;
     if (nodeSet && !nodeSet.has(rowNodeKey(row)) && !nodeSet.has(rowNodeLabel(row))) {
       return false;
     }
@@ -335,6 +342,22 @@ export function isRuntimeDaemonSession(row) {
   return false;
 }
 
+export function isRyWorkSession(row) {
+  if (!row || !row.remote || row.pinned || row.bobInitiated === true) return false;
+  const normWs = normWorkspacePath(row.workspace || '');
+  return /(^|\/)bob-bot\/data\/workspace(\/|$)/i.test(normWs);
+}
+
+export function countRyWorkSessions(rows, pinnedSet = null) {
+  const pins =
+    pinnedSet instanceof Set
+      ? pinnedSet
+      : Array.isArray(pinnedSet)
+        ? new Set(pinnedSet)
+        : new Set();
+  return (rows || []).filter(row => !row?.legacy && !pins.has(row.uid || row.id) && isRyWorkSession(row)).length;
+}
+
 function normWorkspacePath(path) {
   return String(path || '')
     .trim()
@@ -370,7 +393,11 @@ export function resolveCanonicalProject(row) {
       isExplicit: !row.project_inferred,
     };
   }
-  const title = String(row.title || '').trim();
+  const rawTitle = String(row.rawTitle || '').trim();
+  const title = [row.title, rawTitle && rawTitle !== row.title ? rawTitle : '']
+    .map(v => String(v || '').trim())
+    .filter(Boolean)
+    .join(' ');
   const ws = workspaceName(row.workspace || '');
   const wsLower = String(ws || '').toLocaleLowerCase();
   const normWs = normWorkspacePath(row.workspace || '');
@@ -515,7 +542,7 @@ export function attachInferredProjects(rows, catalogProjects = [], defaultOwner 
       const leafSlug = isMeaningfulWorkspace(row.workspace)
         ? slugifyMatchText(workspaceName(row.workspace))
         : '';
-      const titleSlug = slugifyMatchText(row.title);
+      const titleSlug = slugifyMatchText(row.rawTitle || row.title);
       match =
         validProjects.find(p => {
           if (!p.slug || p.slug.length < 4) return false;

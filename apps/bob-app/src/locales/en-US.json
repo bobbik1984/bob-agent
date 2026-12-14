@@ -1428,5 +1428,13 @@
   "attachmentPreparing": "Preparing",
   "attachmentReading": "Reading {pct}%",
   "attachmentReady": "Ready",
-  "attachmentUploadSummary": "Processing {count}/{total} attachments · {pct}%"
+  "attachmentUploadSummary": "Processing {count}/{total} attachments · {pct}%",
+  "renameSessionAction": "Rename conversation",
+  "renameSessionLabel": "Rename conversation: {title}",
+  "renameSessionTitle": "Rename Conversation",
+  "renameSessionHint": "Updates display name only without affecting project links or history.",
+  "renameSessionResetHint": "Remote sessions can be cleared to restore the original name.",
+  "renameSessionSave": "Save Name",
+  "renameSessionFailed": "Rename failed. Please try again.",
+  "filterShowRyWorkSessions": "Show ry work sessions ({count})"
 }

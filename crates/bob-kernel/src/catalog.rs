@@ -416,6 +416,43 @@ impl LocalApp {
             .ok_or(Error::InvalidTransition)
     }
 
+    /// Rename a local conversation without altering its ID, project link, or message history.
+    pub fn rename_conversation(
+        &mut self,
+        conversation_id: &str,
+        title: &str,
+        _now: i64,
+    ) -> Result<CatalogSnapshot> {
+        let cid = conversation_id.trim();
+        let clean_title = title.trim();
+        if !valid_id(cid)
+            || cid.starts_with("assistant:")
+            || clean_title.is_empty()
+            || clean_title.len() > 256
+            || clean_title.contains('\0')
+        {
+            return Err(Error::InvalidTransition);
+        }
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND archived_at IS NULL)",
+            [cid],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(Error::InvalidTransition);
+        }
+        tx.execute(
+            "UPDATE conversations SET title=?2, version=version+1 WHERE id=?1 AND archived_at IS NULL",
+            params![cid, clean_title],
+        )?;
+        tx.commit()?;
+        self.catalog_snapshot()
+    }
+
     pub fn promote_conversation_to_project(
         &mut self,
         conversation_id: &str,
