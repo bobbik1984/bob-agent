@@ -3,7 +3,7 @@ import {ref, onMounted, onUnmounted, provide, inject} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {kernelBridge} from '../native-bridge.mjs';
 import MessageContent from './MessageContent.vue';
-import {previewErrorKey} from '../preview-error.mjs';
+import {previewErrorKey, formatPreviewErrorCode} from '../preview-error.mjs';
 import {artifactHtmlDocument, artifactHtmlSandbox} from '../artifact-html.mjs';
 
 const props = defineProps({address: Object});
@@ -184,7 +184,7 @@ onMounted(async () => {
     });
     applyFile(f);
   } catch (e) {
-    error.value = String(e.message || e).match(/DSH_[A-Z_]+/)?.[0] || 'DSH_PREVIEW_UNAVAILABLE';
+    error.value = String(e.message || e).match(/(?:DSH|HARNESS)_[A-Z_]+/)?.[0] || 'DSH_PREVIEW_UNAVAILABLE';
   } finally {
     busy.value = false;
   }
@@ -292,7 +292,7 @@ async function downloadOriginal() {
   <p class="preview-status-line">{{ t(file?.from_cache ? 'filePreviewCached' : 'filePreviewCurrent') }}</p>
   <p v-if="file?.resources_unavailable?.length" role="status" class="preview-warning">{{ t('filePreviewResourcesPartial', {count: file.resources_unavailable.length}) }}</p>
   <p v-if="busy" role="status">{{ t('filePreviewLoading') }}</p>
-  <p v-if="error" role="alert" class="preview-error">{{ t(previewErrorKey(error)) }} · {{ error }}</p>
+  <p v-if="error" role="alert" class="preview-error">{{ t(previewErrorKey(error)) }} · {{ formatPreviewErrorCode(error) }}</p>
 
   <template v-if="file && !error">
     <!-- Legacy compatibility button (hidden if inspector is active, but present for backward-compatibility) -->

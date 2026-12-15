@@ -7,12 +7,15 @@ export function safeMessageUrl(value) {
 export function inlineMarkdown(text, depth = 0) {
   if (depth > 12) return [text];
   const out = []; let cursor = 0;
-  const pattern = /(`+)([^`]*?)\1|(!?)\[([^\]\n]*)\]\(([^\s)]*)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|~~([^~\n]+)~~/g;
+  const pattern = /(`+)([^`]*?)\1|(!?)\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^\s)]*))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|~~([^~\n]+)~~/g;
   for (const m of text.matchAll(pattern)) {
     if (m.index > cursor) out.push(text.slice(cursor, m.index));
     if (m[1]) out.push({tag:'code', children:[m[2]]});
-    else if (m[4] !== undefined) out.push({tag:m[3] ? 'image-reference' : 'reference', label:m[4], url:m[5], href:safeMessageUrl(m[5])});
-    else out.push({tag:m[6] || m[7] ? 'strong' : m[8] ? 'em' : 's', children:inlineMarkdown(m[6] || m[7] || m[8] || m[9], depth + 1)});
+    else if (m[4] !== undefined) {
+      const rawUrl = (m[5] !== undefined ? m[5] : m[6] || '').trim();
+      out.push({tag:m[3] ? 'image-reference' : 'reference', label:m[4], url:rawUrl, href:safeMessageUrl(rawUrl)});
+    }
+    else out.push({tag:m[7] || m[8] ? 'strong' : m[9] ? 'em' : 's', children:inlineMarkdown(m[7] || m[8] || m[9] || m[10], depth + 1)});
     cursor = m.index + m[0].length;
   }
   if (cursor < text.length) out.push(text.slice(cursor));

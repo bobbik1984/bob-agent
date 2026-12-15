@@ -29,3 +29,29 @@ test('long messages retain the final block without truncation',()=>{
   const a=parse(Array.from({length:300},(_,i)=>'## Section '+i+'\n\nBody '+i).join('\n\n')+'\n\nEND-OF-MESSAGE');
   assert.equal(a.at(-1).children[0],'END-OF-MESSAGE'); assert.equal(a.length,601);
 });
+test('angle-bracketed links and titles strip brackets and preserve spaces',()=>{
+  const img=inlineMarkdown('[正视与斜视对比拼图](</home/ubuntu/Bob_Studio/projects/longhua_3d_models/04_renders/20261215_overview_v02_vps3.png>)')[0];
+  assert.equal(img.tag,'reference');
+  assert.equal(img.url,'/home/ubuntu/Bob_Studio/projects/longhua_3d_models/04_renders/20261215_overview_v02_vps3.png');
+  assert.equal(img.href,null);
+
+  const spaced=inlineMarkdown('[图](</home/ubuntu/My Folder/preview 01.png>)')[0];
+  assert.equal(spaced.tag,'reference');
+  assert.equal(spaced.url,'/home/ubuntu/My Folder/preview 01.png');
+  assert.equal(spaced.href,null);
+
+  const ext=inlineMarkdown('[地图](<https://map.bobbik.org/3d/>)')[0];
+  assert.equal(ext.tag,'reference');
+  assert.equal(ext.href,'https://map.bobbik.org/3d/');
+
+  const unsafe=inlineMarkdown('[x](<javascript:alert(1)>)')[0];
+  assert.equal(unsafe.href,null);
+
+  const titled=inlineMarkdown('[a](notes.md "doc")')[0];
+  assert.equal(titled.url,'notes.md');
+
+  const styled=inlineMarkdown('**bold** __alt__ *em* ~~del~~');
+  assert.deepEqual(styled.filter(n=>typeof n==='object').map(n=>[n.tag,n.children[0]]),[
+    ['strong','bold'],['strong','alt'],['em','em'],['s','del']
+  ]);
+});
