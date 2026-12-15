@@ -12,7 +12,7 @@
 - [/] **`WP-E1.1` 常驻节点无头浏览器真实办公站点接管验收**：在常驻节点（含 `fonts-noto-cjk` 与 `0700` `--user-data-dir`）选取 3～5 个真实办公站点（测试账号），跑通自动浏览 → 手机 390px `<VirtualBrowserModal />` 接管 → 重启 Cookie 保活 → Routine 复跑并落盘证据。
 - [/] **`WP-E1.4` 对话现场生成小组件真实商业 LLM 调优**：用真实商业模型完成 ≥2 个白领实用小组件“生成 → 无闪烁首帧 → 3 分钟内微调 → 保留及超时/重启回退”全流程实测录屏/日志。
 - [ ] **主助理连续性与长期记忆用户终验（`WP-E1` / `WP-E1-M`）**：桌面/手机浏览器视觉与真机终验；后续演进补充独立离线副本记忆元数据同步、来源/作用域专门编辑 UI、FTS5 逐行增量索引、跨项目语义检索与长期 Worker 逐子问题结果自动对账（见 [CURRENT_STAGE §1–§2.1](docs/CURRENT_STAGE.md)）。
-- [/] **Android 新版覆盖安装与真机终验（等待用户连机通知）**：合并覆盖 `d740979` / `07a7ce9` / `c7555da` / `e6da7e7` 及后续正式项目/记忆改动发包后的 Pixel 真机复核——状态栏安全区、手势返回栈、水滴与手机键盘高度缩放、三天日历触控拖动、已完成待办按年折叠、零对话项目/测试归档跨端同步、真实 BYOK 断网/重开（`RV-11`）、真实多节点流式联调，以及连接卡片/按消息定位的文件预览（详见 [CURRENT_STAGE §2.1](docs/CURRENT_STAGE.md)）。
+- [/] **Android 新版覆盖安装与真机终验（等待用户连机通知）**：安装 `dist-release/Bob-1.0.2-57ccf09.apk`（GitHub Release `v1.0.2-57ccf09`，或待 `c76355f` CI 包就绪后一并安装）后的真机复核——状态栏安全区、手势返回栈、水滴与手机键盘高度缩放、三天日历触控拖动、已完成待办按年折叠、零对话项目/测试归档跨端同步、新建任务丝滑流、Remote Home 模型目录同步与 OpenAI Key 状态联动、对话队列/停止/进度条三件套、全端会话改名与 `ry` 工作会话过滤、真实 BYOK 断网/重开（`RV-11`），以及连接卡片/按消息定位的文件预览（详见 [CURRENT_STAGE §2.1](docs/CURRENT_STAGE.md)）。
 
 ---
 
@@ -22,7 +22,7 @@
   - `[x]` `WP-H1.1`：已完成整端 `Standalone` / `Remote Home` 模式开关、`node_role: "home"` 探测确认提示、`app_remote_home_rpc` 安全代理与 `native-bridge.mjs` 核心 RPC 路由；
   - `[x]` `WP-H1.2`：已完成零密钥幂等本地归档导出/导入（`bob-kernel::archive` + `app_home_archive_import`）及 Tauri Remote Home 模式下 Jarvis 流式对话代理（`app_remote_home_stream` + `useJarvisHome.mjs`）；
   - `[x]` `WP-H1.3`（代码与网关路由）：已完成断网本地 `remote-home-outbox.mjs` 缓存与重连/手动 FIFO 幂等上送，以及 VPS2 Caddy `/api/jarvis/v1/*` Bearer 放行规则与线上 `401` 探活验证；
-  - `[/]` `WP-H1` 收尾门禁：VPS2 `bob-online`（`MainPID 2034938`）与签名 APK（`0725ffb`，`dist-release/Bob-1.0.2-0725ffb.apk`，含 `WP-H1` 与 `BOB-D-020`）已发布，剩余 **Android 真机端到端验收**。
+  - `[/]` `WP-H1` 收尾门禁：VPS2 `bob-online`（`c76355f` 已上线，`MainPID 4137960`）与签名 APK（`57ccf09`，`dist-release/Bob-1.0.2-57ccf09.apk` / GitHub Release `v1.0.2-57ccf09`）已发布，剩余 **Android 真机端到端验收**。
 - [/] **`BP4-06` 外部独立 CLI 实时旁观与多工具全事件故障矩阵**：补齐独立 `Claude` / `AGY` / `Codex TUI` 外部进程实时订阅（须确认官方持久接口，禁提取凭据/刮屏）、`DSH` 待问答交互全链路、`Codex` 缺轮次 `unknown` 权威核对与整机掉电故障恢复矩阵（详见 [CURRENT_STAGE §2.2](docs/CURRENT_STAGE.md)）。
 - [/] **`BP4-07-TP4` 工具启停策略扩展验证与单节点工具限制**：真实审批等待中途停用工具、长任务取消确认、离线节点断网恢复同步与移动端设置开关；跟踪处理 `VPS3` AGY `1.5.10` ACP 实景验证 / `DSH` 服务接线 / `VPS2` Pi 模型配置与远端无效目录错误穿透。
 - [ ] **`X1T` Claude 官方 `statusLine` `rate_limits` 真实持续显示**：等待并验收真实 `rate_limits` 回调写入持续额度菜单。
@@ -55,3 +55,14 @@
   - 旧 Online 统一提案 §2 中“worktree 注册项可 prune”改为“禁止 prune（含 2707 项已备份未提交改动）”；
   - 旧 Online `ONL-D-005` 仍写 VPS3 为 Core，需标明已过期；
   - 旧 App `docs/contracts/bob_cloud_agent_interchange.yaml` 标为 `superseded`。
+
+---
+
+## 六、待用户拍板：PM 视角体验升级（借鉴 T3 Code）与多节点运维减负（候选清单）
+
+- [ ] **A1 · Inbox-Zero 三态任务列表（「待拍板 / 推进中 / 已结案 Settle」）**：借鉴 T3 Sidebar V2，将活跃任务卡片置顶，结案项目一键沉入折叠区，避免 100+ 历史项目平铺干扰注意力（`BOB-D-021`）。
+- [ ] **A2 · 交付验收摘要卡（PM 版 Diff 转译）**：将远端节点返回的修改记录转译为「做了哪几件事 + 实测是否通过 + 成果预览链接 + 一键批准/打回」首屏卡片，代码 Diff 与命令流水收进二层详情。
+- [ ] **A3 · 右侧轻量「随手追问副窗」（Side-Chat + Bring back）**：审阅大任务时在不污染主上下文的前提下旁开副窗追问细节，有结论后再一键带回主线。
+- [ ] **A4 · `Cmd+K` 全局快速跳转与同屏常驻成果预览**：支持快捷键一键直达任意项目/会话/待办，并把网页、图表与文件预览固定在对话旁。
+- [ ] **B1 · 多节点 CLI 版本巡检与一键审批升级**：基于现有 `tool_inventory` 版本观测，增加主 Agent 定期对比与确认后并发升级各节点（`VPS2` / `VPS3` / `X1T` / 按需纳入 `X1C` 与 GPU 节点）CLI 及模型缓存的能力，并收口各端工具只装主力 1–2 个。
+- [ ] **B2 · `bob-node` 标准 MCP 适配入口（可选外部控制面）**：借鉴 `t3-mcp`，在 `bob-node` 之上提供薄封装 MCP Server，允许受权外部 AI 客户端标准调用节点状态与会话控制（`WP-E4` 前置可选）。

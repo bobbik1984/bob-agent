@@ -353,3 +353,16 @@
   4. **外部材料与歧义门禁不降级**：
      - 由微信收件、会议逐字稿等第三方材料推断的更新确认卡（`mode: 'update'`），以及同名多待办歧义、结论冲突和会议事项，继续保持显式确认门禁，绝不静默误删或误结单。
 - **实施路由**：原型侧已在 `D:\Code\bob-bot\prototype\`（`followup.mjs`、`clerk.mjs`、`server.mjs`、`public/index.html`）落地并与 [FOLLOW_UP_GUIDE.md](../../bob-bot/docs/FOLLOW_UP_GUIDE.md) 对齐；后续 `bob-online` / `bob-agent-next` Jarvis 主干复用同一行为契约。
+
+---
+
+## BOB-D-021 — 非极客 / 项目经理视角的交互边界与 Git 托管原则（PM-First UX & Agent-Owned Git）
+
+- 日期：2026-12-15；状态：**原则已确认（Git 全托管 + 会话改名关联隔离 + 原型工作区隔离）；T3 Code 借鉴候选清单待用户拍板**。来源：用户在评估多端使用体验及对比 T3 Code 控制面设计后，明确 Bob 面向「普通用户 / 项目经理监工视角」而非极客开发者终端。
+- **核心决定（已生效）**：
+  1. **Agent 全权托管 Git / GitHub**：界面绝不暴露 `pull / fork / branch / worktree / merge` 等开发者术语或手动控件。用户只表达结果意图（如“同步最新代码 / 发版 / 试改不动主线”），由主 Agent 自动完成拉取、分支、合并与冲突清理，仅在公开发布（如 Release / 强推）等不可逆边界弹通俗确认。
+  2. **会话展示名称与底层关联解耦**：无论主对话（`conversations.title`）还是远端会话（`session_titles.json`），重命名只改变服务端多端展示名称，绝不改写 `conversation_id`、`native_session_id`、`project_id` 与历史归属；分类与主题推演继续结合 `rawTitle`，改名后不丢上下文也不跑偏。
+  3. **独立原型工作区默认屏蔽**：远端原型工作区（`/bob-bot/data/workspace`）会话默认不在 `bob-online` 会话目录主视图混入，保留手动筛选开关与星标置顶豁免，保持工程目录纯净。
+- **T3 Code 借鉴与剔除边界（待用户拍板排期见 `todo.md` §六）**：
+  - **可借鉴**：① Inbox-Zero 三态线程生命周期（「待我拍板 / 推进中 / 已结案 Settle」）；② 右侧轻量「随手追问副窗」（Side-Chat + Bring back 带回主线）；③ 同屏常驻实时成果预览区；④ 全局 `Cmd+K` 快速直达与极简状态卡片。
+  - **坚决剔除 / 转译**：Git Worktree 状态栏与分支操作、裸终端命令刷屏、MCP JSON 网关配置直出，以及首屏代码行级 Diff（统一转译为面向项目经理的「改动摘要 + 实测结论 + 成果预览 + 批准/打回」交付验收卡）。

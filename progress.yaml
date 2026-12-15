@@ -11,7 +11,7 @@ project:
   - Desktop
   - Android
   - Web (bob-node)
-  current_task: 基线 0725ffb (v1.0.2) 已完成 BOB-D-018 单一主窗口统筹调度、BOB-D-019 (WP-H1) 移动端独立/远端中枢切换与归档补传、待办分桶/通用外部写回/收集箱改版/未分组目录、移除 Copilot 额度检查，以及 BOB-D-020 对话优先跟进减噪闭环，并已上线 VPS2 bob-online 与产出签名 APK (Bob-1.0.2-0725ffb.apk)；当前推进 Android 真机端到端验收、WP-E1 实景接管与后续 WP-E2–WP-E4。
+  current_task: 基线 c76355f (2026-12-15, v1.0.2) 已合入模型目录 SSOT 实时同步与 Remote Home 对齐、交互三件套（停止/队列/进度条）、OpenAI Vault 密钥同步、全端同步会话改名及默认过滤 ry 原型工作会话（已发布 VPS2 bob-online 与 GitHub Release v1.0.2-57ccf09）；当前推进 Android 真机验收、WP-E1 实景接管与待拍板 PM 视角升级。
   development_plan: docs/CURRENT_STAGE.md
 phases:
 - name: ✅ 已交付基座：单一 Rust 内核、三端同源、Jarvis 主脑与多参谋长总线 (BP0–BP5 / WP-J1–J6 / WP-C1)
@@ -32,7 +32,11 @@ phases:
     status: done
   - text: BOB-D-020 对话优先跟进减噪与可撤核销、待办分桶与通用外部写回、收集箱紧凑改版、未分组目录收敛及移除 Copilot 额度检查（0725ffb 已合入并部署 VPS2）
     status: done
-  - text: v1.0.2 (0725ffb) Android 真机覆盖安装与端到端验收（Standalone / Remote Home 切换、零密钥归档导入、断网 Outbox 补传与 BOB-D-020 跟进撤销）
+  - text: 统一精选模型目录 SSOT 同步（Remote Home 实时对齐与 Android 原生拉取）、新建任务丝滑流、队列/停止/附件进度条三件套、OpenAI Vault 入库，以及签名 APK (v1.0.2-57ccf09) 发布 GitHub Release（4478744–57ccf09）
+    status: done
+  - text: 全端同步会话改名（不破坏项目与历史关联）及默认过滤 ry 原型工作区会话（c76355f 已上线 VPS2 bob-online，X1T Codex 同步升至 0.177.4）
+    status: done
+  - text: v1.0.2 (v1.0.2-57ccf09 / c76355f) Android 真机覆盖安装与端到端验收（Standalone / Remote Home、模型同步与 OpenAI Key 状态、队列/停止/进度条、全端改名过滤与 BOB-D-020）
     status: todo
 - name: 🧠 WP-E1 实景闭环、主助理连续性与长期记忆 (WP-E1 / WP-E1-M)
   tasks:
@@ -71,4 +75,12 @@ phases:
   - text: '[WP-E4] 纯 Rust MCP Streamable HTTP + OAuth 2.1 客户端（默认 SideEffect 门禁）与内嵌 rquickjs .bobpkg 沙箱及统一能力目录'
     status: todo
   - text: '[BP6] 开源许可证、依赖审计、彻底去个人化配置注入（BOB-D-007）与旧 0.9.x 迁移收口'
+    status: todo
+- name: ✨ 待拍板：PM 视角体验升级（借鉴 T3 Code）与多节点运维减负 (BOB-D-021)
+  tasks:
+  - text: '[A1–A4] Inbox-Zero 三态列表（待拍板/推进中/已结案）、交付验收摘要卡、右侧轻量追问副窗（Side-Chat）与 Cmd+K / 同屏预览'
+    status: todo
+  - text: '[B1] 多节点 CLI 版本巡检与一键审批升级（VPS2/VPS3/X1T 及按需纳入本地节点）'
+    status: todo
+  - text: '[B2] bob-node 标准 MCP 适配入口（可选供外部 AI 客户端控制 Bob 节点）'
     status: todo
