@@ -43,12 +43,35 @@ export const CREATION_PERMISSION_OPTIONS = [
   { value: 'read_only', labelKey: 'createPermissionReadOnly' },
 ];
 
-export function buildHarnessModelOptions(harness, dynamicModels, defaultLabel) {
+export function resolveModelLabel(harness, modelId, dynamicModels) {
+  const id = String(modelId || '').trim();
+  if (!id) return '';
+  const pools = [
+    ...(Array.isArray(dynamicModels) ? dynamicModels : []),
+    ...(HARNESS_FALLBACK_MODELS[harness] || []),
+  ];
+  const matched = pools.find(m => m && String(m.id || '').toLowerCase() === id.toLowerCase());
+  return matched?.label || id;
+}
+
+export function resolveEffortLabel(effort, translate = k => k) {
+  const key = String(effort || '').trim().toLowerCase();
+  if (!key) return '';
+  const raw = EFFORT_I18N_KEYS[key] ? translate(EFFORT_I18N_KEYS[key]) : key;
+  return String(raw || key).replace(/^(?:思考|Effort)\s*[:：]\s*/i, '');
+}
+
+export function buildHarnessModelOptions(harness, dynamicModels, defaultLabel, observedModel = '') {
   const def = [{ value: '', label: defaultLabel }];
   const list = Array.isArray(dynamicModels) && dynamicModels.length > 0
     ? dynamicModels
     : (HARNESS_FALLBACK_MODELS[harness] || []);
-  return [...def, ...list.map(m => ({ value: m.id, label: m.label || m.id }))];
+  const out = list.map(m => ({ value: m.id, label: m.label || m.id }));
+  const obs = String(observedModel || '').trim();
+  if (obs && !out.some(o => String(o.value || '').toLowerCase() === obs.toLowerCase())) {
+    out.push({ value: obs, label: resolveModelLabel(harness, obs, dynamicModels) });
+  }
+  return [...def, ...out];
 }
 
 export function buildHarnessEffortOptions(harness, selectedModel, dynamicModels, defaultLabel, translate = k => k) {

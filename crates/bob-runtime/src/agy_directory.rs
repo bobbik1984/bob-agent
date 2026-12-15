@@ -531,10 +531,14 @@ pub fn read_page(data: &Path, connection: &str, session_id: &str, after: Option<
     let cursor=msgs.len() as i64;
     let harness=raw["harness"].as_str().unwrap_or("dsh");
     let workspace=raw["workspace"].as_str().unwrap_or("");
+    let active_model=raw.get("active_model").and_then(Value::as_str);
+    let active_reasoning_effort=raw.get("active_reasoning_effort").and_then(Value::as_str);
     let page=json!({
         "address": { "connection_id": connection, "session_id": session_id },
         "harness": harness,
         "workspace": workspace,
+        "active_model": active_model,
+        "active_reasoning_effort": active_reasoning_effort,
         "cursor": cursor,
         "before": if msgs.is_empty() { 0 } else { 1 },
         "has_more": false,
@@ -1100,6 +1104,38 @@ mod native_grant_tests {
         let big = json!({ "pad": "A".repeat(80 * 1024) }).to_string();
         let out = run_local_python(&big, 15, "import sys,json;print(len(json.loads(sys.argv[1])['pad']))").unwrap();
         assert_eq!(String::from_utf8_lossy(&out).trim(), (80 * 1024).to_string());
+    }
+
+    #[test]
+    fn codex_session_page_reports_latest_active_model_and_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_dir = dir.path().join("codex");
+        let sess_dir = codex_dir.join("sessions").join("2026").join("12").join("15");
+        let ws_dir = dir.path().join("ws");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let sid = "01a2789c-62e2-7380-b4cd-69dbacb14326";
+        let rollout = sess_dir.join(format!("rollout-2026-12-15T08-30-44-{sid}.jsonl"));
+        let lines = [
+            json!({"timestamp":"2026-12-15T08:30:44Z","type":"session_meta","payload":{"cwd":ws_dir}}),
+            json!({"timestamp":"2026-12-15T08:30:45Z","type":"turn_context","payload":{"turn_id":"t1","model":"gpt-6-luna","effort":"medium"}}),
+            json!({"timestamp":"2026-12-15T08:31:00Z","type":"turn_context","payload":{"turn_id":"t2","model":"gpt-6.3-astra","collaboration_mode":{"settings":{"reasoning_effort":"high"}}}}),
+            json!({"timestamp":"2026-12-15T08:31:10Z","type":"response_item","payload":{"role":"assistant","content":[{"type":"text","text":"done"}]}}),
+        ];
+        std::fs::write(
+            &rollout,
+            lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+        let probe = format!(
+            "{}\nimport sys, json\nprint(json.dumps(read_session_page(json.loads(sys.argv[1]), 'codex:{sid}')))",
+            include_str!("agy_index_probe.py").replace("if __name__ == '__main__':", "if False:")
+        );
+        let cfg = json!({ "mode": "page", "sessionId": format!("codex:{sid}"), "codexDataDir": codex_dir }).to_string();
+        let out = run_local_python(&cfg, 15, &probe).unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["active_model"], "gpt-6.3-astra");
+        assert_eq!(parsed["active_reasoning_effort"], "high");
     }
 }
 

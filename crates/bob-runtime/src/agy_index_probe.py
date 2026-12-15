@@ -825,6 +825,8 @@ def read_session_page(cfg, sid):
     native_user_ids = set()
     agy_meta = {}
     cli_interrupted = False
+    active_model = None
+    active_reasoning_effort = None
     push = lambda r, t, ts=0: ev.append((r, t.strip(), ts)) if (t or '').strip() else None
     if sid.startswith('agy:'):
         h, raw, adir = 'agy', sid.split(':', 1)[1], cfg.get('agyDataDir') or ''
@@ -959,6 +961,9 @@ def read_session_page(cfg, sid):
                     push('user', utxt, ts)
                     if u:native_user_ids.add(u)
                 elif t == 'assistant':
+                    m_id = str(msg.get('model') or '').strip()
+                    if m_id:
+                        active_model = m_id
                     if isinstance(c, list):
                         has_text = any(isinstance(b, dict) and b.get('type') == 'text' and (b.get('text') or '').strip() for b in c)
                         for b in c:
@@ -999,8 +1004,15 @@ def read_session_page(cfg, sid):
             for _, o in _iter_jsonl(m[0]):
                 if o.get('type') == 'session':
                     ws = o.get('cwd') or ws
+                elif o.get('type') in ('model_change', 'model'):
+                    m_id = str(o.get('modelId') or o.get('model') or '').strip()
+                    if m_id:
+                        active_model = m_id
                 elif o.get('type') == 'message':
                     msg = o.get('message', {})
+                    m_id = str(msg.get('model') or '').strip()
+                    if m_id:
+                        active_model = m_id
                     role, ts = msg.get('role'), _ts(msg.get('timestamp') or o.get('timestamp'), fb)
                     if role in ('user', 'assistant'):
                         for b in msg.get('content', []):
@@ -1026,6 +1038,18 @@ def read_session_page(cfg, sid):
                 ts = _ts(o.get('timestamp'), fb)
                 payload = o.get('payload') or {}
                 if o.get('type') == 'turn_context' or (o.get('type') == 'event_msg' and payload.get('type') == 'task_started'):
+                    if o.get('type') == 'turn_context':
+                        m_id = str(payload.get('model') or '').strip()
+                        if m_id:
+                            active_model = m_id
+                        eff = (
+                            payload.get('effort')
+                            or payload.get('reasoning_effort')
+                            or ((payload.get('collaboration_mode') or {}).get('settings') or {}).get('reasoning_effort')
+                        )
+                        eff_s = str(eff or '').strip().lower()
+                        if eff_s:
+                            active_reasoning_effort = eff_s
                     next_turn = payload.get('turn_id')
                     if next_turn != current_turn:tool_calls.clear()
                     current_turn = next_turn
@@ -1096,7 +1120,15 @@ def read_session_page(cfg, sid):
     recs = [] if cfg.get("mode") == "setup" else _reconcile(sid)
     ru = {t for r, t, _ in ev if r == 'user'}
     ra = {t for r, t, _ in ev if r == 'assistant'}
+    rec_model = None
+    rec_effort = None
     for r in recs:
+        rm = str(r.get('model_override') or r.get('model') or '').strip()
+        if rm:
+            rec_model = rm
+        re_eff = str(r.get('reasoning_effort') or '').strip().lower()
+        if re_eff:
+            rec_effort = re_eff
         ut, at, sat = (r.get('text') or '').strip(), (r.get('reply_text') or '').strip(), int(r.get('started_at') or 0)
         if r.get('execution_status') in ('error', 'not_accepted') and not r.get('native_user_message_id') and not at:
             continue
@@ -1133,7 +1165,12 @@ def read_session_page(cfg, sid):
         merged_refs = set(message.get('file_references') or [])
         merged_refs.update(_native_file_references(message))
         message['file_references'] = sorted(merged_refs)
+    if not active_model and rec_model:
+        active_model = rec_model
+    if not active_reasoning_effort and rec_effort:
+        active_reasoning_effort = rec_effort
     out = {'harness': h, 'workspace': ws, 'messages': msgs, 'cli_interrupted': cli_interrupted,
+           'active_model': active_model, 'active_reasoning_effort': active_reasoning_effort,
            'request_results': [{'request_id': r['request_id'], 'status': r.get('execution_status', 'completed'), 'error_code':r.get('error_code'), 'observed_at':r.get('ended_at') or r.get('started_at')} for r in recs if r.get('request_id')] + native_results}
     if cfg.get('mode') == 'page':
         holder = None

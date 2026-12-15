@@ -15,7 +15,7 @@ import {readingCache,readingKey,connectionPrefix} from '../reading-cache.mjs';
 import {isTestOrScratchSession} from '../conversation-directory.mjs';
 import {createPersistentPreviewCache} from '../persistent-preview-cache.mjs';
 import {CHUNK_UPLOAD_THRESHOLD,MAX_ATTACHMENT_BYTES,bytesToBase64,prepareAttachmentBinary,uploadAttachmentChunks} from '../attachment-upload.mjs';
-import { buildHarnessEffortOptions, buildHarnessModelOptions } from '../harness-models.mjs';
+import { buildHarnessEffortOptions, buildHarnessModelOptions, resolveModelLabel, resolveEffortLabel } from '../harness-models.mjs';
 import { loadQueuedMessages, saveQueuedMessages, enqueueQueuedMessage, coalesceQueuedMessages, queuePreviewText } from '../chat-queue.mjs';
 const props=defineProps({nodes:{type:Array,default:()=>[]}, target:{type:Object,default:null}});
 const {t}=useI18n();
@@ -380,18 +380,33 @@ watch([connection, supportsModelOverride], ([cid, ok]) => {
   if (cid && ok) ensureNodeModels(cid);
 }, { immediate: true });
 
+const observedSessionModel = computed(() =>
+  String(history.value?.active_model || selected.value?.active_model || '').trim(),
+);
+const observedSessionEffort = computed(() =>
+  String(history.value?.active_reasoning_effort || selected.value?.active_reasoning_effort || '').trim().toLowerCase(),
+);
+
 const modelOptions = computed(() => {
   const dynamicList = nodeModelsByConnection.value[connection.value || '']?.[sessionHarnessKind.value];
-  return buildHarnessModelOptions(sessionHarnessKind.value, dynamicList, t('modelNodeDefault'));
+  const obs = observedSessionModel.value;
+  const defaultLabel = obs
+    ? t('modelNodeDefaultObserved', { model: resolveModelLabel(sessionHarnessKind.value, obs, dynamicList) })
+    : t('modelNodeDefault');
+  return buildHarnessModelOptions(sessionHarnessKind.value, dynamicList, defaultLabel, obs);
 });
 
 const effortOptions = computed(() => {
   const dynamicList = nodeModelsByConnection.value[connection.value || '']?.[sessionHarnessKind.value];
+  const obsEff = observedSessionEffort.value;
+  const defaultLabel = obsEff
+    ? t('effortNodeDefaultObserved', { effort: resolveEffortLabel(obsEff, t) })
+    : t('effortNodeDefault');
   return buildHarnessEffortOptions(
     sessionHarnessKind.value,
-    selectedModel.value,
+    selectedModel.value || observedSessionModel.value,
     dynamicList,
-    t('effortNodeDefault'),
+    defaultLabel,
     t,
   );
 });
@@ -406,19 +421,20 @@ function onSelectSessionEffort(val) {
   saveSessionModelPrefs();
 }
 
-watch([selected, selectedModel, selectedEffort, () => modelOptions.value, () => effortOptions.value], () => {
+watch([selected, selectedModel, selectedEffort, observedSessionModel, observedSessionEffort, () => modelOptions.value, () => effortOptions.value], () => {
   if (!selected.value) {
     remoteSessionSubtitle.value = '';
     return;
   }
+  const dynamicList = nodeModelsByConnection.value[connection.value || '']?.[sessionHarnessKind.value];
+  const effModel = selectedModel.value || observedSessionModel.value;
+  const effEffort = selectedEffort.value || observedSessionEffort.value;
   const parts = [];
-  if (selectedModel.value) {
-    const m = modelOptions.value.find(o => o.value === selectedModel.value);
-    parts.push(m?.label || selectedModel.value);
+  if (effModel) {
+    parts.push(resolveModelLabel(sessionHarnessKind.value, effModel, dynamicList));
   }
-  if (selectedEffort.value) {
-    const e = effortOptions.value.find(o => o.value === selectedEffort.value);
-    parts.push((e?.label || selectedEffort.value).replace(/^(思考|Effort):\s*/i, ''));
+  if (effEffort) {
+    parts.push(resolveEffortLabel(effEffort, t));
   }
   remoteSessionSubtitle.value = parts.join(' · ');
 }, { immediate: true });
