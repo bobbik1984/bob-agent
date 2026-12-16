@@ -1,5 +1,6 @@
 <script setup>
 import { inject, ref, computed, nextTick, onMounted } from 'vue';
+import FileIntakePanel from '../components/FileIntakePanel.vue';
 import {
   getSparkText,
   getSparkTitle,
@@ -14,6 +15,7 @@ import {
 const shell = inject('bobAppShell', {});
 const t = shell.t || (k => k);
 const inbox = shell.inbox;
+const intakeMode = ref('sparks');
 
 const inboxItems = computed(() => inbox?.inboxItems?.value || []);
 const unsortedCount = computed(() => inbox?.unsortedCount?.value ?? 0);
@@ -415,10 +417,30 @@ onMounted(() => {
     <header class="inbox-header-bar">
       <div class="inbox-title-group">
         <h2>{{ t('inboxTitle') }}</h2>
-        <small>{{ t('inboxUnsortedCount', { count: unsortedCount }) }}</small>
+        <small v-if="intakeMode === 'sparks'">{{ t('inboxUnsortedCount', { count: unsortedCount }) }}</small>
+        <small v-else>{{ t('fileIntakeSubtitle') }}</small>
       </div>
 
       <div class="inbox-filter-pills" role="tablist">
+        <button
+          type="button"
+          class="filter-pill"
+          :class="{ active: intakeMode === 'sparks' }"
+          @click="intakeMode = 'sparks'"
+        >
+          {{ t('inboxModeSparks') }}
+        </button>
+        <button
+          type="button"
+          class="filter-pill"
+          :class="{ active: intakeMode === 'files' }"
+          @click="intakeMode = 'files'"
+        >
+          {{ t('inboxModeFiles') }}
+        </button>
+      </div>
+
+      <div v-if="intakeMode === 'sparks'" class="inbox-filter-pills" role="tablist">
         <button
           type="button"
           class="filter-pill"
@@ -454,6 +476,7 @@ onMounted(() => {
       </div>
 
       <button
+        v-if="intakeMode === 'sparks'"
         type="button"
         class="btn ghost tiny"
         :disabled="triageDraftBusy || !unsortedCount"
@@ -466,7 +489,13 @@ onMounted(() => {
       </button>
     </header>
 
-    <div class="inbox-scroll-body">
+    <FileIntakePanel
+      v-if="intakeMode === 'files'"
+      class="inbox-scroll-body"
+      :active-projects="activeProjects"
+    />
+
+    <div v-else class="inbox-scroll-body">
       <!-- Slim Single-Row Capture Bar -->
       <section class="inbox-quick-capture" aria-label="Zero-decision Capture">
         <textarea

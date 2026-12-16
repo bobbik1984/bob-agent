@@ -465,5 +465,47 @@ export function createKernelBridge(invoke, isAvailable) {
       call('app_remote_home_import_archive', { origin, sourceLabel }),
     remoteHomeStream: (origin, payload = {}) =>
       call('app_remote_home_stream', { origin, payload }),
+    fileIntakeStatus: () => call('app_file_intake_status', {}),
+    fileIntakeConfigure: ({ archiveRootDir, managedUnsortedDir = null }) =>
+      call('app_file_intake_configure', {
+        archiveRootDir,
+        managedUnsortedDir: managedUnsortedDir ?? null,
+      }),
+    fileIntakeStagePaths: ({ batchId = null, paths, projectPresets = null }) =>
+      call('app_file_intake_stage_paths', {
+        batchId: batchId ?? null,
+        paths,
+        projectPresets: projectPresets ?? null,
+      }),
+    fileIntakeCommitBatch: ({ batchId, items }) =>
+      call('app_file_intake_commit_batch', { batchId, items }),
+    fileIntakeCancel: batchId => call('app_file_intake_cancel', { batchId }),
+    fileIntakeSearch: ({ query, authorizedProjects, limit = 50 }) =>
+      call('app_file_intake_search', { query, authorizedProjects, limit }),
+    fileIntakeOpenReplica: ({ replicaId, authorizedProjects }) =>
+      call('app_file_intake_open_replica', {
+        replicaId,
+        authorizedProjects: Array.isArray(authorizedProjects) ? authorizedProjects : [],
+      }),
+    fileIntakeUndo: ({ targetActionId, restoreToAlternatePath = null }) =>
+      call('app_file_intake_undo', {
+        targetActionId,
+        restoreToAlternatePath: restoreToAlternatePath ?? null,
+      }),
+    fileIntakeReconcile: () => call('app_file_intake_reconcile', {}),
+    fileIntakeRememberRule: ({
+      scope = 'user',
+      keyword,
+      projectId,
+      category,
+      suggestedSubpath = null,
+    }) =>
+      call('app_file_intake_remember_rule', {
+        scope,
+        keyword,
+        projectId,
+        category,
+        suggestedSubpath: suggestedSubpath ?? null,
+      }),
   };
 }

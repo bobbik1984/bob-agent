@@ -9,12 +9,13 @@ use rusqlite::{
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../../migrations/file_intake/0001.sql")),
     (2, include_str!("../../migrations/file_intake/0002.sql")),
     (3, include_str!("../../migrations/file_intake/0003.sql")),
+    (4, include_str!("../../migrations/file_intake/0004.sql")),
 ];
 
 pub(super) fn sql_checksum(sql: &str) -> String {
@@ -210,6 +211,24 @@ fn apply_migrations_from(tx: &Transaction<'_>, start_after_version: i64, now: i6
             "INSERT INTO intake_migrations (version, checksum, applied_at) VALUES (?1, ?2, ?3)",
             params![ver, sql_checksum(sql), now],
         )?;
+        if ver == 4 {
+            tx.execute(
+                "INSERT OR IGNORE INTO file_search_docs
+                    (resource_id, project_id, project_aliases, canonical_name, category,
+                     version_labels, source_names, updated_at)
+                 SELECT r.id, r.project_id, '', r.canonical_name, r.category,
+                        COALESCE((SELECT group_concat(rv.version_label, ' ')
+                                  FROM resource_versions rv
+                                  WHERE rv.resource_id = r.id AND rv.version_label IS NOT NULL), ''),
+                        COALESCE((SELECT group_concat(ii.file_name, ' ')
+                                  FROM intake_decisions d
+                                  INNER JOIN intake_items ii ON ii.id = d.intake_item_id
+                                  WHERE d.resource_id = r.id), ''),
+                        r.updated_at
+                 FROM resources r",
+                [],
+            )?;
+        }
     }
     let final_checksum = chain_checksum(CURRENT_SCHEMA_VERSION)?;
     let updated = tx.execute(

@@ -4,12 +4,26 @@
 
 use super::Result;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FastMoveIneligibleReason {
+    NotConfigured,
+    OutsideManagedUnsorted,
+    CrossVolume,
+    HardLinkOrReparse,
+    SyncedOrCloudDirectory,
+    SourceChanged,
+    TargetExists,
+    UnsupportedPlatform,
+}
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IntakeError {
     #[error("private intake storage unavailable")]
     Storage,
     #[error("private intake directory or database is a symlink or reparse point")]
     ReparseOrLinkDirectory,
+    #[error("source or target directory is managed by sync or cloud placeholder")]
+    SyncedOrCloudDirectory,
     #[error("private intake identity or schema mismatch")]
     WrongDatabase,
     #[error("private intake database version is unsupported by this client")]
@@ -22,6 +36,18 @@ pub enum IntakeError {
     NotFound,
     #[error("invalid intake action state transition")]
     InvalidTransition,
+    #[error("target file already exists; overwrite refused")]
+    TargetExists,
+    #[error("insufficient free disk space for file operation")]
+    InsufficientSpace,
+    #[error("source file changed before commit")]
+    SourceChanged,
+    #[error("file operation cancelled by user")]
+    Cancelled,
+    #[error("file checksum verification failed")]
+    ChecksumMismatch,
+    #[error("fast move ineligible: {0:?}")]
+    FastMoveIneligible(FastMoveIneligibleReason),
 }
 
 impl From<rusqlite::Error> for IntakeError {

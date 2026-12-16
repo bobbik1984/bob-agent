@@ -7,6 +7,7 @@ mod home_link;
 mod device_identity;
 mod identity_commands;
 mod home_config;
+mod file_intake_commands;
 mod pairing_commands;
 #[cfg(test)]
 mod home_execution_tests;
@@ -1138,6 +1139,7 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
         .manage(HomeLinkState::default())
         .manage(pairing_commands::PairingState::default())
         .manage(security_lock::SecurityLockState::default())
+        .manage(file_intake_commands::FileIntakeState::default())
         .invoke_handler(tauri::generate_handler![
             pairing_commands::app_pairing_device_code,
             pairing_commands::app_pairing_home_invite,
@@ -1309,7 +1311,17 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
             runtime_commands::app_host_workspace_revoke,
             runtime_commands::app_host_queue_list,
             runtime_commands::app_host_queue_enqueue,
-            runtime_commands::app_host_queue_reconcile
+            runtime_commands::app_host_queue_reconcile,
+            file_intake_commands::app_file_intake_status,
+            file_intake_commands::app_file_intake_configure,
+            file_intake_commands::app_file_intake_stage_paths,
+            file_intake_commands::app_file_intake_commit_batch,
+            file_intake_commands::app_file_intake_cancel,
+            file_intake_commands::app_file_intake_search,
+            file_intake_commands::app_file_intake_open_replica,
+            file_intake_commands::app_file_intake_undo,
+            file_intake_commands::app_file_intake_reconcile,
+            file_intake_commands::app_file_intake_remember_rule
         ])
 }
 
