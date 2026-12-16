@@ -73,7 +73,7 @@ pub struct Store {
     _owner: File,
 }
 
-fn reject_link(path: &Path) -> Result<()> {
+pub(crate) fn reject_link(path: &Path) -> Result<()> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),

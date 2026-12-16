@@ -197,6 +197,7 @@ F2/F5：`crates/bob-runtime/src/dsh_session.rs`负责原生身份/历史投影�
 
 | 现有职责 | 入口 | 接入时的边界 |
 | --- | --- | --- |
+| 私有文件收件 | [内核](../crates/bob-kernel/src/file_intake.rs) · [独立 SQL](../crates/bob-kernel/migrations/file_intake/0001.sql) · [内核测试](../crates/bob-kernel/tests/file_intake.rs) · [节点测试](../crates/bob-node/src/inbox_triage/file_intake_tests.rs) | 仅显式打开私有元数据库。不得加入普通库迁移、通用收集或自动导出 |
 | 普通收集箱与分拣 | [InboxView](../apps/bob-app/src/views/InboxView.vue) · [运行时](../crates/bob-runtime/src/inbox_triage.rs) · [节点](../crates/bob-node/src/inbox_triage.rs) | 可复用导航与确认交互，禁止把私有条目转成普通 Spark |
 | 通用检索与设备导出 | [kb_search](../crates/bob-kernel/src/kb_search.rs) · [personal_ops](../crates/bob-kernel/src/personal_ops.rs) · [归档导出](../crates/bob-kernel/src/archive.rs) | 检查索引重建、标签提取、两处同步包与本机迁移归档出口 |
 | 图片和任务成果 | [capture_media](../crates/bob-kernel/src/capture_media.rs) · [0001 成果约束](../crates/bob-kernel/migrations/0001.sql) | 图片附件有独立上限，已有任务版本按身份引用 |

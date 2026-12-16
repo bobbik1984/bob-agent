@@ -33,6 +33,7 @@ pub mod direct_provider;
 pub mod online_provider;
 pub mod personal_ops;
 pub mod capture_media;
+pub mod file_intake;
 pub mod workspace_handoff;
 
 pub mod assistant;

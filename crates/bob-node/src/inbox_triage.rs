@@ -1,5 +1,6 @@
 //! BOB-D-014 Step 2: Daily Review draft generation. Network work runs outside the kernel lock.
 use super::*;
+use bob_kernel::direct_provider::DirectProviderProfile;
 use bob_runtime::inbox_triage::{parse_triage_batch, sparks_from_inbox, triage_prompt, ProjectInput};
 
 fn batch_json(b: &bob_kernel::spark_inbox::TriageBatch) -> Result<Value, &'static str> {
@@ -15,20 +16,30 @@ fn batch_json(b: &bob_kernel::spark_inbox::TriageBatch) -> Result<Value, &'stati
 
 fn invoke_triage_model(
     runtime: &ModelHubRuntime,
-    profile: &bob_kernel::direct_provider::DirectProviderProfile,
+    profile: &DirectProviderProfile,
     prompt: &str,
 ) -> Result<(String, String), &'static str> {
     let main_profile = runtime.resolve_role_profile("main").unwrap_or_else(|_| profile.clone());
     let flash_profile = runtime.resolve_role_profile("flash").unwrap_or_else(|_| profile.clone());
+    try_triage_profiles([&main_profile, &flash_profile, profile], prompt, |prof, body| {
+        runtime.invoke_direct_model(prof, &[], body)
+    })
+}
+
+fn try_triage_profiles(
+    profiles: [&DirectProviderProfile; 3],
+    prompt: &str,
+    mut invoke: impl FnMut(&DirectProviderProfile, &str) -> Result<String, &'static str>,
+) -> Result<(String, String), &'static str> {
     let mut reply: Result<(String, String), &'static str> = Err("PROVIDER_UNCONFIGURED");
     let mut tried = Vec::new();
-    for prof in [&main_profile, &flash_profile, profile] {
+    for prof in profiles {
         let key = (prof.base_url.clone(), prof.model_id.clone());
         if tried.contains(&key) {
             continue;
         }
         tried.push(key);
-        match runtime.invoke_direct_model(prof, &[], prompt) {
+        match invoke(prof, prompt) {
             Ok(raw) => {
                 reply = Ok((raw, prof.model_id.clone()));
                 break;
@@ -143,6 +154,49 @@ pub fn draft(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &'s
     batch_json(&saved)
 }
 
+fn implementation_prompt(
+    items: &[bob_kernel::spark_inbox::InboxItem],
+    evidence_by_project: &HashMap<String, String>,
+) -> String {
+    let mut prompt_items = Vec::new();
+    for item in items {
+        let ref_id = item.destination_ref_id.as_deref().unwrap_or("");
+        let label = item.destination_label.as_deref().unwrap_or("");
+        let key = format!("{ref_id}|{label}");
+        let has_ev = evidence_by_project.get(&key).is_some_and(|s| !s.is_empty());
+        prompt_items.push(json!({
+            "capture_id": item.capture.id,
+            "project": if !label.is_empty() { label } else { ref_id },
+            "content": item.capture.content_ref,
+            "has_local_workspace_evidence": has_ev,
+        }));
+    }
+
+    let mut evidence_blocks = Vec::new();
+    for (k, v) in evidence_by_project {
+        if !v.is_empty() {
+            evidence_blocks.push(format!("## Project {k}\n{v}"));
+        }
+    }
+    let evidence_text = if evidence_blocks.is_empty() {
+        "No local project repository or todo.md was found on this host.".to_owned()
+    } else {
+        evidence_blocks.join("\n\n")
+    };
+
+    format!(
+        "You are verifying whether previously triaged project ideas/todos have already been implemented.\n\
+         Rules:\n\
+         1. Only return status \"implemented\" if there is concrete evidence in the project's todo.md (completed/checked), progress.yaml, or recent git log below.\n\
+         2. If there is no matching evidence or no local workspace evidence on this host, return status \"pending\" and state honestly in Chinese why (e.g. \"当前节点未找到该项目本地仓库/完成记录，暂标为待实现\" or \"未在近期提交/todo中命中对应实现\").\n\
+         3. Respond ONLY with a valid JSON array of objects: [{{\"capture_id\": \"...\", \"status\": \"implemented\" | \"pending\", \"note\": \"简短中文依据(<=60字)\"}}].\n\n\
+         Items to check:\n{}\n\n\
+         Workspace evidence:\n{}",
+        serde_json::to_string_pretty(&prompt_items).unwrap_or_default(),
+        evidence_text
+    )
+}
+
 /// `app_inbox_check_implemented { projectId?: string, captureIds?: string[] }`
 /// Checks whether sorted inbox items appear implemented based on local project workspace
 /// (`todo.md`, `progress.yaml`, recent `git log`) and updates `resolution_status` + `resolution_note`.
@@ -193,44 +247,7 @@ pub fn check_implemented(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Resul
         }
     }
 
-    let mut prompt_items = Vec::new();
-    for item in &items {
-        let ref_id = item.destination_ref_id.as_deref().unwrap_or("");
-        let label = item.destination_label.as_deref().unwrap_or("");
-        let key = format!("{ref_id}|{label}");
-        let has_ev = evidence_by_project.get(&key).is_some_and(|s| !s.is_empty());
-        prompt_items.push(json!({
-            "capture_id": item.capture.id,
-            "project": if !label.is_empty() { label } else { ref_id },
-            "content": item.capture.content_ref,
-            "has_local_workspace_evidence": has_ev,
-        }));
-    }
-
-    let mut evidence_blocks = Vec::new();
-    for (k, v) in &evidence_by_project {
-        if !v.is_empty() {
-            evidence_blocks.push(format!("## Project {k}\n{v}"));
-        }
-    }
-    let evidence_text = if evidence_blocks.is_empty() {
-        "No local project repository or todo.md was found on this host.".to_owned()
-    } else {
-        evidence_blocks.join("\n\n")
-    };
-
-    let prompt = format!(
-        "You are verifying whether previously triaged project ideas/todos have already been implemented.\n\
-         Rules:\n\
-         1. Only return status \"implemented\" if there is concrete evidence in the project's todo.md (completed/checked), progress.yaml, or recent git log below.\n\
-         2. If there is no matching evidence or no local workspace evidence on this host, return status \"pending\" and state honestly in Chinese why (e.g. \"当前节点未找到该项目本地仓库/完成记录，暂标为待实现\" or \"未在近期提交/todo中命中对应实现\").\n\
-         3. Respond ONLY with a valid JSON array of objects: [{{\"capture_id\": \"...\", \"status\": \"implemented\" | \"pending\", \"note\": \"简短中文依据(<=60字)\"}}].\n\n\
-         Items to check:\n{}\n\n\
-         Workspace evidence:\n{}",
-        serde_json::to_string_pretty(&prompt_items).unwrap_or_default(),
-        evidence_text
-    );
-
+    let prompt = implementation_prompt(&items, &evidence_by_project);
     let runtime = ModelHubRuntime::with_file_vault(dir)?;
     let (raw, _model_ref) = invoke_triage_model(&runtime, &profile, &prompt)?;
     let trimmed = raw.trim();
@@ -547,6 +564,9 @@ pub fn tick_daily_triage(state: &Arc<Mutex<NodeContext>>, data_dir: &std::path::
         );
     }
 }
+
+#[cfg(test)]
+mod file_intake_tests;
 
 #[cfg(test)]
 mod step4_tests {
