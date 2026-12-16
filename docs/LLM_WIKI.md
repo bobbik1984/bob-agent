@@ -6,6 +6,7 @@
 |---|---|---|---|---|
 | 产品定位与范围 | 任何需求或设计讨论开始前 | [PROJECT_VISION](PROJECT_VISION.md) | BOB-D-002、BOB-D-004、BOB-D-015 | 单用户多设备；L1/L2/L3 按需展开；`bob-agent` 与 `bob-bot` 分立 |
 | 名称与 ID | 引用前身项目、写决策或任务时 | [wiki/glossary.md](wiki/glossary.md) | BOB-D-007 | 旧 ID 必须加 `APP-` 或 `ONL-` 前缀 |
+| Unsorted 文件收件 | 变更拖入、权限、版本、副本、中文查找、撤销时 | [文件契约](wiki/file-intake.md) · [代码地图](COMPONENT_MAP.md#file-intake-map) · [首轮验收](CURRENT_STAGE.md#wp-u1) | BOB-D-022 | 文件与 Spark 分流，外部默认复制，受管同卷移动需明确选择 |
 | 内核与数据所有权 | 设计存储、同步或实体时 | [ARCHITECTURE](ARCHITECTURE.md) §2–3 | BOB-D-005 / BOB-D-012 | 每个对象一个写入者；实例独立，共享按来源版本同步；不做多主合并 |
 | Schema / 可靠发送 | 实施 storage、预热、Outbox、接收回执或 runner 前 | [wiki/kernel-schema.md](wiki/kernel-schema.md) | BOB-D-004/005/008 | 迁移 `0001`–`0014`；本地接纳≠远端收到；`unknown` 先对账 |
 | 跨设备连接 | 涉及配对、中继、离线、手机访问 PC 时 | [wiki/connectivity.md](wiki/connectivity.md) | BOB-D-006（accepted） | 个人设施不进源码；显示连接层级；实现与公网/真机验收分开 |

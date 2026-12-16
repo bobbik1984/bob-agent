@@ -190,3 +190,16 @@ F2/F5：`crates/bob-runtime/src/dsh_session.rs`负责原生身份/历史投影�
 - `crates/bob-kernel/src/assistant_context.rs`：记忆作用域/来源、读取依赖、纠正遗忘边界、历史召回、阶段摘要、逐问题清单；测试在 `crates/bob-kernel/tests/assistant_context.rs`。
 - `crates/bob-runtime/src/assistant_context.rs`：绑定真实请求的记忆和历史工具、逐项回答及收尾覆盖；`native_harness.rs` 组装上下文、限制补核对工具并检查审批恢复边界。
 - `personal_ops.rs` 复用既有记忆列表/遗忘操作；`kb_search.rs` 按源 revision 复用索引。节点沿既有主助理入口接入，不新增外部 Bot 记忆权限。
+
+<a id="file-intake-map"></a>
+
+## 文件收件相关的既有代码（BOB-D-022）
+
+| 现有职责 | 入口 | 接入时的边界 |
+| --- | --- | --- |
+| 普通收集箱与分拣 | [InboxView](../apps/bob-app/src/views/InboxView.vue) · [运行时](../crates/bob-runtime/src/inbox_triage.rs) · [节点](../crates/bob-node/src/inbox_triage.rs) | 可复用导航与确认交互，禁止把私有条目转成普通 Spark |
+| 通用检索与设备导出 | [kb_search](../crates/bob-kernel/src/kb_search.rs) · [personal_ops](../crates/bob-kernel/src/personal_ops.rs) · [归档导出](../crates/bob-kernel/src/archive.rs) | 检查索引重建、标签提取、两处同步包与本机迁移归档出口 |
+| 图片和任务成果 | [capture_media](../crates/bob-kernel/src/capture_media.rs) · [0001 成果约束](../crates/bob-kernel/migrations/0001.sql) | 图片附件有独立上限，已有任务版本按身份引用 |
+| 回执和项目目录 | [outbox](../crates/bob-kernel/src/outbox.rs) · [project_registry](../crates/bob-runtime/src/project_registry.rs) | 复用未知结果对账原则，先核对目录来源 |
+
+以上是现有接入点。新增文件实体的约束见[文件契约](wiki/file-intake.md)，未声明存在对应生产表。
