@@ -2,6 +2,12 @@ import {markRecentProject} from '../recent-projects.mjs';
 import { computed, nextTick, ref, watch } from 'vue';
 import { isBobNodeRuntime } from '../http-bridge.mjs';
 import { loadClientState, saveClientState, chooseStartupConversation } from '../client-view-state.mjs';
+import {
+  loadWorkspacePanelsPref,
+  resolveAssistantFirstStartup,
+  saveWorkspacePanelsPref,
+} from '../assistant-home-entry.mjs';
+import { detectQuickTodoPrefix } from '../quick-todo-parser.mjs';
 import { createLayoutState } from '../layout-mode.mjs';
 import { kernelBridge } from '../native-bridge.mjs';
 import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
@@ -71,6 +77,37 @@ const directorySyncRevision = ref(0);
 const sidebarGroupMode = ref('project');
 const sidebarSearch = ref('');
 const remoteConversation = ref(null);
+const resumeTarget = ref(null);
+const workspacePanelsOpen = ref(loadWorkspacePanelsPref());
+function toggleWorkspacePanels() {
+  workspacePanelsOpen.value = !workspacePanelsOpen.value;
+  saveWorkspacePanelsPref(workspacePanelsOpen.value);
+}
+async function resumeLastWorkSession() {
+  const target = resumeTarget.value;
+  if (!target) return false;
+  try {
+    if (target.kind === 'remote' && target.node && target.session?.id) {
+      await selectRemoteConversation({ node: target.node, session: target.session });
+      resumeTarget.value = null;
+      return true;
+    }
+    if (target.kind === 'local' && target.id) {
+      const ok = await selectConversation(target.id);
+      if (ok === false) return false;
+      resumeTarget.value = null;
+      return true;
+    }
+  } catch {
+    fault.value = 'startupFailed';
+    return false;
+  }
+  return false;
+}
+function dismissResumeTarget() {
+  resumeTarget.value = null;
+  try { localStorage.removeItem('bob-active-remote'); } catch {}
+}
 async function selectRemoteConversation(target) {
   restoreRemoteSelection.value = false;
   remoteConversation.value = target;
@@ -959,18 +996,105 @@ const controller = createSendController({
   onAccepted: () => {},
 });
 
+let draftMutationEpoch = 0;
+
+function persistConversationDraftSnapshot(convId, text) {
+  if (!convId) return;
+  const item = catalog.value?.conversations?.find(c => c.id === convId);
+  if (item) {
+    item.view_state = { ...(item.view_state || {}), draft: text };
+  }
+  if (available && kernelBridge.saveViewState) {
+    void kernelBridge
+      .saveViewState({ conversationId: convId, draft: text, markRead: false })
+      .catch(() => {});
+  }
+}
+
 function scheduleDraftSave(convId, text) {
   if (newConversationPending.value) { clientState.blankDraft = text; saveClientState(clientState); return; }
   if (!available || !convId || !kernelBridge.saveViewState) return;
   if (draftSaveTimer) clearTimeout(draftSaveTimer);
   draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = null;
     void kernelBridge
       .saveViewState({ conversationId: convId, draft: text, markRead: false })
       .catch(() => {});
   }, 180);
 }
 
+function setComposerDraft(next, { persist = false, focus = true } = {}) {
+  const text = String(next ?? '');
+  if (draftSaveTimer) {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
+  }
+  draftMutationEpoch += 1;
+  draft.value = text;
+  controller.setDraft(text);
+  if (persist) {
+    if (newConversationPending.value) {
+      clientState.blankDraft = text;
+      saveClientState(clientState);
+    } else if (sessionId.value) {
+      persistConversationDraftSnapshot(sessionId.value, text);
+    }
+  }
+  if (focus) {
+    void nextTick().then(() => input.value?.focus());
+  }
+}
+
+async function captureQuickTodoFromComposer() {
+  const raw = String(draft.value || '');
+  if (
+    !raw.trim() ||
+    !sessionId.value ||
+    sessionId.value !== assistantConversationId.value ||
+    composerAttachments.value.length
+  ) {
+    return { ok: false, error: 'INVALID_STATE' };
+  }
+  if (ctx.quickTodoBusy?.value) {
+    return { ok: false, error: 'BUSY' };
+  }
+  const sourceSessionId = sessionId.value;
+  const sourceEpoch = draftMutationEpoch;
+  const sourceNewPending = newConversationPending.value;
+  const todoRes = await ctx.captureQuickTodo?.(raw);
+  if (todoRes?.ok) {
+    fault.value = null;
+    if (sessionId.value === sourceSessionId && draftMutationEpoch === sourceEpoch) {
+      setComposerDraft('', { persist: true, focus: false });
+    } else if (sessionId.value !== sourceSessionId && !sourceNewPending) {
+      persistConversationDraftSnapshot(sourceSessionId, '');
+    }
+    return todoRes;
+  }
+  fault.value = 'ux1QuickTodoFailed';
+  return todoRes || { ok: false, error: 'SCHEDULE_CREATE_FAILED' };
+}
+
+async function undoQuickTodoFromComposer() {
+  if (!sessionId.value || sessionId.value !== assistantConversationId.value || remoteConversation.value) {
+    return false;
+  }
+  const restored = await ctx.undoQuickTodo?.();
+  if (!restored) {
+    fault.value = 'ux1QuickTodoFailed';
+    return false;
+  }
+  if (!sessionId.value || sessionId.value !== assistantConversationId.value || remoteConversation.value) {
+    return true;
+  }
+  const current = String(draft.value || '');
+  const nextText = current.trim() ? `${current.trimEnd()}\n${restored}` : restored;
+  setComposerDraft(nextText, { persist: true, focus: true });
+  return true;
+}
+
 function updateDraft(event) {
+  draftMutationEpoch += 1;
   draft.value = event.target.value;
   controller.setDraft(draft.value);
   if (sessionId.value) {
@@ -1182,6 +1306,11 @@ async function selectConversation(targetId, { replacingDeleted = false } = {}) {
   } else {
     void flushCurrentViewState();
   }
+  const prevSessionId = sessionId.value;
+  const prevMessages = messages.value;
+  const prevExecutions = executions.value;
+  const prevSelected = clientState.selectedConversation;
+  const prevNewPending = newConversationPending.value;
   locallyAccepted.clear();
   messages.value = [];
   executions.value = [];
@@ -1190,19 +1319,35 @@ async function selectConversation(targetId, { replacingDeleted = false } = {}) {
   clientState.selectedConversation = targetId;
   saveClientState(clientState);
   if (available && kernelBridge.selectConversation) {
-    const snap = await kernelBridge.selectConversation(targetId).catch(() => null);
+    let bridgeFailed = false;
+    const snap = await kernelBridge.selectConversation(targetId).catch(() => {
+      bridgeFailed = true;
+      return null;
+    });
+    if (bridgeFailed) {
+      sessionId.value = prevSessionId;
+      messages.value = prevMessages;
+      executions.value = prevExecutions;
+      newConversationPending.value = prevNewPending;
+      clientState.selectedConversation = prevSelected;
+      saveClientState(clientState);
+      fault.value = 'startupFailed';
+      return false;
+    }
     if (snap) applyCatalogPreferences(snap);
   }
   const targetItem = catalog.value?.conversations?.find(c => c.id === targetId);
   const restoredDraft = targetItem?.view_state?.draft ?? '';
   const restoredRev = targetItem?.view_state?.draft_revision ?? 0;
 
+  draftMutationEpoch += 1;
   draft.value = restoredDraft;
   controller.loadDraft(restoredDraft, restoredRev);
   if (!keepRemote) navigationOpen.value = false;
   await reload();
   await nextTick();
   if (historyRegion.value) historyRegion.value.scrollTop = historyRegion.value.scrollHeight;
+  return true;
 }
 
 async function deleteLocalConversation(id) {
@@ -1748,8 +1893,16 @@ async function startup() {
     applyCatalogPreferences(initialCatalog);
     assistantConversationId.value = entry.conversation_id;
     const selected = chooseStartupConversation(clientState, initialCatalog);
+    const startupPlan = resolveAssistantFirstStartup({
+      assistantConversationId: entry.conversation_id,
+      selectedLocalId: selected,
+      catalog: initialCatalog,
+    });
     newConversationPending.value = false;
-    sessionId.value = selected || entry.conversation_id;
+    sessionId.value = startupPlan.initialSessionId;
+    if (startupPlan.resumeTarget && !resumeTarget.value) {
+      resumeTarget.value = startupPlan.resumeTarget;
+    }
     if (newConversationPending.value) {
       draft.value = clientState.blankDraft || '';
       controller.loadDraft(draft.value, 0);
@@ -1870,15 +2023,23 @@ watch(isMainTurnBusy, (busyNow, wasBusy) => {
 
 async function send(opts = {}) {
   const fromQueue = opts?.fromQueue === true;
-  if (!fromQueue && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
+  const directText = typeof opts?.directText === 'string' ? opts.directText.trim() : '';
+  const isolatedPrompt = fromQueue || Boolean(directText);
+  if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
       && /^(?:\/new-(?:dsh|claude|codex|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose)|新建\s*(?:DSH|Claude(?: Code)?|Codex|AGY|Pi|Copilot|Kimi(?: Code)?|Qoder|ZCode|WorkBuddy|Goose)\s*(?:会话|对话))(?:\s*\||$)/i.test(draft.value.trim())
       && await openAssistantSessionDraft(draft.value.trim())) return;
-  if (!fromQueue && !canSend.value) return;
-  const attBlock = fromQueue ? '' : formatComposerAttachments(composerAttachments.value);
+  if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
+      && detectQuickTodoPrefix(draft.value)) {
+    await captureQuickTodoFromComposer();
+    return;
+  }
+  if (!isolatedPrompt && !canSend.value) return;
+  const attBlock = isolatedPrompt ? '' : formatComposerAttachments(composerAttachments.value);
   const sentText = fromQueue
     ? String(opts.queuedText || '').trim()
-    : [draft.value.trim(), attBlock].filter(Boolean).join('\n\n') || draft.value;
+    : directText || ([draft.value.trim(), attBlock].filter(Boolean).join('\n\n') || draft.value);
   if (!sentText.trim()) return;
+  const preservedDraft = directText ? draft.value : null;
   const organizePrompt = typeof t === 'function' ? t('smartGroupAgentPrompt') : '';
   const isOrganizeTurn = Boolean(
     pendingOrganizeRequest || (organizePrompt && sentText.trim() === organizePrompt.trim()),
@@ -1894,11 +2055,18 @@ async function send(opts = {}) {
     try {
       queuedMessages.value = enqueueQueuedMessage(queuedMessages.value, { text: sentText });
       persistMainQueue();
-      controller.setDraft('');
-      draft.value = '';
-      composerAttachments.value = [];
-      clientState.blankDraft = '';
-      saveClientState(clientState);
+      if (!directText) {
+        if (draftSaveTimer) {
+          clearTimeout(draftSaveTimer);
+          draftSaveTimer = null;
+        }
+        draftMutationEpoch += 1;
+        controller.setDraft('');
+        draft.value = '';
+        composerAttachments.value = [];
+        clientState.blankDraft = '';
+        saveClientState(clientState);
+      }
       fault.value = null;
     } catch {
       fault.value = 'chatQueueLimitReached';
@@ -1909,7 +2077,7 @@ async function send(opts = {}) {
   flushMainQueueAfterStop = false;
   saving.value = true;
   fault.value = null;
-  if (attBlock || fromQueue) {
+  if (attBlock || isolatedPrompt) {
     controller.setDraft(sentText);
   }
   const shouldExecute = executionEnabled.value || isOrganizeTurn;
@@ -1921,7 +2089,12 @@ async function send(opts = {}) {
       saveClientState(clientState);
     }
     const receipt = await controller.send();
-    if (receipt) {
+    if (receipt && !directText) {
+      if (draftSaveTimer) {
+        clearTimeout(draftSaveTimer);
+        draftSaveTimer = null;
+      }
+      draftMutationEpoch += 1;
       composerAttachments.value = [];
       clientState.blankDraft = '';
       saveClientState(clientState);
@@ -1938,7 +2111,15 @@ async function send(opts = {}) {
       locallyAccepted.set(message.id, message);
       messages.value.push(message);
     }
-    draft.value = controller.snapshot().draft;
+    if (directText) {
+      controller.setDraft(preservedDraft ?? '');
+      draft.value = preservedDraft ?? '';
+      if (preservedDraft && sessionId.value) {
+        scheduleDraftSave(sessionId.value, preservedDraft);
+      }
+    } else {
+      draft.value = controller.snapshot().draft;
+    }
     await nextTick();
     input.value?.focus();
     if (receipt && shouldExecute && !receipt.offline_queued) {
@@ -1973,7 +2154,15 @@ async function send(opts = {}) {
     await reload();
     void ctx.loadPersonalOps();
   } catch {
-    draft.value = controller.snapshot().draft;
+    if (directText) {
+      controller.setDraft(preservedDraft ?? '');
+      draft.value = preservedDraft ?? '';
+      if (preservedDraft && sessionId.value) {
+        scheduleDraftSave(sessionId.value, preservedDraft);
+      }
+    } else {
+      draft.value = controller.snapshot().draft;
+    }
     fault.value = 'saveFailed';
   } finally {
     saving.value = false;
@@ -2039,6 +2228,7 @@ const statusKeys = {
     if (mainSyncPulseTimer) clearTimeout(mainSyncPulseTimer);
     if (poll) clearInterval(poll);
     ctx.jarvisHome?.stopWorkerPolling?.();
+    ctx.dismissQuickTodoReceipt?.();
   }
 
   return Object.assign(ctx, {
@@ -2069,6 +2259,14 @@ const statusKeys = {
     sidebarSearch,
     remoteConversation,
     selectRemoteConversation,
+    resumeTarget,
+    resumeLastWorkSession,
+    dismissResumeTarget,
+    workspacePanelsOpen,
+    toggleWorkspacePanels,
+    setComposerDraft,
+    captureQuickTodoFromComposer,
+    undoQuickTodoFromComposer,
     expandedProjects,
     showLegacy,
     projectExpanded,

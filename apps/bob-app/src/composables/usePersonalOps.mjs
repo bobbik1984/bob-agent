@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { parseNaturalTodo } from '../quick-todo-parser.mjs';
 
 export function usePersonalOps(ctx) {
   const {
@@ -59,7 +60,7 @@ async function saveCalendarItem(payload) {
 }
 
 async function handleCreateSchedule(payload) {
-  if (personalBusy.value) return;
+  if (personalBusy.value) return { ok: false, error: 'BUSY' };
   personalBusy.value = true;
   personalFault.value = null;
   try {
@@ -74,6 +75,7 @@ async function handleCreateSchedule(payload) {
         endAt: payload.endAt ?? payload.dueAtMs ?? null,
         reminderAt: payload.reminderAt ?? null,
         notes: payload.notes,
+        timing: payload.timing ?? {},
       });
       await loadPersonalOps();
     } else {
@@ -87,13 +89,84 @@ async function handleCreateSchedule(payload) {
         end_at: payload.endAt ?? payload.dueAtMs ?? null,
         status: 'scheduled',
         notes: payload.notes,
+        timing: payload.timing ?? {},
       });
     }
+    return { ok: true, id: payload.id };
   } catch (err) {
-    personalFault.value = String(err?.message || err || 'SCHEDULE_CREATE_FAILED');
+    const msg = String(err?.message || err || 'SCHEDULE_CREATE_FAILED');
+    personalFault.value = msg;
+    return { ok: false, error: msg };
   } finally {
     personalBusy.value = false;
   }
+}
+
+const quickTodoReceipt = ref(null);
+const quickTodoBusy = ref(false);
+let quickTodoReceiptTimer = null;
+
+function dismissQuickTodoReceipt() {
+  if (quickTodoReceiptTimer) {
+    clearTimeout(quickTodoReceiptTimer);
+    quickTodoReceiptTimer = null;
+  }
+  quickTodoReceipt.value = null;
+}
+
+async function captureQuickTodo(rawText) {
+  const parsed = parseNaturalTodo(rawText, {
+    now: new Date(),
+    projects: ctx.catalog?.value?.projects || ctx.projectList?.value || [],
+  });
+  if (!parsed) return { ok: false, error: 'EMPTY' };
+  if (quickTodoBusy.value) return { ok: false, error: 'BUSY' };
+  quickTodoBusy.value = true;
+  try {
+    const id = `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const res = await handleCreateSchedule({
+      id,
+      projectId: parsed.projectId,
+      title: parsed.title,
+      kind: 'todo',
+      startAt: null,
+      endAt: parsed.endAt,
+      timing: parsed.timing,
+      notes: '',
+    });
+    if (!res?.ok) {
+      personalFault.value = res?.error || 'SCHEDULE_CREATE_FAILED';
+      return res || { ok: false, error: 'SCHEDULE_CREATE_FAILED' };
+    }
+    if (quickTodoReceiptTimer) clearTimeout(quickTodoReceiptTimer);
+    quickTodoReceipt.value = {
+      id,
+      title: parsed.title,
+      dateLabel: parsed.dateLabel,
+      projectTitle: parsed.projectTitle,
+      rawText: parsed.rawText,
+    };
+    if (typeof setTimeout === 'function') {
+      quickTodoReceiptTimer = setTimeout(() => {
+        quickTodoReceipt.value = null;
+        quickTodoReceiptTimer = null;
+      }, 12000);
+    }
+    return { ok: true, id, parsed };
+  } finally {
+    quickTodoBusy.value = false;
+  }
+}
+
+async function undoQuickTodo() {
+  const receipt = quickTodoReceipt.value;
+  if (!receipt?.id) return null;
+  const deleted = await handleDeleteSchedule(receipt.id);
+  if (deleted) {
+    dismissQuickTodoReceipt();
+    return receipt.rawText;
+  }
+  return null;
 }
 
 async function handleCreateProjectTodo({ projectId, title }) {
@@ -216,7 +289,7 @@ const recognizingTicket = ref(false);
 const composerTicketFileRef = ref(null);
 
 async function handleDeleteSchedule(id) {
-  if (!id || personalBusy.value) return;
+  if (!id || personalBusy.value) return false;
   personalBusy.value = true;
   personalFault.value = null;
   try {
@@ -226,8 +299,10 @@ async function handleDeleteSchedule(id) {
     } else {
       personalOps.value.schedules = personalOps.value.schedules.filter(s => s.id !== id);
     }
+    return true;
   } catch (err) {
     personalFault.value = String(err?.message || err || 'SCHEDULE_DELETE_FAILED');
+    return false;
   } finally {
     personalBusy.value = false;
   }
@@ -483,6 +558,11 @@ async function promoteConversationToWork() {
     loadPersonalOps,
     saveCalendarItem,
     handleCreateSchedule,
+    quickTodoReceipt,
+    quickTodoBusy,
+    captureQuickTodo,
+    undoQuickTodo,
+    dismissQuickTodoReceipt,
     handleCreateProjectTodo,
     handleStartTodoSession,
     handleOpenProjectTodo,

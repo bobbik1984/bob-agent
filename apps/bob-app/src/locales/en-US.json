@@ -1544,5 +1544,20 @@
   "fileIntakeReasonSyncedDir": "Inside restricted cloud-sync or system directory",
   "fileIntakeReasonSourceChanged": "Source file state changed",
   "fileIntakeReasonTargetExists": "Destination file already exists",
-  "fileIntakeReasonUnsupported": "Fast move is unsupported on this platform"
+  "fileIntakeReasonUnsupported": "Fast move is unsupported on this platform",
+  "ux1OpenWorkspaceBtn": "Workspaces",
+  "ux1HideWorkspaceBtn": "Focus Mode",
+  "ux1ResumeBannerLabel": "Resume last session: {title}",
+  "ux1ResumeBtn": "Resume",
+  "ux1QuickTodoBtn": "Save Todo",
+  "ux1QuickTodoReceipt": "Saved todo: {title}",
+  "ux1UndoBtn": "Undo",
+  "ux1ViewTodosBtn": "View",
+  "ux1TodayTodosSummary": "{total} pending · {due} due today",
+  "ux1ChipQuickTodo": "Capture a todo",
+  "ux1ChipQuickTodoPrefix": "todo: ",
+  "ux1ChipReviewToday": "Review today",
+  "ux1ChipReviewTodayPrompt": "Review my tasks and schedule for today",
+  "ux1ChipTriageInbox": "Open inbox",
+  "ux1QuickTodoFailed": "Could not save todo; your text was kept."
 }

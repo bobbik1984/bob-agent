@@ -1544,5 +1544,20 @@
   "fileIntakeReasonSyncedDir": "位于受限制的云同步或系统目录",
   "fileIntakeReasonSourceChanged": "源文件状态已变更",
   "fileIntakeReasonTargetExists": "目标位置已存在同名文件",
-  "fileIntakeReasonUnsupported": "当前平台不支持快速移动"
+  "fileIntakeReasonUnsupported": "当前平台不支持快速移动",
+  "ux1OpenWorkspaceBtn": "工程会话",
+  "ux1HideWorkspaceBtn": "收起边栏",
+  "ux1ResumeBannerLabel": "继续上次工程会话：{title}",
+  "ux1ResumeBtn": "继续",
+  "ux1QuickTodoBtn": "记待办",
+  "ux1QuickTodoReceipt": "已记入待办：{title}",
+  "ux1UndoBtn": "撤销",
+  "ux1ViewTodosBtn": "查看",
+  "ux1TodayTodosSummary": "待办 {total} 项 · 今日到期 {due} 项",
+  "ux1ChipQuickTodo": "记一条待办",
+  "ux1ChipQuickTodoPrefix": "待办：",
+  "ux1ChipReviewToday": "看看今天安排",
+  "ux1ChipReviewTodayPrompt": "帮我梳理今天待办和日程安排",
+  "ux1ChipTriageInbox": "整理收集箱",
+  "ux1QuickTodoFailed": "暂存待办失败，已保留当前输入，请稍后重试。"
 }

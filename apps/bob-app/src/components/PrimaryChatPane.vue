@@ -2,6 +2,7 @@
 import { computed, inject, onUnmounted, ref, watch } from 'vue';
 import DshSessions from './DshSessions.vue';
 import {createChatScroll} from '../chat-scroll.mjs';
+import { countTodayPendingTodos } from '../assistant-home-entry.mjs';
 import MessageContent from './MessageContent.vue';
 import { TERMINAL_ROD_FRAMES } from '../thinking-process.mjs';
 import JarvisOrb from './JarvisOrb.vue';
@@ -97,6 +98,17 @@ const {
   onHistoryTouchMove,
   onHistoryTouchEnd,
   onHistoryWheel,
+  switchPrimaryDrawer,
+  resumeTarget,
+  resumeLastWorkSession,
+  dismissResumeTarget,
+  personalOps,
+  quickTodoReceipt,
+  quickTodoBusy,
+  captureQuickTodoFromComposer,
+  undoQuickTodoFromComposer,
+  dismissQuickTodoReceipt,
+  setComposerDraft,
 } = inject('bobAppShell');
 
 const emptyHome = computed(() => !loading.value && !messages.value.length && !jarvisHome?.widgetSheetOpen?.value);
@@ -189,12 +201,44 @@ function latestWorkerStepSummary(task) {
   }
   return task?.objective || t('workerPreparingSteps');
 }
+
+const todayTodoSummary = computed(() =>
+  countTodayPendingTodos(personalOps?.value?.schedules || []),
+);
+
+function prefillQuickTodo() {
+  const prefix = t('ux1ChipQuickTodoPrefix');
+  const cur = String(draft?.value || '').trim();
+  const next = cur ? (cur.startsWith(prefix.trim()) ? cur : `${prefix}${cur}`) : prefix;
+  setComposerDraft?.(next);
+}
+
+async function sendStarterPrompt(text) {
+  if (!text || !send) return;
+  await send({ directText: text });
+}
+
+async function handleQuickTodoClick() {
+  await captureQuickTodoFromComposer?.();
+}
+
+async function handleUndoQuickTodo() {
+  await undoQuickTodoFromComposer?.();
+}
 </script>
 
 <template>
     <!-- Primary View 1: 对话 (Chat) -->
     <div v-show="remoteConversation && activeDrawer === 'chat' && !settingsOpen" class="remote-session-host"><DshSessions v-if="remoteConversation" :key="remoteConversation.node.id + remoteConversation.session.id" :target="remoteConversation" :nodes="modelHub.state.remote_nodes || []" /></div>
     <main v-show="activeDrawer === 'chat' && !settingsOpen && !remoteConversation" class="main">
+      <!-- Non-intrusive 1-click resume for previous engineering/remote session (WP-UX1) -->
+      <div v-if="isMainJarvisSession && resumeTarget" class="ux1-resume-pill" role="region">
+        <span class="ux1-resume-text">{{ t('ux1ResumeBannerLabel', { title: resumeTarget.title }) }}</span>
+        <div class="ux1-resume-actions">
+          <button type="button" class="ux1-resume-btn" @click="resumeLastWorkSession">{{ t('ux1ResumeBtn') }}</button>
+          <button type="button" class="ux1-dismiss-btn" :aria-label="t('close')" @click="dismissResumeTarget">×</button>
+        </div>
+      </div>
       <!-- Jarvis Sticky Bar & Widget Sheet when conversation has messages -->
       <div v-if="messages?.length && isMainJarvisSession && (pendingApprovalCount || activeSessionWorkerTasks.length || jarvisHome?.widgetSheetOpen?.value)" class="jarvis-sticky-bar">
         <JarvisOrb
@@ -265,6 +309,25 @@ function latestWorkerStepSummary(task) {
           />
           <h1>{{ t('startTitle') }}</h1>
           <p>{{ t('assistantStartHint') }}</p>
+          <button
+            v-if="isMainJarvisSession && todayTodoSummary.totalPending > 0"
+            type="button"
+            class="ux1-today-summary-pill"
+            @click="switchPrimaryDrawer?.('schedule')"
+          >
+            {{ t('ux1TodayTodosSummary', { total: todayTodoSummary.totalPending, due: todayTodoSummary.dueToday }) }}
+          </button>
+          <div v-if="isMainJarvisSession" class="ux1-starter-chips">
+            <button type="button" class="ux1-starter-chip" @click="prefillQuickTodo">
+              {{ t('ux1ChipQuickTodo') }}
+            </button>
+            <button type="button" class="ux1-starter-chip" @click="sendStarterPrompt(t('ux1ChipReviewTodayPrompt'))">
+              {{ t('ux1ChipReviewToday') }}
+            </button>
+            <button type="button" class="ux1-starter-chip" @click="switchPrimaryDrawer?.('inbox')">
+              {{ t('ux1ChipTriageInbox') }}
+            </button>
+          </div>
           <JarvisWidgetGrid v-if="jarvisHome?.widgetSheetOpen?.value" />
         </div>
         <article
@@ -639,6 +702,19 @@ function latestWorkerStepSummary(task) {
           </div>
         </div>
 
+        <div v-if="isMainJarvisSession && quickTodoReceipt" class="ux1-todo-receipt" role="status" aria-live="polite">
+          <div class="ux1-todo-receipt-main">
+            <span class="ux1-receipt-title">{{ t('ux1QuickTodoReceipt', { title: quickTodoReceipt.title }) }}</span>
+            <span v-if="quickTodoReceipt.dateLabel" class="ux1-receipt-tag">{{ quickTodoReceipt.dateLabel }}</span>
+            <span v-if="quickTodoReceipt.projectTitle" class="ux1-receipt-tag">{{ quickTodoReceipt.projectTitle }}</span>
+          </div>
+          <div class="ux1-todo-receipt-actions">
+            <button type="button" class="ux1-receipt-btn" @click="handleUndoQuickTodo">{{ t('ux1UndoBtn') }}</button>
+            <button type="button" class="ux1-receipt-btn" @click="switchPrimaryDrawer?.('schedule')">{{ t('ux1ViewTodosBtn') }}</button>
+            <button type="button" class="ux1-dismiss-btn" :aria-label="t('close')" @click="dismissQuickTodoReceipt">×</button>
+          </div>
+        </div>
+
         <div v-if="queuedMessages?.length" class="composer-queue-bar" role="status" aria-live="polite">
           <div class="composer-queue-meta">
             <span class="composer-queue-badge">{{ t('chatQueueCount', { count: queuedMessages.length }) }}</span>
@@ -724,7 +800,7 @@ function latestWorkerStepSummary(task) {
                 <path d="m6 9 6 6 6-6" />
               </svg>
             </button>
-            <span class="composer-hint-text">
+            <span v-if="!isMainJarvisSession || dispatchPending || saving || isMainTurnBusy" class="composer-hint-text">
               {{
                 t(
                   dispatchPending
@@ -751,6 +827,15 @@ function latestWorkerStepSummary(task) {
               @click="stopActiveTurn"
             >
               {{ t(activeExecution && cancelPending.has(activeExecution.id) ? 'requestingStop' : 'stopExecution') }}
+            </button>
+            <button
+              v-if="isMainJarvisSession"
+              type="button"
+              class="ux1-quick-todo-btn"
+              :disabled="!String(draft || '').trim() || quickTodoBusy || composerAttachments.length > 0"
+              @click="handleQuickTodoClick"
+            >
+              {{ t('ux1QuickTodoBtn') }}
             </button>
             <button type="submit" class="composer-submit-btn" :disabled="!canSend">
               {{ t('send') }}
@@ -1249,6 +1334,143 @@ function latestWorkerStepSummary(task) {
 
 .composer-stop-btn:disabled {
   opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ux1-resume-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-xs);
+  margin: 0.45rem 0.75rem 0;
+  padding: 0.4rem 0.75rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--bg-secondary);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.ux1-resume-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ux1-resume-actions,
+.ux1-todo-receipt-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.ux1-resume-btn,
+.ux1-receipt-btn {
+  padding: 0.2rem 0.6rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: var(--text-2xs);
+  cursor: pointer;
+}
+
+.ux1-dismiss-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1;
+  padding: 0.1rem 0.3rem;
+  cursor: pointer;
+}
+
+.ux1-today-summary-pill {
+  margin-top: 0.5rem;
+  padding: 0.3rem 0.85rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.ux1-starter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.ux1-starter-chip {
+  padding: 0.4rem 0.85rem;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.ux1-starter-chip:hover,
+.ux1-today-summary-pill:hover,
+.ux1-resume-btn:hover,
+.ux1-receipt-btn:hover {
+  border-color: var(--accent-primary);
+}
+
+.ux1-todo-receipt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-xs);
+  padding: 0.4rem 0.7rem;
+  margin-bottom: 0.35rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-success);
+  background: var(--bg-secondary);
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+}
+
+.ux1-todo-receipt-main {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ux1-receipt-tag {
+  padding: 0.1rem 0.45rem;
+  border-radius: var(--radius-pill);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+}
+
+.ux1-quick-todo-btn {
+  height: 1.85rem;
+  min-height: 1.85rem;
+  padding: 0.3rem 0.7rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.ux1-quick-todo-btn:hover:not(:disabled) {
+  border-color: var(--accent-primary);
+}
+
+.ux1-quick-todo-btn:disabled {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 </style>

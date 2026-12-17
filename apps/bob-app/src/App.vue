@@ -1,6 +1,7 @@
 <script setup>
-import { onMounted, onUnmounted, provide, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { shouldShowDesktopWorkspacePanels } from './assistant-home-entry.mjs';
 import ScheduleView from './views/ScheduleView.vue';
 import WorkView from './views/WorkView.vue';
 import KnowledgeView from './views/KnowledgeView.vue';
@@ -70,7 +71,12 @@ const {
   startPolling,
   disposeChatSession,
   organizeSessionsViaAgent,
+  workspacePanelsOpen,
+  toggleWorkspacePanels,
 } = useChatSession(shell);
+
+const isMainAssistantView = computed(() => activeDrawer.value === 'chat' && !settingsOpen.value && !remoteConversation.value && (!sessionId.value || sessionId.value === assistantConversationId.value));
+const showDesktopWorkspacePanels = computed(() => shouldShowDesktopWorkspacePanels({ isCompact: layoutState.value.isCompact, activeDrawer: activeDrawer.value, settingsOpen: settingsOpen.value, isMainAssistant: isMainAssistantView.value, hasRemoteConversation: Boolean(remoteConversation.value), userExpanded: workspacePanelsOpen.value }));
 shell.organizeSessionsViaAgent = organizeSessionsViaAgent;
 shell.catalog = catalog;
 shell.projectList = projectList;
@@ -261,7 +267,8 @@ onUnmounted(() => {
                   : currentConversation
         }}
       </span>
-      <button v-if="activeDrawer === 'chat' && !settingsOpen && !remoteConversation && (messages?.length > 0)" type="button" class="mini-ghost-btn" :title="t('promoteToWorkBtn')" @click="promoteConversationToWork">
+      <button v-if="!layoutState.isCompact && isMainAssistantView" type="button" class="mini-ghost-btn" :aria-pressed="workspacePanelsOpen" :title="t(workspacePanelsOpen ? 'ux1HideWorkspaceBtn' : 'ux1OpenWorkspaceBtn')" @click="toggleWorkspacePanels">{{ t(workspacePanelsOpen ? 'ux1HideWorkspaceBtn' : 'ux1OpenWorkspaceBtn') }}</button>
+      <button v-if="activeDrawer === 'chat' && !settingsOpen && !remoteConversation && !isMainAssistantView && (messages?.length > 0)" type="button" class="mini-ghost-btn" :title="t('promoteToWorkBtn')" @click="promoteConversationToWork">
         {{ t('promoteToWorkBtn') }}
       </button>
       <button
@@ -353,8 +360,8 @@ onUnmounted(() => {
         </button>
       </nav>
 
-      <!-- Desktop Docked Conversation Sidebar in Chat Tab -->
-      <aside v-if="!layoutState.isCompact && activeDrawer === 'chat' && !settingsOpen" class="desktop-docked-sidebar" :aria-label="t('conversations')">
+      <!-- Desktop Docked Conversation Sidebar (Hidden by default on calm Main Assistant home) -->
+      <aside v-if="showDesktopWorkspacePanels" class="desktop-docked-sidebar" :aria-label="t('conversations')">
         <NavigationDrawer :docked="true" />
       </aside>
 
@@ -440,7 +447,7 @@ onUnmounted(() => {
       </div>
 
       <DesktopRightSidebar
-        v-if="!layoutState.isCompact && activeDrawer === 'chat' && !settingsOpen"
+        v-if="showDesktopWorkspacePanels"
         :schedules="personalOps.schedules"
         :inbox="inbox"
         @navigate="switchPrimaryDrawer"

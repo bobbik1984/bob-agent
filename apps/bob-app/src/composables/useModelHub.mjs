@@ -2,6 +2,7 @@ import { compactQuota } from './quota-display.mjs';
 import { computed, reactive, ref, onMounted, onUnmounted } from 'vue';
 import { isBobNodeRuntime } from '../http-bridge.mjs';
 import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
+import { resolveAssistantFirstStartup } from '../assistant-home-entry.mjs';
 import defaultRegistryData from '../assets/model_providers.json';
 import mobileModelsData from '../assets/mobile_models.json';
 
@@ -418,7 +419,19 @@ function applyModelHubSnapshot(snap, { preserveRemoteNodes = false } = {}) {
   }
   if (!preserveRemoteNodes && Array.isArray(snap.remoteNodes)) {
     modelHub.value.state.remote_nodes = snap.remoteNodes;
-    if(restoreRemoteSelection.value){restoreRemoteSelection.value=false;try{const saved=JSON.parse(localStorage.getItem('bob-active-remote')||'null');const node=snap.remoteNodes.find(n=>n.id===saved?.nodeId&&n.enabled!==false);if(node&&saved?.session?.id)remoteConversation.value={node,session:saved.session};}catch{}}
+    if (restoreRemoteSelection.value) {
+      restoreRemoteSelection.value = false;
+      try {
+        const savedRaw = localStorage.getItem('bob-active-remote');
+        const plan = resolveAssistantFirstStartup({
+          savedRemoteRaw: savedRaw,
+          remoteNodes: snap.remoteNodes,
+        });
+        if (plan.resumeTarget && ctx.resumeTarget) {
+          ctx.resumeTarget.value = plan.resumeTarget;
+        }
+      } catch {}
+    }
     const activeNode =
       snap.remoteNodes.find(n => n.enabled !== false && (n.hasToken || n.token)) ||
       snap.remoteNodes.find(n => n.enabled !== false);
