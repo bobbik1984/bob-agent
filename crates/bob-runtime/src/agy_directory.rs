@@ -296,6 +296,8 @@ pub fn run_local_probe(arg_str: &str, timeout_secs: u64) -> Result<Vec<u8>, &'st
     run_local_python(arg_str, timeout_secs, &source)
 }
 
+const MAX_PROBE_STDOUT_BYTES: usize = 24 * 1024 * 1024;
+
 fn run_local_python(arg_str: &str, timeout_secs: u64, source: &str) -> Result<Vec<u8>, &'static str> {
     // Pass arg_str on stdin (line 1 = base64(arg_str), remainder = Python source) instead of
     // embedding it in `-c` argv, which overflows Windows CreateProcessW's 32,767-char limit
@@ -336,7 +338,7 @@ fn run_local_python(arg_str: &str, timeout_secs: u64, source: &str) -> Result<Ve
     let stdout = child.stdout.take().ok_or("AGY_HOST_UNAVAILABLE")?;
     let reader = thread::spawn(move || {
         let mut b = Vec::new();
-        stdout.take(4 * 1024 * 1024 + 1).read_to_end(&mut b).map(|_| b)
+        stdout.take((MAX_PROBE_STDOUT_BYTES + 1) as u64).read_to_end(&mut b).map(|_| b)
     });
     let started = Instant::now();
     let success = loop {
@@ -356,7 +358,7 @@ fn run_local_python(arg_str: &str, timeout_secs: u64, source: &str) -> Result<Ve
         .join()
         .map_err(|_| "AGY_INDEX_UNAVAILABLE")?
         .map_err(|_| "AGY_INDEX_UNAVAILABLE")?;
-    if !success || b.len() > 4 * 1024 * 1024 {
+    if !success || b.len() > MAX_PROBE_STDOUT_BYTES {
         return Err("AGY_INDEX_UNAVAILABLE");
     }
     Ok(b)
@@ -422,7 +424,7 @@ fn run_host_python(ssh_target: &str, arg_str: &str, timeout_secs: u64, source: &
         let _=stdin.write_all(&stdin_payload);
     }
     let stdout=child.stdout.take().ok_or("AGY_HOST_UNAVAILABLE")?;
-    let reader=thread::spawn(move || { let mut b=Vec::new();stdout.take(4*1024*1024+1).read_to_end(&mut b).map(|_|b) });
+    let reader=thread::spawn(move || { let mut b=Vec::new();stdout.take((MAX_PROBE_STDOUT_BYTES+1) as u64).read_to_end(&mut b).map(|_|b) });
     let started=Instant::now();
     let success=loop {
         match child.try_wait() {
@@ -432,7 +434,7 @@ fn run_host_python(ssh_target: &str, arg_str: &str, timeout_secs: u64, source: &
         }
     };
     let b=reader.join().map_err(|_|"AGY_INDEX_UNAVAILABLE")?.map_err(|_|"AGY_INDEX_UNAVAILABLE")?;
-    if !success || b.len()>4*1024*1024 { return Err("AGY_INDEX_UNAVAILABLE") }
+    if !success || b.len()>MAX_PROBE_STDOUT_BYTES { return Err("AGY_INDEX_UNAVAILABLE") }
     Ok(b)
 }
 
@@ -856,7 +858,9 @@ pub fn native_cancel(data: &Path, connection: &str, session: &str, request: &str
 pub(crate) fn preview_host_timeout_secs(path: &str) -> u64 {
     let ext=Path::new(path).extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
     // Office 45s + pdfinfo 10s + page rasterization 40s + process overhead.
-    if ["pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"].contains(&ext.as_str()) {110} else {35}
+    if ["pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"].contains(&ext.as_str()) {110}
+    else if matches!(ext.as_str(), "html" | "htm") {45}
+    else {35}
 }
 
 pub fn preview_native_file(data: &Path, connection: &str, session: &str, path: &str, known: Option<&Value>) -> Result<Value, &'static str> {

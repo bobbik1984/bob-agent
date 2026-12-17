@@ -198,6 +198,12 @@ onUnmounted(() => {
   origin?.focus?.({preventScroll: true});
 });
 
+function formatOriginalSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${Math.ceil(n / 1024)} KB`;
+}
+
 async function downloadOriginal() {
   if (downloadingOriginal.value || !props.address) return;
   downloadingOriginal.value = true;
@@ -211,16 +217,19 @@ async function downloadOriginal() {
     }
     const bytes = Uint8Array.from(atob(orig.data), c => c.charCodeAt(0));
     if (bytes.length !== orig.bytes) throw Error('DSH_FILE_CHANGED');
-    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: imageTypes[orig.extension] || 'application/octet-stream' }));
+    const dlMime = orig.extension === 'html'
+      ? 'text/html;charset=utf-8'
+      : (imageTypes[orig.extension] || documentTypes[orig.extension] || 'application/octet-stream');
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: dlMime }));
     const link = globalThis.document.createElement('a');
     link.href = blobUrl;
-    link.download = a.path.split('/').pop() || `original.${orig.extension || 'png'}`;
+    link.download = a.path.split('/').pop() || `original.${orig.extension || 'bin'}`;
     globalThis.document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
   } catch (e) {
-    originalError.value = String(e.message || e).match(/DSH_[A-Z_]+/)?.[0] || 'DSH_PREVIEW_UNAVAILABLE';
+    originalError.value = String(e.message || e).match(/(?:DSH|HARNESS)_[A-Z_]+/)?.[0] || 'DSH_PREVIEW_UNAVAILABLE';
   } finally {
     downloadingOriginal.value = false;
   }
@@ -249,6 +258,12 @@ async function downloadOriginal() {
         <span>{{ isLandscape ? '横屏' : '竖屏' }}</span>
       </button>
       <span class="toolbar-spec-pill">{{ getViewportDimensions()?.width }} × {{ getViewportDimensions()?.height }}</span>
+    </div>
+    <div v-if="file?.preview_compressed" class="toolbar-group">
+      <span class="toolbar-spec-pill">{{ t('filePreviewHtmlCompressedNote', { count: file.compressed_images || 0, size: formatOriginalSize(file.original_bytes || 0) }) }}</span>
+      <button type="button" class="toolbar-btn" :disabled="downloadingOriginal" @click="downloadOriginal">
+        <span>{{ downloadingOriginal ? t('filePreviewDownloadingOriginal') : t('filePreviewDownloadOriginal') }}</span>
+      </button>
     </div>
     <div class="toolbar-group">
       <button type="button" class="toolbar-btn reload-btn" :title="t('viewportReload')" @click="reloadHtml">
@@ -292,7 +307,15 @@ async function downloadOriginal() {
   <p class="preview-status-line">{{ t(file?.from_cache ? 'filePreviewCached' : 'filePreviewCurrent') }}</p>
   <p v-if="file?.resources_unavailable?.length" role="status" class="preview-warning">{{ t('filePreviewResourcesPartial', {count: file.resources_unavailable.length}) }}</p>
   <p v-if="busy" role="status">{{ t('filePreviewLoading') }}</p>
-  <p v-if="error" role="alert" class="preview-error">{{ t(previewErrorKey(error)) }} · {{ formatPreviewErrorCode(error) }}</p>
+  <div v-if="error" role="alert" class="preview-error-box">
+    <p class="preview-error">{{ t(previewErrorKey(error)) }} · {{ formatPreviewErrorCode(error) }}</p>
+    <div v-if="error === 'DSH_FILE_TOO_LARGE'" class="preview-error-actions">
+      <button type="button" class="toolbar-btn" :disabled="downloadingOriginal" @click="downloadOriginal">
+        {{ downloadingOriginal ? t('filePreviewDownloadingOriginal') : t('filePreviewDownloadOriginal') }}
+      </button>
+      <span v-if="originalError" class="preview-error">{{ t(previewErrorKey(originalError)) }}</span>
+    </div>
+  </div>
 
   <template v-if="file && !error">
     <!-- Legacy compatibility button (hidden if inspector is active, but present for backward-compatibility) -->
@@ -573,8 +596,20 @@ header button {
 .preview-warning {
   color: var(--color-warning, #f59e0b);
 }
+.preview-error-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.preview-error-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .preview-error {
-  color: var(--color-error, #ef4444);
+  color: var(--color-error, var(--text-primary));
+  margin: 0;
 }
 footer {
   margin-top: 16px;

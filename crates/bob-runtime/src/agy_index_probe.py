@@ -812,7 +812,7 @@ def _native_file_references(message):
                         normalized.add(safe_decoded)
             except (ValueError,UnicodeError):pass
             continue
-        cleaned=reference.split('#',1)[0].split('?',1)[0]
+        cleaned=reference.split('#',1)[0]
         cleaned=re.sub(r':\d+(?::\d+)?$','',cleaned)
         safe_cleaned=_normalize_preview_path(cleaned)
         if safe_cleaned:normalized.add(safe_cleaned)
@@ -1239,6 +1239,116 @@ def _read_artifact_bytes(root,relative,limit=2*1024*1024):
     return data
 
 
+MAX_PREVIEW_OUTPUT_BYTES = 6 * 1024 * 1024
+MAX_HTML_TARGET_BYTES = 2 * 1024 * 1024
+MAX_HTML_READ_BYTES = 24 * 1024 * 1024
+MAX_IMAGE_READ_BYTES = 16 * 1024 * 1024
+MAX_ORIGINAL_READ_BYTES = 16 * 1024 * 1024
+MAX_HTML_BUNDLE_BUDGET = 4 * 1024 * 1024
+DEFAULT_READ_BYTES = 2 * 1024 * 1024
+
+_INLINE_DATA_IMAGE_RE = re.compile(
+    r'data:image/(png|jpeg|jpg|webp|bmp|gif);base64,([A-Za-z0-9+/=\r\n]+)',
+    re.IGNORECASE,
+)
+
+
+def _compress_html_preview(data, target_bytes=MAX_HTML_TARGET_BYTES, max_bytes=MAX_PREVIEW_OUTPUT_BYTES):
+    text = data.decode('utf-8', errors='replace')
+    matches = list(_INLINE_DATA_IMAGE_RE.finditer(text))
+    if not matches:
+        if len(data) <= max_bytes:
+            return data, None
+        raise ValueError('DSH_FILE_TOO_LARGE')
+
+    candidates = []
+    for m in matches:
+        clean_b64 = re.sub(r'\s+', '', m.group(2))
+        try:
+            raw = base64.b64decode(clean_b64, validate=False)
+        except Exception:
+            continue
+        if len(raw) >= 24 * 1024:
+            candidates.append((m.start(), m.end(), raw))
+
+    if not candidates:
+        if len(data) <= max_bytes:
+            return data, None
+        raise ValueError('DSH_FILE_TOO_LARGE')
+
+    try:
+        import io
+        from PIL import Image
+    except ImportError:
+        if len(data) <= max_bytes:
+            return data, None
+        raise ValueError('DSH_FILE_TOO_LARGE')
+
+    resample = Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS
+    ladder = ((1280, 82), (1024, 72), (800, 62), (640, 50))
+    best_bytes = None
+    best_replaced = 0
+
+    for max_dim, quality in ladder:
+        parts = []
+        pos = 0
+        replaced = 0
+        for start, end, raw in candidates:
+            replacement = None
+            try:
+                with Image.open(io.BytesIO(raw)) as img:
+                    if getattr(img, 'is_animated', False) or getattr(img, 'n_frames', 1) > 1:
+                        img = None
+                    if img is not None:
+                        work = img.copy()
+                        work.thumbnail((max_dim, max_dim), resample)
+                        if work.mode not in ('RGB', 'RGBA', 'L'):
+                            work = work.convert('RGBA' if 'A' in work.getbands() else 'RGB')
+                        for fmt, fmt_mime in (('WEBP', 'image/webp'), ('JPEG', 'image/jpeg')):
+                            try:
+                                target = work.convert('RGB') if fmt == 'JPEG' and work.mode != 'RGB' else work
+                                buf = io.BytesIO()
+                                save_kw = {'format': fmt, 'quality': quality}
+                                if fmt == 'WEBP':
+                                    save_kw['method'] = 4
+                                else:
+                                    save_kw['optimize'] = True
+                                target.save(buf, **save_kw)
+                                cand = buf.getvalue()
+                                if len(cand) < len(raw):
+                                    replacement = f'data:{fmt_mime};base64,{base64.b64encode(cand).decode("ascii")}'
+                                    break
+                            except Exception:
+                                continue
+            except Exception:
+                replacement = None
+            if replacement is not None:
+                parts.append(text[pos:start])
+                parts.append(replacement)
+                pos = end
+                replaced += 1
+        parts.append(text[pos:])
+        rebuilt_bytes = ''.join(parts).encode('utf-8')
+        if replaced > 0 and (best_bytes is None or len(rebuilt_bytes) < len(best_bytes)):
+            best_bytes = rebuilt_bytes
+            best_replaced = replaced
+        if best_bytes is not None and len(best_bytes) <= target_bytes:
+            break
+
+    if best_bytes is not None and best_replaced > 0 and len(best_bytes) < len(data):
+        if len(best_bytes) > max_bytes:
+            raise ValueError('DSH_FILE_TOO_LARGE')
+        return best_bytes, {
+            'preview_compressed': True,
+            'original_bytes': len(data),
+            'compressed_images': best_replaced,
+        }
+
+    if len(data) <= max_bytes:
+        return data, None
+    raise ValueError('DSH_FILE_TOO_LARGE')
+
+
 def _html_resource_bundle(root,relative,source,budget):
     from html.parser import HTMLParser
     from urllib.parse import urlsplit
@@ -1249,10 +1359,16 @@ def _html_resource_bundle(root,relative,source,budget):
         def handle_starttag(self,tag,attrs):
             attrs=dict(attrs)
             key='src' if tag in ('img','script') else 'href' if tag=='link' and attrs.get('rel')=='stylesheet' else None
-            if key and attrs.get(key) and attrs[key] not in self.urls:self.urls.append(attrs[key])
+            val=attrs.get(key)
+            if val and not str(val).lstrip().lower().startswith('data:') and val not in self.urls:self.urls.append(val)
     parser=Resources();parser.feed(source)
+    urls=parser.urls[:48]
+    image_exts={'.png','.jpg','.jpeg','.webp'}
+    remaining_images=sum(1 for u in urls if Path(urlsplit(u).path).suffix.lower() in image_exts)
     resources=[];omitted=[]
-    for url in parser.urls[:24]:
+    for url in urls:
+        is_img_url=Path(urlsplit(url).path).suffix.lower() in image_exts
+        counted_img=False
         try:
             parts=urlsplit(url)
             if parts.scheme or parts.netloc or parts.query or parts.fragment or '%' in url or '\\' in url:
@@ -1266,20 +1382,38 @@ def _html_resource_bundle(root,relative,source,budget):
             raw=_read_artifact_bytes(root,child,16*1024*1024 if mime.startswith('image/') else 256*1024)
             original_hash=hashlib.sha256(raw).hexdigest();thumbnail=False
             if mime.startswith('image/'):
+                per_img_cap=max(96*1024,budget//max(1,remaining_images))
+                soft_limit=min(budget,per_img_cap)
+                if is_img_url:
+                    remaining_images=max(0,remaining_images-1)
+                    counted_img=True
                 try:
                     from PIL import Image
+                    resample = Image.Resampling.LANCZOS if hasattr(Image, 'Resampling') else Image.LANCZOS
                     with Image.open(BytesIO(raw)) as im:
                         if im.width*im.height>24000000:raise ValueError('DSH_FILE_TOO_LARGE')
-                        im.thumbnail((1280,1280));out=BytesIO();im.convert('RGB').save(out,format='JPEG',quality=82)
-                        raw=out.getvalue();mime='image/jpeg';thumbnail=True
+                        best_raw=None
+                        for max_dim,q in ((1280,82),(1024,72),(800,62),(640,50)):
+                            work=im.copy()
+                            work.thumbnail((max_dim,max_dim),resample)
+                            out=BytesIO()
+                            work.convert('RGB').save(out,format='JPEG',quality=q,optimize=True)
+                            cand=out.getvalue()
+                            if best_raw is None or len(cand)<len(best_raw):
+                                best_raw=cand
+                            if len(cand)<=soft_limit:
+                                break
+                        raw=best_raw;mime='image/jpeg';thumbnail=True
                 except ImportError:
                     if len(raw)>256*1024:raise ValueError('DSH_IMAGE_RENDERER_UNAVAILABLE')
             if len(raw)>budget:raise ValueError('DSH_FILE_TOO_LARGE')
             budget-=len(raw)
             resources.append({'url':url,'mime':mime,'data':base64.b64encode(raw).decode('ascii'),'bytes':len(raw),'source_sha256':original_hash,'thumbnail':thumbnail})
         except (ValueError,OSError) as exc:
+            if is_img_url and not counted_img and remaining_images>0:
+                remaining_images-=1
             omitted.append({'url':url,'code':str(exc) if isinstance(exc,ValueError) and str(exc).startswith('DSH_') else 'DSH_FILE_UNAVAILABLE'})
-    omitted.extend({'url':u,'code':'DSH_RESOURCE_LIMIT'} for u in parser.urls[24:])
+    omitted.extend({'url':u,'code':'DSH_RESOURCE_LIMIT'} for u in parser.urls[48:])
     return resources,omitted
 
 def _document_preview(data, extension, budget=2*1024*1024):
@@ -1427,12 +1561,19 @@ def preview_native_file(cfg):
     else:
         if requested not in refs and relative.as_posix() not in refs and str(root/relative) not in refs:
             raise ValueError('DSH_FILE_NOT_REFERENCED')
-    byte_limit = 8 * 1024 * 1024 if ext in ('png', 'jpg', 'jpeg', 'webp') else 2 * 1024 * 1024
+    known=cfg.get('known') or {}
+    want_original = bool(cfg.get('original') or known.get('original'))
+    if want_original:
+        byte_limit = MAX_ORIGINAL_READ_BYTES
+    elif ext in ('png', 'jpg', 'jpeg', 'webp'):
+        byte_limit = MAX_IMAGE_READ_BYTES
+    elif ext == 'html':
+        byte_limit = MAX_HTML_READ_BYTES
+    else:
+        byte_limit = DEFAULT_READ_BYTES
     data = _read_artifact_bytes(root, relative, limit=byte_limit)
     digest=hashlib.sha256(data).hexdigest()
     result={'path':requested,'session_id':sid,'extension':ext,'bytes':len(data),'version':digest,'sha256':digest,'source':'current_workspace'}
-    known=cfg.get('known') or {}
-    want_original = bool(cfg.get('original') or known.get('original'))
     if ext in ('png', 'jpg', 'jpeg', 'webp') and not want_original:
         preview_data, preview_meta = _make_image_preview(data, ext)
         if preview_meta:
@@ -1440,10 +1581,20 @@ def preview_native_file(cfg):
             result['bytes'] = len(preview_data)
             result['version'] = hashlib.sha256((digest + ':preview-v1').encode()).hexdigest()
             data = preview_data
-    if ext=='html':
-        resources,omitted=_html_resource_bundle(root,relative,data.decode('utf-8'),2*1024*1024-len(data))
+    if ext=='html' and not want_original:
+        if len(data) > MAX_HTML_TARGET_BYTES:
+            preview_data, preview_meta = _compress_html_preview(data)
+            if preview_meta:
+                result.update(preview_meta)
+                result['bytes'] = len(preview_data)
+                data = preview_data
+        if len(data) > MAX_PREVIEW_OUTPUT_BYTES:
+            raise ValueError('DSH_FILE_TOO_LARGE')
+        bundle_budget = min(MAX_HTML_BUNDLE_BUDGET, max(0, MAX_PREVIEW_OUTPUT_BYTES - len(data)))
+        resources,omitted=_html_resource_bundle(root,relative,data.decode('utf-8', errors='replace'),bundle_budget)
         result['resources']=resources;result['resources_unavailable']=omitted
-        result['version']=hashlib.sha256((digest+json.dumps([(x['url'],x['source_sha256']) for x in resources])+json.dumps(omitted)).encode()).hexdigest()
+        html_tag=':html-preview-v1' if result.get('preview_compressed') else ''
+        result['version']=hashlib.sha256((digest+html_tag+json.dumps([(x['url'],x['source_sha256']) for x in resources])+json.dumps(omitted)).encode()).hexdigest()
     if ext in ('pdf','docx','xlsx','pptx','doc','xls','ppt','odt','ods','odp'):
         result['version']=hashlib.sha256((digest+':local-pdf-pages-v1').encode()).hexdigest()
         if known.get('version')==result['version'] and known.get('bytes')==len(data):

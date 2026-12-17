@@ -1,7 +1,7 @@
 import {readingCache,readingKey,singleFlight} from './reading-cache.mjs';
 export function createPersistentPreviewCache(fetchFile,{store=readingCache,now=()=>Date.now()}={}){
  const key=a=>readingKey(a.connectionId,'file',a.endpoint||'',a.sessionId,JSON.stringify([a.path,a.messageSequence??null]));
- function validate(f,a){if(f.connection_id!==a.connectionId||f.session_id!==a.sessionId||f.path!==a.path)throw Error('DSH_IDENTITY_MISMATCH');if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>2*1024*1024)throw Error('DSH_FILE_TOO_LARGE')}
+ function validate(f,a){if(f.connection_id!==a.connectionId||f.session_id!==a.sessionId||f.path!==a.path)throw Error('DSH_IDENTITY_MISMATCH');if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>6*1024*1024)throw Error('DSH_FILE_TOO_LARGE')}
  return {
   async peek(a){return (await store.get(key(a)))?.file||null},
   async get(a,{force=false}={}){return singleFlight(key(a),async()=>{const revision=store.revision();const saved=await store.get(key(a));

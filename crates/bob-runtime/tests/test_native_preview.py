@@ -57,8 +57,62 @@ class NativePreviewTests(unittest.TestCase):
   os.mkfifo(self.root/'docs/pipe.txt');self.page['messages'][0]['text']='[pipe](docs/pipe.txt)'
   with self.assertRaisesRegex(ValueError,'PATH_REJECTED'):p.preview_native_file(dict(self.cfg,path='docs/pipe.txt'))
  def test_size_budget(self):
-  (self.root/'docs/view.html').write_bytes(b'x'*(2*1024*1024+1))
+  (self.root/'docs/big.txt').write_bytes(b'x'*(2*1024*1024+1))
+  self.page['messages'][0]['text']='[Big](docs/big.txt)'
+  with self.assertRaisesRegex(ValueError,'TOO_LARGE'):p.preview_native_file(dict(self.cfg,path='docs/big.txt'))
+  (self.root/'docs/view.html').write_bytes(b'<p>' + b'x'*(6*1024*1024) + b'</p>')
+  self.page['messages'][0]['text']='[Review](docs/view.html)'
   with self.assertRaisesRegex(ValueError,'TOO_LARGE'):p.preview_native_file(self.cfg)
+ def test_html_inline_base64_images_compressed_for_preview(self):
+  try:
+   from PIL import Image
+  except ImportError:
+   self.skipTest('Pillow missing')
+  import io, random
+  rng = random.Random(42)
+  raw_pixels = bytes(rng.getrandbits(8) for _ in range(1200 * 900 * 3))
+  im = Image.frombytes('RGB', (1200, 900), raw_pixels)
+  buf = io.BytesIO()
+  im.save(buf, format='PNG')
+  img_b64 = base64.b64encode(buf.getvalue()).decode('ascii')
+  html = f'<!doctype html><html><body><img src="data:image/png;base64,{img_b64}"></body></html>'
+  self.assertGreater(len(html.encode('utf-8')), 2 * 1024 * 1024)
+  (self.root/'docs/offline.html').write_text(html, encoding='utf-8')
+  self.page['messages'][0]['text']='[Offline](docs/offline.html)'
+  cfg = dict(self.cfg, path='docs/offline.html')
+  res = p.preview_native_file(cfg)
+  self.assertTrue(res.get('preview_compressed'))
+  self.assertEqual(res.get('compressed_images'), 1)
+  self.assertGreater(res['original_bytes'], 2 * 1024 * 1024)
+  self.assertLessEqual(res['bytes'], 2 * 1024 * 1024)
+  self.assertEqual(res['resources_unavailable'], [])
+  self.assertIn('data:image/', base64.b64decode(res['data']).decode('utf-8'))
+  cached = p.preview_native_file(dict(cfg, known={'version': res['version'], 'bytes': res['bytes']}))
+  self.assertTrue(cached.get('not_modified'))
+  orig = p.preview_native_file(dict(cfg, original=True))
+  self.assertFalse(orig.get('preview_compressed', False))
+  self.assertEqual(base64.b64decode(orig['data']).decode('utf-8'), html)
+ def test_html_resource_bundle_adaptive_compression(self):
+  try:
+   from PIL import Image
+  except ImportError:
+   self.skipTest('Pillow missing')
+  import io, random
+  rng = random.Random(7)
+  tags = []
+  for idx in range(6):
+   raw_pixels = bytes(rng.getrandbits(8) for _ in range(900 * 600 * 3))
+   im = Image.frombytes('RGB', (900, 600), raw_pixels)
+   buf = io.BytesIO()
+   im.save(buf, format='PNG')
+   (self.root/f'docs/img{idx}.png').write_bytes(buf.getvalue())
+   tags.append(f'<img src="img{idx}.png">')
+  html = '<!doctype html>' + ''.join(tags)
+  (self.root/'docs/gallery.html').write_text(html, encoding='utf-8')
+  self.page['messages'][0]['text']='[Gallery](docs/gallery.html)'
+  res = p.preview_native_file(dict(self.cfg, path='docs/gallery.html'))
+  self.assertEqual(len(res['resources']), 6)
+  self.assertEqual(res['resources_unavailable'], [])
  def test_html_resources_relative_parent_and_content_version(self):
   (self.root/'shared').mkdir();(self.root/'shared/app.js').write_text('document.title="Review"',encoding='utf-8')
   (self.root/'docs/view.html').write_text('<script src="../shared/app.js"></script>',encoding='utf-8')

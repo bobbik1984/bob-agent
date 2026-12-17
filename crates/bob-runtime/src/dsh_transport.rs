@@ -454,7 +454,14 @@ impl DshClient {
   let (resolved,stat)=found.ok_or("DSH_FILE_NOT_FOUND")?;
   let expected=format!("{}/{}",root.trim_end_matches('/'),resolved);
   let args=json!({"workspaceFileScopeId":address.session_id,"path":resolved});
-  let size=stat["bytes"].as_u64().filter(|n|*n<=2*1024*1024).ok_or("DSH_FILE_TOO_LARGE")?;
+  let max_size: u64 = if ext == "html" {
+   6 * 1024 * 1024
+  } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+   8 * 1024 * 1024
+  } else {
+   2 * 1024 * 1024
+  };
+  let size=stat["bytes"].as_u64().filter(|n|*n<=max_size).ok_or("DSH_FILE_TOO_LARGE")?;
   let document=["pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"].contains(&ext.as_str());
   let version=if document {json!(format!("document-v1:{}",stat["version"]))} else {stat["version"].clone()};
   if known.is_some_and(|k| !stat["version"].is_null() && k["resolved_path"]==resolved && k["version"]==version && k["bytes"]==stat["bytes"]) {
@@ -465,7 +472,7 @@ impl DshClient {
   let response=self.http.get(url).header("Cookie",&self.cookie).timeout(Duration::from_secs(30)).send().map_err(|e|if e.is_timeout(){"DSH_FILE_TIMEOUT"}else{"DSH_FILE_UNAVAILABLE"})?;
   if !response.status().is_success(){return Err(match response.status().as_u16(){404=>"DSH_FILE_NOT_FOUND",413=>"DSH_FILE_TOO_LARGE",_=>"DSH_FILE_UNAVAILABLE"});}
   let mut bytes=Vec::new();
-  response.take(2*1024*1024+1).read_to_end(&mut bytes).map_err(|_|"DSH_FILE_UNAVAILABLE")?;
+  response.take(max_size+1).read_to_end(&mut bytes).map_err(|_|"DSH_FILE_UNAVAILABLE")?;
   if bytes.len() as u64!=size {return Err("DSH_FILE_CHANGED");}
   let after=self.rpc("workspaceFiles/stat",args)?;
   if after["absolutePath"]!=stat["absolutePath"] || after["version"]!=stat["version"] || after["bytes"]!=stat["bytes"] {return Err("DSH_FILE_CHANGED");}

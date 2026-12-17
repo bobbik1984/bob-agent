@@ -591,6 +591,7 @@
   "filePreviewDownloadOriginal": "Download original",
   "filePreviewDownloadingOriginal": "Fetching original...",
   "filePreviewCompressedNote": "Compressed preview (original {width}×{height} · {size} KB)",
+  "filePreviewHtmlCompressedNote": "Auto-compressed {count} embedded images (original {size})",
   "filePreviewActual": "Actual size",
   "filePreviewFit": "Fit to screen",
   "dshLoadOlder": "Load earlier messages",
