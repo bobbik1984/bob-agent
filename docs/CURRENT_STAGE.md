@@ -87,6 +87,7 @@
 0. **`WP-UX1` · 主 Agent 首屏极简入口与自然语言直录待办**（**已完成离线代码实现与 326 项前端测试，待实机交互试用**：[离线验收证据](evidence/2026-12-17-wp-ux1-assistant-home-entry.md)）：
    - 将打开 Bob 后的默认首屏收拢为直接面向主助理的自然语言交互入口（靠近极简助手直达体验），桌面端主助理默认折叠左右工作区边栏（可按需顶栏切换，切换至工程/远端会话自动展开），支持一句自然语言/想法即时落盘为待办及一键撤销。
    - 不与 `WP-U1` 私有文件数据库自动耦合；独立完成 Codex 只读审查闭环，桌面/移动端 WebView 点击体感待与 `WP-U1` 合并试用。
+   - **延伸 `WP-UX2` · 无边框桌面外壳、悬浮会话切换与单列可拖拽项目工作区**（**已完成离线实现、Rust/Node 测试及 Codex 审查闭环**：[离线验收证据](evidence/2026-12-17-wp-ux2-desktop-shell-and-projects.md)）：桌面无边框一体化顶栏 + 2 步桌面欢迎流、顶栏标题悬浮 `<SessionSwitcherPopover />`（含重命名/删除与远端节点发现）、单列手风琴 `WorkView` 与跨项目指针拖拽/下拉改绑（`move_conversation_to_project`）。
 1. **`WP-E2` 白领办公文档深度处理与高频 IM 触达**（依赖 `WP-E1` 稳定）：
    - `crates/bob-runtime/src/doc_tools.rs`：纯 Rust 解析 **`.pdf` / `.xlsx` / `.docx` / `.csv`** 并生成格式化 `.xlsx` / `.md` / HTML 报告（零外部 Office/Python/Node 依赖），结果入 `ArtifactVersion` 直通 `<ArtifactRevisionReview />` 做 `V1→V2` 批注修订。
    - `crates/bob-node/src/channels/`：基于 `Source / Trigger / Thread / Outbox` 幂等模型落地标准化 **`ChannelAdapter`**（飞书 / Telegram / 官方微信桥增强），IM 内严禁明文收发网站密码或验证码。

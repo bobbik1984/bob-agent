@@ -198,6 +198,13 @@ F2/F5：`crates/bob-runtime/src/dsh_session.rs`负责原生身份/历史投影�
 - `apps/bob-app/src/composables/usePersonalOps.mjs` · `useChatSession.mjs` · `useModelHub.mjs`：主助理一键恢复（`resumeLastWorkSession`）、`captureQuickTodoFromComposer` / `undoQuickTodoFromComposer`（显式前缀无条件消费 + `draftMutationEpoch` 草稿竞态与防复活持久化）及 `send({ directText })` 起步提示隔离。
 - `apps/bob-app/src/App.vue` · `components/PrimaryChatPane.vue`：主助理桌面工作区侧栏默认折叠与顶栏切换、恢复横幅、底部「记待办」按钮（带附件禁用）与即时撤销回执、静默待办统计及起步芯片。
 
+### WP-UX2 无边框桌面外壳、悬浮会话切换与单列项目工作区
+
+- `apps/bob-app/src-tauri/tauri.conf.json` · `capabilities/default.json` · `src/lib.rs`：启用桌面 `decorations: false` + `shadow: true`（保留默认原生 `dragDropEnabled`）及窗口控制权限，新增 `app_conversation_move` Tauri 命令。
+- `crates/bob-kernel/src/catalog.rs` · `crates/bob-node/src/lib.rs`：新增 `move_conversation_to_project` 与 RPC `"app_conversation_move"`，事务内更新会话所属项目并拒绝对 `assistant:*` 或非法目标 ID 操作。
+- `apps/bob-app/src/desktop-window-controls.mjs` · `components/DesktopWindowControls.vue` · `components/DesktopWelcomeOverlay.vue`：桌面端自绘三键与顶栏拖拽（模块级引用计数维护 `is-desktop-frameless`）及严格核验保存确认的 2 步桌面欢迎流。
+- `apps/bob-app/src/components/SessionSwitcherPopover.vue` · `views/WorkView.vue`：顶栏标题触发的悬浮会话切换器（含快速列表重命名/删除及内嵌 `ConversationDirectory` 远端节点发现），以及单列手风琴展开 + Pointer Events 跨项目拖拽/一键改绑工作区。
+
 <a id="file-intake-map"></a>
 
 ## 文件收件相关的既有代码（BOB-D-022）
