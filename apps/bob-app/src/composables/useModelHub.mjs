@@ -522,23 +522,22 @@ async function loadModelHub() {
 
 async function saveProviderKey(providerId) {
   const rawKey = (keyInputs[providerId] || '').trim();
-  if (!rawKey || providerBusy.value) return;
+  if (!rawKey || providerBusy.value) return false;
   providerBusy.value = true;
   try {
     if (available && kernelBridge.providerKeySet) {
-      const snap = await kernelBridge
-        .providerKeySet(providerId, rawKey, false)
-        .catch(() => null);
-      if (snap) {
-        applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
-      } else {
-        modelHub.value.configured_keys[providerId] = true;
-      }
+      const snap = await kernelBridge.providerKeySet(providerId, rawKey, false);
+      if (!snap) throw new Error('KEY_SAVE_UNCONFIRMED');
+      applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
     } else {
       modelHub.value.configured_keys[providerId] = true;
     }
     keyInputs[providerId] = '';
     await reload();
+    return Boolean(modelHub.value?.configured_keys?.[providerId]);
+  } catch {
+    fault.value = 'ux2WelcomeSaveError';
+    return false;
   } finally {
     providerBusy.value = false;
   }
@@ -590,7 +589,7 @@ async function selectRoleModel(roleKey, providerObj, modelObj) {
     fault.value = null;
   } catch {
     fault.value = 'modelSelectionSaveFailed';
-    return;
+    return false;
   }
   if (roleKey === 'main') {
     assistantAutoRouting.value = false;
@@ -600,6 +599,7 @@ async function selectRoleModel(roleKey, providerObj, modelObj) {
   quickSwitcherOpen.value = false;
   quickSwitcherSearchQuery.value = '';
   await reload();
+  return true;
 }
 
 async function discoverLatestModels(providerId = null) {

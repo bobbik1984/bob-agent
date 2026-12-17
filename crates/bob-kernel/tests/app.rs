@@ -88,3 +88,35 @@ fn conversation_rename_preserves_project_and_history() {
     assert!(app.rename_conversation("assistant:local", "Cannot Rename Assistant", 5).is_err());
     assert!(app.rename_conversation("missing-conv", "No Such Conv", 5).is_err());
 }
+
+#[test]
+fn move_conversation_to_project_updates_assignment_and_guards_assistant() {
+    let d = tempfile::tempdir().unwrap();
+    let mut app = LocalApp::open(&d.path().join("app.sqlite")).unwrap();
+    app.create_project("proj-a", "Project A", 1).unwrap();
+    app.create_project("proj-b", "Project B", 2).unwrap();
+    app.upsert_formal_project("proj-arch", "Archived Project", "archived", 2, 2).unwrap();
+    app.create_conversation("conv-m1", Some("proj-a"), "Movable Session", 3).unwrap();
+    app.accept("req-m1", "msg-m1", "conv-m1", "preserve history".into(), 4).unwrap();
+    app.assistant_conversation(5).unwrap();
+
+    let snap = app.move_conversation_to_project("conv-m1", Some("proj-b"), 6).unwrap();
+    let moved = snap.conversations.iter().find(|c| c.id == "conv-m1").unwrap();
+    assert_eq!(moved.project_id.as_deref(), Some("proj-b"));
+    assert_eq!(moved.project_title.as_deref(), Some("Project B"));
+    assert_eq!(moved.message_count, 1);
+    assert_eq!(app.history("conv-m1").unwrap().len(), 1);
+
+    let snap_unassigned = app.move_conversation_to_project("conv-m1", None, 7).unwrap();
+    let unassigned = snap_unassigned.conversations.iter().find(|c| c.id == "conv-m1").unwrap();
+    assert_eq!(unassigned.project_id, None);
+    assert_eq!(unassigned.project_title, None);
+
+    assert!(app.move_conversation_to_project("assistant:local", Some("proj-a"), 8).is_err());
+    assert!(app.move_conversation_to_project("missing-conv", Some("proj-a"), 8).is_err());
+    assert!(app.move_conversation_to_project("conv-m1", Some("missing-proj"), 8).is_err());
+    assert!(app.move_conversation_to_project("conv-m1", Some("proj-arch"), 8).is_err());
+    assert!(app.move_conversation_to_project("conv-m1", Some(""), 8).is_err());
+    assert!(app.move_conversation_to_project("conv-m1", Some("local-project:x"), 8).is_err());
+    assert!(app.move_conversation_to_project("conv-m1", Some("direct-project:x"), 8).is_err());
+}

@@ -123,6 +123,8 @@ export function createKernelBridge(invoke, isAvailable) {
       call('app_conversation_delete', { conversationId }),
     renameConversation: (conversationId, title) =>
       call('app_conversation_rename', { conversationId, title }),
+    moveConversation: (conversationId, projectId) =>
+      call('app_conversation_move', { conversationId, projectId: projectId ?? null }),
     remoteSessionTitles: () =>
       call('app_conversation_remote_titles', {}),
     setRemoteSessionTitle: (targetConnectionId, sessionId, title) =>

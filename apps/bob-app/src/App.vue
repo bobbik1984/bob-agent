@@ -11,6 +11,9 @@ import PrimaryChatPane from './components/PrimaryChatPane.vue';
 import QuickNoteOverlay from './components/QuickNoteOverlay.vue';
 import SidebarCreateForm from './components/SidebarCreateForm.vue';
 import MobileSecurityGate from './components/MobileSecurityGate.vue';
+import DesktopWindowControls from './components/DesktopWindowControls.vue';
+import DesktopWelcomeOverlay from './components/DesktopWelcomeOverlay.vue';
+import SessionSwitcherPopover from './components/SessionSwitcherPopover.vue';
 import { bindViewport } from './viewport.mjs';
 import { getProviderLogo } from './layout-mode.mjs';
 import brandLogo from './assets/bob-logo.svg';
@@ -21,7 +24,6 @@ import { useModelHub } from './composables/useModelHub.mjs';
 import { usePersonalOps } from './composables/usePersonalOps.mjs';
 import { useQuickNote } from './composables/useQuickNote.mjs';
 import InboxView from './views/InboxView.vue';
-import DesktopRightSidebar from './components/DesktopRightSidebar.vue';
 import { useInbox } from './composables/useInbox.mjs';
 import { useJarvisHome } from './composables/useJarvisHome.mjs';
 import { useMobileSecurityLock } from './composables/useMobileSecurityLock.mjs';
@@ -73,6 +75,7 @@ const {
   organizeSessionsViaAgent,
   workspacePanelsOpen,
   toggleWorkspacePanels,
+  moveLocalConversation,
 } = useChatSession(shell);
 
 const isMainAssistantView = computed(() => activeDrawer.value === 'chat' && !settingsOpen.value && !remoteConversation.value && (!sessionId.value || sessionId.value === assistantConversationId.value));
@@ -248,9 +251,15 @@ onUnmounted(() => {
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         <span v-if="totalUnreadCount > 0" class="unread-dot" aria-hidden="true"></span>
       </button>
-      <button v-if="activeDrawer === 'chat' && !settingsOpen && remoteConversation" type="button" class="page-name page-name-trigger" :aria-expanded="remoteSessionConfigOpen" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
-        <span class="page-name-trigger-row"><span class="page-name-main">{{ remoteSessionTitleOverride || remoteConversation.session.title }}</span><svg class="page-name-chevron" :class="{ open: remoteSessionConfigOpen }" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></span>
-        <small v-if="remoteSessionSubtitle" class="page-name-sub">{{ remoteSessionSubtitle }}</small>
+      <template v-if="activeDrawer === 'chat' && !settingsOpen && remoteConversation">
+        <button type="button" class="page-name page-name-trigger" :aria-expanded="remoteSessionConfigOpen" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
+          <span class="page-name-trigger-row"><span class="page-name-main">{{ remoteSessionTitleOverride || remoteConversation.session.title }}</span><svg class="page-name-chevron" :class="{ open: remoteSessionConfigOpen }" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></span>
+          <small v-if="remoteSessionSubtitle" class="page-name-sub">{{ remoteSessionSubtitle }}</small>
+        </button>
+        <button v-if="!layoutState.isCompact" type="button" class="mini-ghost-btn" :aria-pressed="workspacePanelsOpen" :title="t('ux1OpenWorkspaceBtn')" @click="toggleWorkspacePanels">{{ t('ux1OpenWorkspaceBtn') }}</button>
+      </template>
+      <button v-else-if="!layoutState.isCompact && activeDrawer === 'chat' && !settingsOpen" type="button" class="page-name page-name-trigger" :aria-expanded="workspacePanelsOpen" :title="t('ux1OpenWorkspaceBtn')" @click="toggleWorkspacePanels">
+        <span class="page-name-trigger-row"><span class="page-name-main">{{ currentConversation }}</span><svg class="page-name-chevron" :class="{ open: workspacePanelsOpen }" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></span>
       </button>
       <span v-else class="page-name">
         {{
@@ -267,10 +276,6 @@ onUnmounted(() => {
                   : currentConversation
         }}
       </span>
-      <button v-if="!layoutState.isCompact && isMainAssistantView" type="button" class="mini-ghost-btn" :aria-pressed="workspacePanelsOpen" :title="t(workspacePanelsOpen ? 'ux1HideWorkspaceBtn' : 'ux1OpenWorkspaceBtn')" @click="toggleWorkspacePanels">{{ t(workspacePanelsOpen ? 'ux1HideWorkspaceBtn' : 'ux1OpenWorkspaceBtn') }}</button>
-      <button v-if="activeDrawer === 'chat' && !settingsOpen && !remoteConversation && !isMainAssistantView && (messages?.length > 0)" type="button" class="mini-ghost-btn" :title="t('promoteToWorkBtn')" @click="promoteConversationToWork">
-        {{ t('promoteToWorkBtn') }}
-      </button>
       <button
         type="button"
         class="device-indicator"
@@ -302,6 +307,7 @@ onUnmounted(() => {
         <div class="conversation-menu-panel">
           <button type="button" class="conversation-menu-action" @click="immersive = !immersive; $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>{{ t(immersive ? 'exitImmersive' : 'enterImmersive') }}</button>
           <button type="button" class="conversation-menu-action" @click="settingsOpen = true; $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>{{ t('settings') }}</button>
+          <button v-if="activeDrawer === 'chat' && !remoteConversation && !isMainAssistantView && (messages?.length > 0)" type="button" class="conversation-menu-action" @click="promoteConversationToWork(); $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>{{ t('promoteToWorkBtn') }}</button>
           <button v-if="activeDrawer === 'chat' && !remoteConversation && (!sessionId || sessionId === assistantConversationId)" type="button" class="conversation-menu-action" @click="jarvisHome.widgetSheetOpen.value = !jarvisHome.widgetSheetOpen.value; jarvisHome.editingWidgets.value = jarvisHome.widgetSheetOpen.value; $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>{{ t(jarvisHome.widgetSheetOpen.value ? 'jarvisCloseWidgetsSheet' : 'jarvisCustomizeWidgets') }}</button>
           <div class="conversation-menu-divider" role="separator"></div>
           <div class="quota-sub-section" :aria-label="t('quotaSubscription')">
@@ -331,6 +337,7 @@ onUnmounted(() => {
 
         </div>
       </details>
+      <DesktopWindowControls />
     </header>
 
     <div v-if="!securityLock.isBlocked.value" class="app-body-container">
@@ -339,6 +346,10 @@ onUnmounted(() => {
         <button type="button" class="rail-item" :class="{ on: activeDrawer === 'chat' && !settingsOpen }" :title="t('navChat')" @click="switchPrimaryDrawer('chat')">
           <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
           <span>{{ t('navChat') }}</span>
+        </button>
+        <button type="button" class="rail-item" :class="{ on: activeDrawer === 'work' && !settingsOpen }" :title="t('navWork')" @click="switchPrimaryDrawer('work')">
+          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>
+          <span>{{ t('navWork') }}</span>
         </button>
         <button type="button" class="rail-item" :class="{ on: activeDrawer === 'schedule' && !settingsOpen }" :title="t('navSchedule')" @click="switchPrimaryDrawer('schedule')">
           <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></svg>
@@ -359,11 +370,6 @@ onUnmounted(() => {
           <span>{{ t('navSettings') }}</span>
         </button>
       </nav>
-
-      <!-- Desktop Docked Conversation Sidebar (Hidden by default on calm Main Assistant home) -->
-      <aside v-if="showDesktopWorkspacePanels" class="desktop-docked-sidebar" :aria-label="t('conversations')">
-        <NavigationDrawer :docked="true" />
-      </aside>
 
       <!-- Main Content Views -->
       <div class="app-content-area">
@@ -403,7 +409,9 @@ onUnmounted(() => {
           :online-state="onlineState"
           :remote-nodes="modelHub.state.remote_nodes || []"
           :paired-online="deviceOnline"
+          :move-conversation="moveLocalConversation"
           @open-conversation="handleWorkOpenConversation"
+          @move-conversation="({ conversationId, projectId }) => moveLocalConversation(conversationId, projectId)"
           @create-project="handleWorkCreateProject"
           @create-conversation="handleWorkCreateConversation"
           @open-settings-tab="handleWorkOpenSettingsTab"
@@ -445,20 +453,14 @@ onUnmounted(() => {
 
         <PrimaryChatPane />
       </div>
-
-      <DesktopRightSidebar
-        v-if="showDesktopWorkspacePanels"
-        :schedules="personalOps.schedules"
-        :inbox="inbox"
-        @navigate="switchPrimaryDrawer"
-        @open-quick-note="openQuickNoteOverlay"
-      />
     </div>
 
     <!-- Mobile Sliding Modal Drawer -->
     <NavigationDrawer v-if="layoutState.isCompact && !securityLock.isBlocked.value" :docked="false" />
 
     <QuickNoteOverlay v-if="!securityLock.isBlocked.value" />
+    <DesktopWelcomeOverlay v-if="!securityLock.isBlocked.value" />
+    <SessionSwitcherPopover v-if="showDesktopWorkspacePanels && !securityLock.isBlocked.value" />
     <SidebarCreateForm v-if="!securityLock.isBlocked.value" />
 
     <!-- Mobile Bottom 5-Tab Navigation Bar: 对话 | 今天 | 收集箱 | 知识 | 设置 -->

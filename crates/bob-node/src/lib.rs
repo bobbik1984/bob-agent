@@ -869,6 +869,24 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
             ctx.sync_catalog_into_online_store();
             serde_json::to_value(snap).map_err(|_| "CATALOG_READ_FAILED")
         }
+        "app_conversation_move" => {
+            let conversation_id = args
+                .get("conversationId")
+                .or_else(|| args.get("conversation_id"))
+                .and_then(Value::as_str)
+                .ok_or("CONVERSATION_MOVE_FAILED")?;
+            let project_id = match args.get("projectId").or_else(|| args.get("project_id")) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.as_str()),
+                Some(_) => return Err("CONVERSATION_MOVE_FAILED".into()),
+            };
+            let snap = ctx
+                .app
+                .move_conversation_to_project(conversation_id, project_id, at)
+                .map_err(|_| "CONVERSATION_MOVE_FAILED")?;
+            ctx.sync_catalog_into_online_store();
+            serde_json::to_value(snap).map_err(|_| "CATALOG_READ_FAILED")
+        }
         "app_conversation_promote" => {
             let conversation_id = args
                 .get("conversationId")

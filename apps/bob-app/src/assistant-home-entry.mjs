@@ -72,15 +72,10 @@ export function shouldShowDesktopWorkspacePanels({
   isCompact = false,
   activeDrawer = 'chat',
   settingsOpen = false,
-  isMainAssistant = true,
-  hasRemoteConversation = false,
   userExpanded = false,
 } = {}) {
   if (isCompact || activeDrawer !== 'chat' || settingsOpen) {
     return false;
-  }
-  if (hasRemoteConversation || !isMainAssistant) {
-    return true;
   }
   return Boolean(userExpanded);
 }

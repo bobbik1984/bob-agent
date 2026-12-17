@@ -305,6 +305,23 @@ async fn app_conversation_rename(
 }
 
 #[tauri::command]
+async fn app_conversation_move(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    project_id: Option<String>,
+) -> Result<CatalogSnapshot, &'static str> {
+    let state = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_app(&state, |app| {
+            app.move_conversation_to_project(&conversation_id, project_id.as_deref(), now()?)
+                .map_err(|_| "CONVERSATION_MOVE_FAILED")
+        })
+    })
+    .await
+    .map_err(|_| "CONVERSATION_MOVE_FAILED")?
+}
+
+#[tauri::command]
 async fn app_conversation_promote(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -1172,6 +1189,7 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
             app_project_create,
             app_conversation_create,
             app_conversation_rename,
+            app_conversation_move,
             app_conversation_promote,
             app_conversation_delete,
             app_conversation_select,

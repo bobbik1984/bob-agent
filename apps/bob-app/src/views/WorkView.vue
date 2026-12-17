@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref } from 'vue';
+import { computed, onUnmounted, reactive, ref } from 'vue';
 
 import MessageContent from '../components/MessageContent.vue';
 import ArtifactRevisionReview from '../components/ArtifactRevisionReview.vue';
@@ -39,10 +39,15 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  moveConversation: {
+    type: Function,
+    default: null,
+  },
 });
 
 const emit = defineEmits([
   'open-conversation',
+  'move-conversation',
   'create-project',
   'create-conversation',
   'open-settings-tab',
@@ -191,6 +196,13 @@ const importedProjects = computed(() => (props.catalog?.projects || []).filter(p
 const conversations = computed(() => props.catalog?.conversations || []);
 const deviceGroups = computed(() => (props.catalog?.device_groups || []).map(g => ({ ...g, conversations: g.conversations.filter(c => !importedIds.value.has(c.project_id)) })).filter(g => g.conversations.length));
 
+const searchQuery = ref('');
+const expandedProjects = reactive({});
+const unassignedExpanded = ref(true);
+const draggingConvId = ref(null);
+const dragOverTargetId = ref(null);
+const UNASSIGNED_DROP_KEY = '__unassigned__';
+
 const directProviderReady = computed(
   () =>
     props.readiness?.mode === 'direct_provider' &&
@@ -205,14 +217,166 @@ const onlineTasks = computed(() => props.onlineState?.tasks || []);
 const onlineMessages = computed(() => props.onlineState?.messages || []);
 
 function projectConversations(projectId) {
-  return conversations.value.filter(c => c.project_id === projectId);
+  return conversations.value.filter(c => c.project_id === projectId && !c.archived_at);
 }
+
+const unassignedConversations = computed(() => {
+  const q = searchQuery.value.trim().toLocaleLowerCase();
+  return conversations.value.filter(c => {
+    if (!c || c.archived_at || c.project_id || String(c.id).startsWith('assistant:')) {
+      return false;
+    }
+    if (!q) return true;
+    return String(c.title || c.id).toLocaleLowerCase().includes(q);
+  });
+});
 
 function projectTodos(projectId) {
   return (props.schedules || []).filter(
     s => s.project_id === projectId && s.kind !== 'event' && s.status !== 'cancelled',
   );
 }
+
+function pendingTodoCount(projectId) {
+  return projectTodos(projectId).filter(s => s.status !== 'completed' && s.status !== 'done').length;
+}
+
+const sortedFilteredProjects = computed(() => {
+  const q = searchQuery.value.trim().toLocaleLowerCase();
+  const list = projects.value.filter(p => {
+    if (!q) return true;
+    const matchProj =
+      String(p.title || '').toLocaleLowerCase().includes(q) ||
+      String(p.directory_ref || '').toLocaleLowerCase().includes(q);
+    const matchConv = projectConversations(p.id).some(c =>
+      String(c.title || c.id).toLocaleLowerCase().includes(q),
+    );
+    return matchProj || matchConv;
+  });
+  return [...list].sort((a, b) => {
+    const aActive = projectConversations(a.id).length + pendingTodoCount(a.id);
+    const bActive = projectConversations(b.id).length + pendingTodoCount(b.id);
+    if ((aActive > 0) !== (bActive > 0)) return bActive > 0 ? 1 : -1;
+    if (aActive !== bActive) return bActive - aActive;
+    const updDiff = (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0);
+    if (updDiff !== 0) return updDiff;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+});
+
+function toggleProjectRow(projectId) {
+  expandedProjects[projectId] = !expandedProjects[projectId];
+}
+
+const movingConvId = ref(null);
+const moveError = ref('');
+const dragGhost = ref(null);
+let dragCandidate = null;
+
+function stopPointerDrag() {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointermove', onPointerMove);
+    window.removeEventListener('pointerup', onPointerUp);
+    window.removeEventListener('pointercancel', onPointerUp);
+  }
+  dragCandidate = null;
+  draggingConvId.value = null;
+  dragOverTargetId.value = null;
+  dragGhost.value = null;
+}
+
+function hitTestDropTarget(clientX, clientY) {
+  if (typeof document === 'undefined' || typeof document.elementFromPoint !== 'function') {
+    return null;
+  }
+  const el = document.elementFromPoint(clientX, clientY)?.closest?.('[data-drop-target]');
+  return el?.dataset?.dropTarget || null;
+}
+
+function onPointerMove(event) {
+  if (!dragCandidate) return;
+  const dist = Math.hypot(event.clientX - dragCandidate.startX, event.clientY - dragCandidate.startY);
+  if (!dragCandidate.active && dist < 6) return;
+  dragCandidate.active = true;
+  draggingConvId.value = dragCandidate.conv.id;
+  dragGhost.value = {
+    title: dragCandidate.conv.title || dragCandidate.conv.id,
+    x: event.clientX,
+    y: event.clientY,
+  };
+  dragOverTargetId.value = hitTestDropTarget(event.clientX, event.clientY);
+}
+
+function onPointerUp(event) {
+  const candidate = dragCandidate;
+  const dropKey = candidate?.active ? hitTestDropTarget(event.clientX, event.clientY) : null;
+  stopPointerDrag();
+  if (!candidate?.active || !dropKey) return;
+  const targetProjectId = dropKey === UNASSIGNED_DROP_KEY ? null : dropKey;
+  void performConversationMove(candidate.conv, targetProjectId);
+}
+
+function startPointerDrag(conv, event) {
+  if (!conv?.id || movingConvId.value || (event.button !== undefined && event.button !== 0)) {
+    return;
+  }
+  dragCandidate = {
+    conv,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  }
+}
+
+async function performConversationMove(conv, targetProjectId, selectEl = null) {
+  if (!conv?.id || movingConvId.value) {
+    if (selectEl) selectEl.value = conv?.project_id || '';
+    return;
+  }
+  const normalizedTarget = targetProjectId || null;
+  if ((conv.project_id || null) === normalizedTarget) return;
+  movingConvId.value = conv.id;
+  moveError.value = '';
+  try {
+    let ok = true;
+    if (typeof props.moveConversation === 'function') {
+      const res = await props.moveConversation(conv.id, normalizedTarget);
+      ok = Boolean(res?.ok);
+    } else {
+      emit('move-conversation', { conversationId: conv.id, projectId: normalizedTarget });
+    }
+    if (!ok) {
+      moveError.value = t('ux2WorkMoveFailed');
+      if (selectEl) selectEl.value = conv.project_id || '';
+      return;
+    }
+    if (normalizedTarget) {
+      expandedProjects[normalizedTarget] = true;
+    } else {
+      unassignedExpanded.value = true;
+    }
+  } catch {
+    moveError.value = t('ux2WorkMoveFailed');
+    if (selectEl) selectEl.value = conv.project_id || '';
+  } finally {
+    movingConvId.value = null;
+  }
+}
+
+function handleMoveSelect(conv, event) {
+  const selectEl = event?.target || null;
+  const nextProjectId = selectEl?.value || '';
+  void performConversationMove(conv, nextProjectId, selectEl);
+}
+
+onUnmounted(() => {
+  stopPointerDrag();
+});
 
 function submitProjectTodo(projectId) {
   const text = (projectTodoInputs[projectId] || '').trim();
@@ -240,29 +404,15 @@ function submitProject() {
 
 <template>
   <section class="primary-view work-view" :aria-label="t('workViewTitle')">
-    <!-- Compact Single-Line Node Status Strip -->
-    <header v-if="!settingsOnly" class="work-status-strip">
-      <div class="work-status-pills">
-        <button
-          type="button"
-          class="node-status-chip"
-          :class="{ online: directProviderReady }"
-          @click="emit('open-settings-tab', 'model')"
-        >
-          <span class="status-dot" :class="{ online: directProviderReady }"></span>
-          <span>{{ activeMainRole?.model_name || activeMainRole?.model_id || 'DeepSeek' }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="node-status-chip"
-          :class="{ online: homePaired }"
-          @click="emit('open-settings-tab', 'connection')"
-        >
-          <span class="status-dot" :class="{ online: homePaired }"></span>
-          <span>Home · {{ homePaired ? t('deviceOnline') : t('deviceOffline') }}</span>
-        </button>
-
+    <!-- Clean Single-Row Toolbar -->
+    <header v-if="!settingsOnly" class="ux2-work-toolbar">
+      <input
+        v-model="searchQuery"
+        type="search"
+        class="ux2-work-search"
+        :placeholder="t('ux2WorkSearchPlaceholder', { count: projects.length })"
+      />
+      <div class="ux2-work-toolbar-actions">
         <button
           type="button"
           class="node-status-chip"
@@ -270,18 +420,17 @@ function submitProject() {
           @click="showCloudConfig = !showCloudConfig"
         >
           <span class="status-dot" :class="{ online: onlineConnected }"></span>
-          <span>bob-core-client/1.0</span>
+          <span>{{ t('ux2CloudNodesBtn') }}</span>
+        </button>
+        <button
+          type="button"
+          class="compact-add-btn"
+          :class="{ active: showNewProjectForm }"
+          @click="showNewProjectForm = !showNewProjectForm"
+        >
+          {{ t('workNewProjectBtn') }}
         </button>
       </div>
-
-      <button
-        type="button"
-        class="compact-add-btn"
-        :class="{ active: showNewProjectForm }"
-        @click="showNewProjectForm = !showNewProjectForm"
-      >
-        {{ t('workNewProjectBtn') }}
-      </button>
     </header>
 
     <div class="view-content-body">
@@ -407,115 +556,227 @@ function submitProject() {
       </section>
 
       <template v-if="!settingsOnly">
-      <!-- First-Screen Priority 1: Active Projects & Task Workspaces -->
-      <section class="hub-card">
-        <div class="hub-card-header">
-          <div class="hub-card-title-group">
-            <svg class="inline-svg" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-            </svg>
-            <h3>{{ t('workProjectsSectionTitle') }}</h3>
-            <span class="hub-count-pill">{{ projects.length }}</span>
+      <!-- Single-Column Accordion Projects + Unassigned Sessions (Pointer Drag/Select Reassignment) -->
+      <div v-if="moveError" class="notice ux2-move-error" role="alert">
+        <span>{{ moveError }}</span>
+        <button type="button" @click="moveError = ''">×</button>
+      </div>
+      <section class="ux2-proj-list">
+        <!-- Unassigned / Stray Sessions Group (Drop target = null) -->
+        <article
+          v-if="unassignedConversations.length || draggingConvId"
+          class="ux2-accordion-row ux2-unassigned-row"
+          :class="{ 'drop-active': dragOverTargetId === UNASSIGNED_DROP_KEY }"
+          :data-drop-target="UNASSIGNED_DROP_KEY"
+        >
+          <div class="ux2-accordion-head">
+            <button
+              type="button"
+              class="ux2-accordion-toggle"
+              :aria-expanded="unassignedExpanded"
+              @click="unassignedExpanded = !unassignedExpanded"
+            >
+              <svg
+                class="ux2-row-chevron"
+                :class="{ open: unassignedExpanded }"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+              <strong class="ux2-row-title">{{ t('ux2WorkUnassignedTitle') }}</strong>
+              <span class="ux2-row-meta">{{ unassignedConversations.length }}</span>
+            </button>
+            <span v-if="dragOverTargetId === UNASSIGNED_DROP_KEY" class="ux2-drop-pill">
+              {{ t('ux2WorkDropHereHint') }}
+            </span>
           </div>
-        </div>
 
-        <p v-if="!projects.length" class="view-card-desc">{{ t('noProjectsHint') }}</p>
-
-        <div v-else class="work-projects-grid">
-          <article v-for="proj in projects" :key="proj.id" class="work-project-item">
-            <div class="work-project-head">
-              <div class="work-item-title-group">
-                <svg class="inline-svg" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                </svg>
-                <strong>{{ proj.title }}</strong>
-              </div>
+          <div v-if="unassignedExpanded && unassignedConversations.length" class="ux2-accordion-body">
+            <div
+              v-for="conv in unassignedConversations"
+              :key="conv.id"
+              class="ux2-session-item"
+              :class="{ dragging: draggingConvId === conv.id }"
+            >
+              <span
+                class="ux2-drag-grip"
+                aria-hidden="true"
+                @pointerdown.prevent="startPointerDrag(conv, $event)"
+              >::</span>
               <button
                 type="button"
-                class="mini-ghost-btn"
-                @click="emit('create-conversation', proj.id)"
+                class="ux2-session-link"
+                @click="emit('open-conversation', conv.id)"
               >
-                {{ t('workNewSessionBtn') }}
+                {{ conv.title || conv.id }}
               </button>
+              <select
+                class="ux2-move-select"
+                :disabled="movingConvId === conv.id"
+                :aria-label="t('ux2WorkMoveToLabel')"
+                :value="conv.project_id || ''"
+                @change="handleMoveSelect(conv, $event)"
+              >
+                <option value="">{{ t('ux2WorkUnassignedOption') }}</option>
+                <option v-for="optProj in projects" :key="optProj.id" :value="optProj.id">
+                  {{ optProj.title }}
+                </option>
+              </select>
             </div>
-            <p v-if="proj.directory_ref" class="work-node-meta">{{ proj.directory_ref }}</p>
+          </div>
+        </article>
 
-            <!-- Project Sessions -->
-            <div class="work-session-list">
+        <p v-if="!projects.length" class="view-card-desc">{{ t('noProjectsHint') }}</p>
+        <p v-else-if="!sortedFilteredProjects.length" class="view-card-desc">{{ t('ux2WorkNoMatch') }}</p>
+
+        <!-- Single-Column Expandable Project Rows -->
+        <article
+          v-for="proj in sortedFilteredProjects"
+          :key="proj.id"
+          class="ux2-accordion-row"
+          :class="{
+            expanded: Boolean(expandedProjects[proj.id]),
+            'drop-active': dragOverTargetId === proj.id,
+          }"
+          :data-drop-target="proj.id"
+        >
+          <div class="ux2-accordion-head">
+            <button
+              type="button"
+              class="ux2-accordion-toggle"
+              :aria-expanded="Boolean(expandedProjects[proj.id])"
+              @click="toggleProjectRow(proj.id)"
+            >
+              <svg
+                class="ux2-row-chevron"
+                :class="{ open: Boolean(expandedProjects[proj.id]) }"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+              <svg class="inline-svg ux2-proj-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+              <strong class="ux2-row-title">{{ proj.title }}</strong>
+              <span class="ux2-row-meta">
+                <template v-if="projectConversations(proj.id).length || pendingTodoCount(proj.id)">
+                  <span class="ux2-proj-active-dot" aria-hidden="true"></span>
+                  <span>{{ t('ux2WorkCardSummary', { sessions: projectConversations(proj.id).length, todos: pendingTodoCount(proj.id) }) }}</span>
+                </template>
+                <template v-else>
+                  <span>{{ t('ux2WorkCardEmpty') }}</span>
+                </template>
+              </span>
+            </button>
+
+            <span v-if="dragOverTargetId === proj.id" class="ux2-drop-pill">
+              {{ t('ux2WorkDropHereHint') }}
+            </span>
+            <button
+              v-else
+              type="button"
+              class="mini-ghost-btn"
+              @click.stop="emit('create-conversation', proj.id)"
+            >
+              {{ t('workNewSessionBtn') }}
+            </button>
+          </div>
+
+          <div v-if="expandedProjects[proj.id]" class="ux2-accordion-body">
+            <div v-if="projectConversations(proj.id).length" class="ux2-row-sessions">
               <div
                 v-for="conv in projectConversations(proj.id)"
                 :key="conv.id"
-                class="work-session-row"
+                class="ux2-session-item"
+                :class="{ dragging: draggingConvId === conv.id }"
               >
-                <span class="work-session-title">{{ conv.title }}</span>
+                <span
+                  class="ux2-drag-grip"
+                  aria-hidden="true"
+                  @pointerdown.prevent="startPointerDrag(conv, $event)"
+                >::</span>
                 <button
                   type="button"
-                  class="mini-ghost-btn"
+                  class="ux2-session-link"
                   @click="emit('open-conversation', conv.id)"
                 >
-                  {{ t('workOpenSessionBtn') }}
+                  {{ conv.title || conv.id }}
                 </button>
+                <select
+                  class="ux2-move-select"
+                  :disabled="movingConvId === conv.id"
+                  :aria-label="t('ux2WorkMoveToLabel')"
+                  :value="conv.project_id || ''"
+                  @change="handleMoveSelect(conv, $event)"
+                >
+                  <option value="">{{ t('ux2WorkUnassignedOption') }}</option>
+                  <option v-for="optProj in projects" :key="optProj.id" :value="optProj.id">
+                    {{ optProj.title }}
+                  </option>
+                </select>
               </div>
             </div>
+            <p v-else class="ux2-row-empty">{{ t('ux2WorkNoSessionsHint') }}</p>
 
-            <!-- Closed-Loop Bound Project Todos (Synced with ScheduleView & todo.md) -->
-            <div class="work-project-todos-section">
-              <div class="work-todos-header">
-                <span class="work-todos-label">{{ t('workProjectTodosTitle') }}</span>
+            <details class="ux2-row-todos" :open="pendingTodoCount(proj.id) > 0">
+              <summary class="ux2-row-todos-summary">
+                <span>{{ t('workProjectTodosTitle') }}</span>
                 <span class="subtab-count">{{ projectTodos(proj.id).length }}</span>
-              </div>
-
-              <div v-if="projectTodos(proj.id).length" class="work-session-list">
-                <div
-                  v-for="todo in projectTodos(proj.id)"
-                  :key="todo.id"
-                  class="work-session-row work-todo-row"
-                  :class="{ done: todo.status === 'completed' }"
-                >
-                  <button
-                    type="button"
-                    class="schedule-check-btn"
-                    :class="{ checked: todo.status === 'completed' }"
-                    @click="toggleProjectTodo(todo)"
+              </summary>
+              <div class="ux2-row-todos-body">
+                <div v-if="projectTodos(proj.id).length" class="work-session-list">
+                  <div
+                    v-for="todo in projectTodos(proj.id)"
+                    :key="todo.id"
+                    class="work-session-row work-todo-row"
+                    :class="{ done: todo.status === 'completed' }"
                   >
-                    <svg
-                      v-if="todo.status === 'completed'"
-                      class="check-svg"
-                      viewBox="0 0 24 24"
-                      aria-hidden="true"
+                    <button
+                      type="button"
+                      class="schedule-check-btn"
+                      :class="{ checked: todo.status === 'completed' }"
+                      @click="toggleProjectTodo(todo)"
                     >
-                      <path d="M20 6 9 17l-5-5" />
-                    </svg>
-                  </button>
-                  <span class="work-todo-title">{{ todo.title }}</span>
-                  <button
-                    type="button"
-                    class="mini-ghost-btn"
-                    @click="emit('start-todo-session', { projectId: proj.id, todo })"
-                  >
-                    {{ t('workProjectStartWithTodoBtn') }}
-                  </button>
+                      <svg
+                        v-if="todo.status === 'completed'"
+                        class="check-svg"
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                      >
+                        <path d="M20 6 9 17l-5-5" />
+                      </svg>
+                    </button>
+                    <span class="work-todo-title">{{ todo.title }}</span>
+                    <button
+                      type="button"
+                      class="mini-ghost-btn"
+                      @click="emit('start-todo-session', { projectId: proj.id, todo })"
+                    >
+                      {{ t('workProjectStartWithTodoBtn') }}
+                    </button>
+                  </div>
                 </div>
+                <form class="work-inline-todo-form" @submit.prevent="submitProjectTodo(proj.id)">
+                  <input
+                    v-model="projectTodoInputs[proj.id]"
+                    type="text"
+                    class="work-inline-todo-input"
+                    :placeholder="t('workProjectAddTodoPlaceholder')"
+                  />
+                  <button
+                    type="submit"
+                    class="mini-ghost-btn"
+                    :disabled="!(projectTodoInputs[proj.id] || '').trim()"
+                  >
+                    + {{ t('workProjectAddTodoBtn') }}
+                  </button>
+                </form>
               </div>
-
-              <form class="work-inline-todo-form" @submit.prevent="submitProjectTodo(proj.id)">
-                <input
-                  v-model="projectTodoInputs[proj.id]"
-                  type="text"
-                  class="work-inline-todo-input"
-                  :placeholder="t('workProjectAddTodoPlaceholder')"
-                />
-                <button
-                  type="submit"
-                  class="mini-ghost-btn"
-                  :disabled="!(projectTodoInputs[proj.id] || '').trim()"
-                >
-                  + {{ t('workProjectAddTodoBtn') }}
-                </button>
-              </form>
-            </div>
-          </article>
-        </div>
+            </details>
+          </div>
+        </article>
       </section>
 
       <!-- First-Screen Priority 2: Connected Cloud Online Projects (if connected) -->
@@ -743,5 +1004,264 @@ function submitProject() {
       @approve-version="handleApproveVersion"
       @close="showRevisionReview = false"
     />
+    <div
+      v-if="dragGhost"
+      class="ux2-drag-ghost"
+      :style="{ left: `${dragGhost.x + 12}px`, top: `${dragGhost.y + 12}px` }"
+    >
+      {{ dragGhost.title }}
+    </div>
   </section>
 </template>
+
+<style scoped>
+.ux2-work-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.15rem 0 0.75rem;
+}
+
+.ux2-work-search {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+}
+
+.ux2-work-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.ux2-proj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.ux2-accordion-row {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg-primary);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ux2-accordion-row.expanded {
+  border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--line));
+}
+
+.ux2-accordion-row.drop-active {
+  border-color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+
+.ux2-unassigned-row {
+  background: var(--bg-secondary);
+}
+
+.ux2-accordion-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.85rem;
+}
+
+.ux2-accordion-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.15rem 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ux2-row-chevron {
+  width: 0.9rem;
+  height: 0.9rem;
+  flex-shrink: 0;
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s ease;
+}
+
+.ux2-row-chevron.open {
+  transform: rotate(90deg);
+}
+
+.ux2-proj-icon {
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+.ux2-row-title {
+  font-size: var(--text-base);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ux2-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-left: auto;
+  padding-left: 0.5rem;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.ux2-proj-active-dot {
+  width: 0.42rem;
+  height: 0.42rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-success);
+  flex-shrink: 0;
+}
+
+.ux2-drop-pill {
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ux2-accordion-body {
+  border-top: 1px solid var(--line);
+  padding: 0.6rem 0.85rem 0.75rem 2.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.ux2-row-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ux2-session-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.35rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+
+.ux2-session-item.dragging {
+  opacity: 0.45;
+}
+
+.ux2-drag-grip {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  letter-spacing: -0.08em;
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.ux2-session-link {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.ux2-session-link:hover {
+  color: var(--accent-primary);
+}
+
+.ux2-move-select {
+  max-width: 11rem;
+  padding: 0.22rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.ux2-row-empty {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.ux2-row-todos {
+  border-top: 1px dashed var(--line);
+  padding-top: 0.45rem;
+}
+
+.ux2-row-todos-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ux2-row-todos-body {
+  margin-top: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.ux2-move-error {
+  margin-bottom: 0.5rem;
+  color: var(--error-text);
+  background: var(--error-soft);
+}
+
+.ux2-drag-ghost {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--accent-primary);
+  border-radius: var(--radius-pill);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  box-shadow: var(--shadow-lg);
+  max-width: 16rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+</style>

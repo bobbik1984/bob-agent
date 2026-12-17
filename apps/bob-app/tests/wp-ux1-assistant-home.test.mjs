@@ -196,7 +196,7 @@ test('shouldShowDesktopWorkspacePanels, storage prefs, and countTodayPendingTodo
     }),
     true,
   );
-  // Drilling into an engineering/remote session opens panels automatically on desktop
+  // Specific project/remote conversations also stay clean & full-width unless explicitly expanded
   assert.equal(
     shouldShowDesktopWorkspacePanels({
       isCompact: false,
@@ -205,6 +205,17 @@ test('shouldShowDesktopWorkspacePanels, storage prefs, and countTodayPendingTodo
       isMainAssistant: false,
       hasRemoteConversation: false,
       userExpanded: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowDesktopWorkspacePanels({
+      isCompact: false,
+      activeDrawer: 'chat',
+      settingsOpen: false,
+      isMainAssistant: false,
+      hasRemoteConversation: true,
+      userExpanded: true,
     }),
     true,
   );

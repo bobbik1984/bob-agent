@@ -4793,3 +4793,12 @@ html::-webkit-scrollbar { width: 0; height: 0; }
 @media (max-width: 640px) {
   .main:has(.history-empty-home) .composer textarea { font-size: max(16px, var(--text-base)); }
 }
+
+:root.is-desktop-frameless .app-shell {
+  border: 1px solid var(--line);
+}
+
+:root.is-desktop-frameless .topbar {
+  padding-right: 0.25rem;
+  user-select: none;
+}

@@ -78,7 +78,7 @@ const sidebarGroupMode = ref('project');
 const sidebarSearch = ref('');
 const remoteConversation = ref(null);
 const resumeTarget = ref(null);
-const workspacePanelsOpen = ref(loadWorkspacePanelsPref());
+const workspacePanelsOpen = ref(false);
 function toggleWorkspacePanels() {
   workspacePanelsOpen.value = !workspacePanelsOpen.value;
   saveWorkspacePanelsPref(workspacePanelsOpen.value);
@@ -120,6 +120,8 @@ async function selectRemoteConversation(target) {
   activeDrawer.value = 'chat';
   settingsOpen.value = false;
   navigationOpen.value = false;
+  workspacePanelsOpen.value = false;
+  saveWorkspacePanelsPref(false);
   void flushCurrentViewState();
 }
 
@@ -1295,6 +1297,8 @@ async function selectConversation(targetId, { replacingDeleted = false } = {}) {
     activeDrawer.value = 'chat';
     settingsOpen.value = false;
     navigationOpen.value = false;
+    workspacePanelsOpen.value = false;
+    saveWorkspacePanelsPref(false);
   }
   if (!targetId) return;
   if (targetId === sessionId.value) {
@@ -1365,6 +1369,23 @@ async function renameLocalConversation(id, title) {
   applyCatalogPreferences(snapshot);
   directorySyncRevision.value += 1;
   return snapshot;
+}
+
+async function moveLocalConversation(id, projectId) {
+  if (!id || !available || !kernelBridge.moveConversation) {
+    return { ok: false, error: 'UNAVAILABLE' };
+  }
+  try {
+    const snapshot = await kernelBridge.moveConversation(id, projectId || null);
+    if (!snapshot) {
+      return { ok: false, error: 'CONVERSATION_MOVE_FAILED' };
+    }
+    applyCatalogPreferences(snapshot);
+    directorySyncRevision.value += 1;
+    return { ok: true, snapshot };
+  } catch {
+    return { ok: false, error: 'CONVERSATION_MOVE_FAILED' };
+  }
 }
 
 function beginCreateItem(kind, projectId) {
@@ -2395,6 +2416,7 @@ const statusKeys = {
     selectConversation,
     deleteLocalConversation,
     renameLocalConversation,
+    moveLocalConversation,
     startCreateProject,
     startCreateConversation,
     submitCreateItem,

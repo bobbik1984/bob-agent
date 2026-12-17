@@ -453,6 +453,66 @@ impl LocalApp {
         self.catalog_snapshot()
     }
 
+    pub fn move_conversation_to_project(
+        &mut self,
+        conversation_id: &str,
+        project_id: Option<&str>,
+        now: i64,
+    ) -> Result<CatalogSnapshot> {
+        let cid = conversation_id.trim();
+        if !valid_id(cid) || cid.starts_with("assistant:") {
+            return Err(Error::InvalidTransition);
+        }
+        let target_pid = match project_id {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty()
+                    || !valid_id(trimmed)
+                    || trimmed.starts_with("local-project:")
+                    || trimmed.starts_with("direct-project:")
+                {
+                    return Err(Error::InvalidTransition);
+                }
+                Some(trimmed)
+            }
+        };
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let conv_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND archived_at IS NULL)",
+            [cid],
+            |r| r.get(0),
+        )?;
+        if !conv_exists {
+            return Err(Error::InvalidTransition);
+        }
+        if let Some(pid) = target_pid {
+            let proj_exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND status != 'archived')",
+                [pid],
+                |r| r.get(0),
+            )?;
+            if !proj_exists {
+                return Err(Error::InvalidTransition);
+            }
+        }
+        tx.execute(
+            "UPDATE conversations SET project_id=?2, version=version+1 WHERE id=?1 AND archived_at IS NULL",
+            params![cid, target_pid],
+        )?;
+        if let Some(pid) = target_pid {
+            tx.execute(
+                "UPDATE projects SET updated_at=?2 WHERE id=?1",
+                params![pid, now],
+            )?;
+        }
+        tx.commit()?;
+        self.catalog_snapshot()
+    }
+
     pub fn promote_conversation_to_project(
         &mut self,
         conversation_id: &str,
