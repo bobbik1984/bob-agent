@@ -200,6 +200,16 @@ test('Tauri frameless config, permissions, Vue SFCs, CSS tokens, zero emoji, and
   assert.ok(switcherVue.includes('ConversationDirectory'));
   assert.ok(switcherVue.includes('renameLocalConversation'));
   assert.ok(switcherVue.includes('deleteLocalConversation'));
+  assert.ok(appVue.includes('topbar-back-main'));
+  assert.ok(appVue.includes('@click="openAssistant"'));
+  assert.ok(switcherVue.indexOf('ux2-switcher-main') >= 0);
+  assert.ok(switcherVue.indexOf('ux2-switcher-main') < switcherVue.indexOf(`v-if="panelTab === 'quick'"`));
+  const useChatSessionSource = readFileSync(new URL('../src/composables/useChatSession.mjs', import.meta.url), 'utf8');
+  const switchDrawerBlock = useChatSessionSource.slice(
+    useChatSessionSource.indexOf('async function switchPrimaryDrawer'),
+    useChatSessionSource.indexOf('function toggleSettingsHome'),
+  );
+  assert.ok(switchDrawerBlock.includes('await openAssistant()'));
   // Codex P1-3: Welcome overlay checks save confirmation before dismissing
   const modelHubSource = readFileSync(new URL('../src/composables/useModelHub.mjs', import.meta.url), 'utf8');
   assert.ok(modelHubSource.includes('KEY_SAVE_UNCONFIRMED'));
@@ -210,6 +220,8 @@ test('Tauri frameless config, permissions, Vue SFCs, CSS tokens, zero emoji, and
   const enKeys = Object.keys(enLocale).sort();
   assert.deepEqual(zhKeys, enKeys);
   for (const k of [
+    'backToMainAgent',
+    'backToMainAgentTitle',
     'ux2WindowMinimize',
     'ux2WindowMaximize',
     'ux2WindowRestore',

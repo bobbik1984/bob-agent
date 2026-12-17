@@ -65,7 +65,7 @@ const {
   currentConversation,
   totalUnreadCount,
   projectList,
-  switchPrimaryDrawer,
+  openAssistant, switchPrimaryDrawer,
   deviceSyncPhase,
   forceRefreshActiveConversation,
   startup,
@@ -250,6 +250,9 @@ onUnmounted(() => {
       <button type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="navigationOpen" @click="navigationOpen = true">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         <span v-if="totalUnreadCount > 0" class="unread-dot" aria-hidden="true"></span>
+      </button>
+      <button v-if="activeDrawer === 'chat' && !settingsOpen && !isMainAssistantView" type="button" class="mini-ghost-btn topbar-back-main" :title="t('backToMainAgentTitle')" :aria-label="t('backToMainAgentTitle')" @click="openAssistant">
+        <svg class="topbar-back-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg><span>{{ t('backToMainAgent') }}</span>
       </button>
       <template v-if="activeDrawer === 'chat' && !settingsOpen && remoteConversation">
         <button type="button" class="page-name page-name-trigger" :aria-expanded="remoteSessionConfigOpen" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">

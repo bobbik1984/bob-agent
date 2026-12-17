@@ -191,6 +191,8 @@
   "deviceSubpageDesc": "管理 Home 电脑与随身端配对、二维码授权及连接状态",
   "openDeviceSubpage": "打开设备与连接",
   "backToSettings": "返回设置",
+  "backToMainAgent": "主对话",
+  "backToMainAgentTitle": "返回主对话",
   "aboutVersion": "版本与内核",
   "versionValue": "Bob 1.0.1 · Local-First SQLite Kernel",
   "directModelProvider": "直连模型 (BYOK)",

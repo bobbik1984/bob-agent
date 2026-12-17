@@ -517,6 +517,18 @@ async function switchPrimaryDrawer(drawer) {
     toggleSettingsHome();
     return;
   }
+  const alreadyInChat = activeDrawer.value === 'chat' && !settingsOpen.value;
+  if (
+    drawer === 'chat' &&
+    alreadyInChat &&
+    (remoteConversation.value ||
+      (sessionId.value &&
+        assistantConversationId.value &&
+        sessionId.value !== assistantConversationId.value))
+  ) {
+    await openAssistant();
+    return;
+  }
   previousNonSettingsDrawer.value = drawer;
   activeDrawer.value = drawer;
   settingsOpen.value = false;

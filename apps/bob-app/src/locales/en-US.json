@@ -191,6 +191,8 @@
   "deviceSubpageDesc": "Manage Home computer & companion pairing, QR authorization, and connection status",
   "openDeviceSubpage": "Open Device & Connection",
   "backToSettings": "Back to Settings",
+  "backToMainAgent": "Main",
+  "backToMainAgentTitle": "Back to Main Agent",
   "aboutVersion": "Version & Kernel",
   "versionValue": "Bob 1.0.1 · Local-First SQLite Kernel",
   "directModelProvider": "Direct Model (BYOK)",

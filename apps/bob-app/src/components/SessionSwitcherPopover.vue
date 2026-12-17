@@ -220,9 +220,8 @@ onUnmounted(() => {
 
       <p v-if="actionError" class="ux2-switcher-error" role="alert">{{ actionError }}</p>
 
-      <div v-if="panelTab === 'quick'" class="ux2-switcher-list" role="listbox" :aria-label="t('conversations')">
+      <div v-if="showMainAssistant" class="ux2-switcher-pinned">
         <button
-          v-if="showMainAssistant"
           type="button"
           class="ux2-switcher-row ux2-switcher-main"
           :class="{ active: !remoteConversation && (!sessionId || sessionId === assistantConversationId) }"
@@ -234,9 +233,9 @@ onUnmounted(() => {
             <small class="ux2-switcher-row-meta">{{ t('defaultAssistantDesc') }}</small>
           </span>
         </button>
+      </div>
 
-        <div v-if="showMainAssistant && flatSessions.length" class="ux2-switcher-divider" role="separator"></div>
-
+      <div v-if="panelTab === 'quick'" class="ux2-switcher-list" role="listbox" :aria-label="t('conversations')">
         <div
           v-for="conv in flatSessions"
           :key="conv.id"
@@ -443,6 +442,12 @@ onUnmounted(() => {
   color: var(--error-text);
   background: var(--error-soft);
   border-bottom: 1px solid var(--line);
+}
+
+.ux2-switcher-pinned {
+  padding: 0.45rem 0.5rem 0.4rem;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
 .ux2-switcher-list,

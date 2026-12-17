@@ -2018,6 +2018,20 @@ textarea {
 .mini-ghost-btn:hover:not(:disabled) {
   background: var(--bg-tertiary);
 }
+.topbar-back-main {
+  padding: 0.2rem 0.55rem 0.2rem 0.4rem;
+  gap: 0.2rem;
+}
+.topbar-back-svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
 
 /* ScheduleView specifics */
 .quick-schedule-form {
