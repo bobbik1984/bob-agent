@@ -191,6 +191,13 @@ F2/F5：`crates/bob-runtime/src/dsh_session.rs`负责原生身份/历史投影�
 - `crates/bob-runtime/src/assistant_context.rs`：绑定真实请求的记忆和历史工具、逐项回答及收尾覆盖；`native_harness.rs` 组装上下文、限制补核对工具并检查审批恢复边界。
 - `personal_ops.rs` 复用既有记忆列表/遗忘操作；`kb_search.rs` 按源 revision 复用索引。节点沿既有主助理入口接入，不新增外部 Bot 记忆权限。
 
+### WP-UX1 主助理首屏极简入口与自然语言直录待办
+
+- `apps/bob-app/src/assistant-home-entry.mjs`：冷启动默认主助理入口决策（保留 1 键恢复目标）、桌面端双侧栏焦点收敛开关判定、今日/未完成待办计数（仅计 `kind === 'todo'`）。
+- `apps/bob-app/src/quick-todo-parser.mjs`：零副作用自然语言直录待办解析（显式前缀识别、常用中英文日期/时刻提取、严格遵循 `todo-calendar.mjs` 日历契约、ASCII 词边界匹配活跃项目）。
+- `apps/bob-app/src/composables/usePersonalOps.mjs` · `useChatSession.mjs` · `useModelHub.mjs`：主助理一键恢复（`resumeLastWorkSession`）、`captureQuickTodoFromComposer` / `undoQuickTodoFromComposer`（显式前缀无条件消费 + `draftMutationEpoch` 草稿竞态与防复活持久化）及 `send({ directText })` 起步提示隔离。
+- `apps/bob-app/src/App.vue` · `components/PrimaryChatPane.vue`：主助理桌面工作区侧栏默认折叠与顶栏切换、恢复横幅、底部「记待办」按钮（带附件禁用）与即时撤销回执、静默待办统计及起步芯片。
+
 <a id="file-intake-map"></a>
 
 ## 文件收件相关的既有代码（BOB-D-022）

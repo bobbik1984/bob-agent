@@ -84,9 +84,9 @@
 
 ## 3. 后续系统性进化波次（`WP-UX1` → `BOB-D-016`：`WP-E2` → `WP-E3` → `WP-E4`）
 
-0. **`WP-UX1` · 主 Agent 首屏极简入口与自然语言直录待办**（待立项队列，紧随 `WP-U1` 试用候选之后展开）：
-   - 将打开 Bob 后的默认首屏收拢为直接面向主助理的自然语言交互入口（靠近极简助手直达体验），支持一句自然语言/想法即时落盘为待办或分派收集箱，将工程细节、调试面板与分拣后台退为按需下钻视图。
-   - 不与 `WP-U1` 私有文件数据库自动耦合；独立走需求细化与前端交互验收。
+0. **`WP-UX1` · 主 Agent 首屏极简入口与自然语言直录待办**（**已完成离线代码实现与 326 项前端测试，待实机交互试用**：[离线验收证据](evidence/2026-12-17-wp-ux1-assistant-home-entry.md)）：
+   - 将打开 Bob 后的默认首屏收拢为直接面向主助理的自然语言交互入口（靠近极简助手直达体验），桌面端主助理默认折叠左右工作区边栏（可按需顶栏切换，切换至工程/远端会话自动展开），支持一句自然语言/想法即时落盘为待办及一键撤销。
+   - 不与 `WP-U1` 私有文件数据库自动耦合；独立完成 Codex 只读审查闭环，桌面/移动端 WebView 点击体感待与 `WP-U1` 合并试用。
 1. **`WP-E2` 白领办公文档深度处理与高频 IM 触达**（依赖 `WP-E1` 稳定）：
    - `crates/bob-runtime/src/doc_tools.rs`：纯 Rust 解析 **`.pdf` / `.xlsx` / `.docx` / `.csv`** 并生成格式化 `.xlsx` / `.md` / HTML 报告（零外部 Office/Python/Node 依赖），结果入 `ArtifactVersion` 直通 `<ArtifactRevisionReview />` 做 `V1→V2` 批注修订。
    - `crates/bob-node/src/channels/`：基于 `Source / Trigger / Thread / Outbox` 幂等模型落地标准化 **`ChannelAdapter`**（飞书 / Telegram / 官方微信桥增强），IM 内严禁明文收发网站密码或验证码。
