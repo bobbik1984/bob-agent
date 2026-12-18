@@ -24,3 +24,5 @@
 | 长期记忆、阶段摘要与多问题覆盖 | 修改 `assistant_context`、遗忘边界或问题覆盖追踪时 | [ARCHITECTURE](ARCHITECTURE.md)、[2026-11-17 证据](evidence/2026-11-17-assistant-memory.md) | BOB-D-015 / `WP-E1-M` | 记忆有来源与作用域，遗忘切断旧上下文且拒绝过期审批；记忆不授予执行权限 |
 | 白领生产力、三路径向导与生态扩展 | 承接 `WP-E1` 剩余门禁及 `WP-E2`～`WP-E4` 时 | [DEVELOPMENT_ROUTE](DEVELOPMENT_ROUTE.md)、[CURRENT_STAGE](CURRENT_STAGE.md) §2–§3、[ARCHITECTURE](ARCHITECTURE.md) | BOB-D-016 | 保持 L1 极简体验与零 Node 铁律；外部 MCP 写操作默认 `SideEffect` |
 | UI 规范与交互约束 | 修改导航、输入框、水滴球、日历或收集箱前 | [DESIGN_PRINCIPLES](DESIGN_PRINCIPLES.md) | BOB-D-014/015 | 无装饰 emoji；CSS Variables 主题；i18n 双语对称 |
+| 架构基因图谱与 `Phenotype-001` 复现门禁 | 规划 `0.1` 胚胎生长、多脑参谋部、基建引导、防 Fork Hell 升级或核对 `Phenotype-001` 复现门禁时 | [GENOME.md](GENOME.md) · [参考表型](wiki/phenotype-001-reference.md) · [盲测审计](evidence/2026-12-18-genome-phenotype001-repro-test.md) | BOB-D-024 (`candidate`) | 改动者不能改动裁判；`GENOME v0.3` 已补全 12 项协议契约，须在 `0.1` 补齐 `G0–G7` 前置代码并跑通 `R01–R10` 实机复现后晋升 `accepted` |
+| 幕僚长演进与可靠执行（P0–P4） | 设计或改造主对话分流、自动重试/离线恢复、成果验收、多脑编排或通知触达时 | [wiki/chief-of-staff-evolution.md](wiki/chief-of-staff-evolution.md) | BOB-D-024（分寸已拍板，`candidate` 复现推进） | 不另建第四套平行账本（`del-...` 读时投影）；主对话按“把握×猜错代价”分流；`dod_satisfied` 仅由验证器置位 |

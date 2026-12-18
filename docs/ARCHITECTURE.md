@@ -358,3 +358,13 @@ Codex 官方常驻 app-server 已加载的会话，发送必须优先连接同�
 3. **L1/L2 主权门禁 vs L3 节点编程自治严格隔离**：
    - **L3 开发者工人会话边界**：仅在机主配对授权的开发节点（DSH/Codex/Claude/AGY 会话）上默认启用 `full_auto`（或降级至 `workspace_auto` / `read_only`）权限预设，自动放行合法构建、`git push`、`ssh`/`scp` 与获准服务重启，仍硬拦截删根（`rm -rf /`）、磁盘格式化、强制推送（`git push --force`/`-f`）、删库表（`DROP`/`TRUNCATE TABLE`）等灾难级命令以及交互问答 `AskUserQuestion`。
    - **L1/L2 消费侧门禁不降级**：上述 L3 编程会话自治预设**绝不外溢**到 `BobToolBus` 的 `Action Gates`、高危网页弹窗（`bob-browser` 密码/支付/提交）、外部 MCP 写入（强制 `SideEffect`）、无人值守 Routine 写操作（强制 `SavedActionDraft`）及多参谋长 `ChiefOrder`（强制 `pending_approval` 手机/桌面人工审批）。
+
+### 幕僚长领域模型、胚胎自进化边界与可靠执行契约（BOB-D-024，proposed 目标契约）
+
+> 注：本节记录 **已完成双模型评审、用户已拍板宏观方向与 `P0` 协作分寸，但仍处于 `Phenotype-001` 实机复现 `candidate` 门禁阶段** 的目标架构（[详细改造方案](wiki/chief-of-staff-evolution.md) · [基因图谱 `GENOME.md`](GENOME.md) · [复现盲测审计](evidence/2026-12-18-genome-phenotype001-repro-test.md)），尚未实施上线。
+
+1. **三层生命体解剖与“改动者不能改动裁判”**：严格划分 **脑干**（锁死，仅上游可升级：密钥保险库、权限与费用仲裁、事务与死人开关回滚、最小安全模式、审计与升级通道）、**软骨**（版本化器官与环境探针契约）与 **可塑组织**（自由发育的小组件、工作流、多脑调度与基建配方）；官方 `Genome` 与用户私有 `Phenotype`（意图 + 声明式叠加层）分家，升级时通过重放意图重构个人器官以消除 Fork Hell（当前多设备全能军团作为可复现 `Phenotype-001`）。
+2. **弹性多脑编排与三一等抽象**：按 1 个模型（多角色切分）↔ 2+ 异构模型（战略/专业/巡检三层 + 异构红队质证）自动伸缩。内部以 `Goal → Commitment → Decision` 统领五类业务语义（界面严守 `BOB-D-023` 五栏），`Attention` 只接纳存在明确必要下一步的决策请求；外部协作平台工单按显式类型做单向投影隔离（Bob 执行完成 ≠ 外部已收 ≠ 外部已验收关闭），取消“当日无条件清账”。
+3. **统一 `delegation_id` 与防撕裂契约（严禁第四套账本）**：`del-...` 只作关联键在读时由叶子记录（`WorkerTaskRecord` / `OrchestrationRun` / `ChiefOrder`）投影总状态；补齐持久化崩坏防清库、`revision` CAS 与 `Dispatching` 意图态。
+4. **主对话不抢占（`P0`）与显式续接**：修复 `jarvis.rs:932` 锁内 IO 与无条件劫持，默认回主对话并取消假报 `Completed`；续接优先显式指向，严禁低置信度推断或短确认词触发高影响操作。
+5. **双轴恢复、动态静默与确定性验收**：基础设施 `attempt` 与业务 `round`（`evaluate_round_outcome`）严格分离；以**最晚安全介入时间**取代“首次失败绝不告警”；未知副作用严格遵循 `Check-Before-Retry` / 至多一次边界；`dod_satisfied = true` 仅允许由绑定 `request_id` 的确定性验证器置位，无法证明者诚实标为 `VerificationUnproven`。

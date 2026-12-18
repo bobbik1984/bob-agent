@@ -66,3 +66,13 @@
 - [ ] **A4 · `Cmd+K` 全局快速跳转与同屏常驻成果预览**：支持快捷键一键直达任意项目/会话/待办，并把网页、图表与文件预览固定在对话旁。
 - [ ] **B1 · 多节点 CLI 版本巡检与一键审批升级**：基于现有 `tool_inventory` 版本观测，增加主 Agent 定期对比与确认后并发升级各节点（`VPS2` / `VPS3` / `X1T` / 按需纳入 `X1C` 与 GPU 节点）CLI 及模型缓存的能力，并收口各端工具只装主力 1–2 个。
 - [ ] **B2 · `bob-node` 标准 MCP 适配入口（可选外部控制面）**：借鉴 `t3-mcp`，在 `bob-node` 之上提供薄封装 MCP Server，允许受权外部 AI 客户端标准调用节点状态与会话控制（`WP-E4` 前置可选）。
+
+---
+
+## 七、个人主权 OS、基因图谱与可靠执行演进计划（`BOB-D-024` + `GENOME`）
+
+> 架构基因图谱见 [docs/GENOME.md](docs/GENOME.md)，详细改造路线与交叉评审吸收见 [docs/wiki/chief-of-staff-evolution.md](docs/wiki/chief-of-staff-evolution.md) 与 [交叉评审记录](docs/evidence/2026-12-18-bob-d024-cross-review.md)。
+
+- [ ] **`BOB-D-024 / P0` · 不可自毁脑干加固、引导信任与可靠执行（含 `G0–G1` 复现基石）**：先修 `load_store`/`PushStore` 静默清库、补 `sync_all`/`revision` CAS/`Dispatching` 意图态与 `delegation_id` 投影关联；补齐统一 Bootstrap/设备吊销与 `home_epoch`、脱离外围插件的最小安全模式入口与 `bob.phenotype/v1` `Phenotype Engine`；将解除 `jarvis.rs:932` 锁内 IO 与主对话误截流提前至 P0；改造 `orchestration.rs:870` 双轴恢复与副作用 Check-Before-Retry；收紧 `orchestration.rs:656` 为 `request_id` 绑定与三类确定性 `VerificationSpec`；单向隔离外部 3D 平台待办（含清理既有遗留 `TODO-20261216-01`）。
+- [ ] **`BOB-D-024 / P1` · 弹性多脑编排、显式续接与风险胶囊**：按 1 模型切分 ↔ 2+ 异构参谋部自动编排并积累实绩档案；支持胶囊/卡片显式跨任务续接；将 `PrimaryChatPane.vue:168` 扩展为风险优先全局胶囊；在 `PushStore`（Webhook 进 Vault）上跑通按“最晚安全介入时间”触达（Discord 渠道可选解耦）。
+- [ ] **`BOB-D-024 / P2–P4` · `GENOME` 自生长、负空间巡逻与组织复利**：迁出膨胀步骤并落地表型叠加层（Anti-Fork-Hell）与 30 天凋亡修剪 + Watchlist（`P2`）→ 持续世界模型与负空间巡逻（`P3`）→ 主理人判例法与多模型读取 `GENOME.md` 复现参考表型 `Phenotype-001`（`P4`）。

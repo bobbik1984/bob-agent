@@ -99,3 +99,17 @@ flowchart LR
 - **单设备多 Harness 入口（`BP4-06/07`）**：设备身份与多访问路径（公网 / Tailscale）分离探测，遵循 [BOB-D-013](DECISIONS.md) 原生持久接口优先策略；工具启停策略与历史只读严格分离，未收到节点回执不标全部停用。
 - **单一收集箱与每日分拣（`BOB-D-014`）**：`Capture -> Inbox -> Daily Review Card` 确认后才落盘项目 `todo.md` / 日程 / 笔记，离线 PC 工作区诚实展示 `Waiting for PC`。
 - **完整日常历史变更记录**：2026-10-31 至 2026-11-15 细粒度阶段演进已归档至 [历史阶段归档](evidence/2026-11-17-historical-stage-archive-oct31-nov15.md)，用户可见版本变更见 [CHANGELOG](CHANGELOG.md)。
+
+---
+
+## 幕僚长与自进化演进轨道：`BOB-D-024` + `GENOME`（`P0` → `P4`）
+
+在既有 `WP-J1`–`J6` / `BP4` / `WP-E1` 底座之上，以 **`0.1` 不可自毁胚胎 + [GENOME.md](GENOME.md) 基因图谱** 为候选主轴，经双模型评审及 [`Phenotype-001` 独立盲测审计](evidence/2026-12-18-genome-phenotype001-repro-test.md)（`v0.2` 盲测 `0 PASS / 4 PARTIAL / 6 FAIL` → 已修补契约至 `v0.3 candidate`）收口，须先在 `0.1` 源码补齐 `G0–G7` 前置基础设施并通过 `R01–R10` 洁净复现，方可转正基础愿景（详细设计见 [wiki/chief-of-staff-evolution.md](wiki/chief-of-staff-evolution.md) 与 [参考表型 `Phenotype-001`](wiki/phenotype-001-reference.md)）：
+
+| 阶段 | 核心改造域 | 核心退出门（Exit Gate） |
+|---|---|---|
+| **P0 · 脑干加固与可靠执行（地基）** | 持久化防清库/`revision` CAS/`Dispatching` 意图态、解除 `jarvis.rs:932` 锁内 IO 与主对话误截流、双轴恢复与 `Check-Before-Retry`、三类确定性 `VerificationSpec` 与 `VerificationUnproven`、外部工单单向隔离 | 重启/并发轮询零丢更新与零重派；后台任务期主对话自由问答不被误塞；无客观证据绝不虚报 `dod_satisfied`；外部自动化待办不再污染个人日历 |
+| **P1 · 弹性多脑编排与风险主窗** | 1 模型切分 ↔ 2+ 模型异构三层参谋部（含实绩档案）、显式目标续接、风险优先全局胶囊、Webhook 进 Vault 与动态静默通知闭环（Discord 可选解耦） | 胶囊一眼定位临期/待决定/待核实事项；仅在逼近最晚安全介入时间或真需决策时打扰；多脑无需繁琐手动切换 |
+| **P2 · `GENOME` 落地、表型自生长与持续跟进** | 迁出膨胀型历史步骤后落盘基础设施只读探针、表型意图叠加层（Anti-Fork-Hell）、痛点驱动生长/30 天凋亡引擎，以及 Watchlist 策略与接入边界声明 | 上游胚胎升级可重放用户表型零冲突重构；基建配方不暴露端口/凭据且支持安全模式一秒回退；Watchlist 跟踪至结案或超时 |
+| **P3 · 持续世界模型与负空间巡逻（Goals）** | 目标/承诺/依赖图、巡逻“没人负责的负空间”风险预警、可覆盖的优先级解释与附带异议/不确定项的决策包 | 提前识别真实影响目标的遗漏/延误/图纸冲突并给出可核验依据 |
+| **P4 · 主理人判例法与跨年组织复利** | 显式偏好管理＋「当时认知/理由/预期/现实」判例沉淀与一键撤销；上游 CI 跑通多模型读取 `GENOME.md` 从零发育参考表型（含 `Phenotype-001` 可复现验证） | 同类事项随信任自动流转、决策误差持续收敛；任何强 LLM 凭基因图谱即可复现完整肌体 |
