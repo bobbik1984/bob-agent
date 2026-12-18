@@ -2018,19 +2018,32 @@ textarea {
 .mini-ghost-btn:hover:not(:disabled) {
   background: var(--bg-tertiary);
 }
-.topbar-back-main {
-  padding: 0.2rem 0.55rem 0.2rem 0.4rem;
-  gap: 0.2rem;
-}
-.topbar-back-svg {
-  width: 0.9rem;
-  height: 0.9rem;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.topbar-orb-home {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.35rem;
+  height: 2.35rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-card);
+  background: transparent;
+  cursor: pointer;
   flex-shrink: 0;
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+.app-shell:not(.is-mobile) .topbar-orb-home {
+  width: 3rem;
+}
+.topbar-orb-home:hover {
+  background: var(--bg-secondary);
+}
+.topbar-orb-home:active {
+  transform: scale(0.94);
+}
+.topbar-orb-home:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
 /* ScheduleView specifics */

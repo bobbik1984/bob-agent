@@ -200,7 +200,8 @@ test('Tauri frameless config, permissions, Vue SFCs, CSS tokens, zero emoji, and
   assert.ok(switcherVue.includes('ConversationDirectory'));
   assert.ok(switcherVue.includes('renameLocalConversation'));
   assert.ok(switcherVue.includes('deleteLocalConversation'));
-  assert.ok(appVue.includes('topbar-back-main'));
+  assert.ok(appVue.includes('topbar-orb-home'));
+  assert.ok(appVue.includes('<JarvisOrb'));
   assert.ok(appVue.includes('@click="openAssistant"'));
   assert.ok(switcherVue.indexOf('ux2-switcher-main') >= 0);
   assert.ok(switcherVue.indexOf('ux2-switcher-main') < switcherVue.indexOf(`v-if="panelTab === 'quick'"`));

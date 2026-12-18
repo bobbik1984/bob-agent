@@ -8,6 +8,7 @@ import KnowledgeView from './views/KnowledgeView.vue';
 import SettingsView from './views/SettingsView.vue';
 import NavigationDrawer from './components/NavigationDrawer.vue';
 import PrimaryChatPane from './components/PrimaryChatPane.vue';
+import JarvisOrb from './components/JarvisOrb.vue';
 import QuickNoteOverlay from './components/QuickNoteOverlay.vue';
 import SidebarCreateForm from './components/SidebarCreateForm.vue';
 import MobileSecurityGate from './components/MobileSecurityGate.vue';
@@ -251,8 +252,8 @@ onUnmounted(() => {
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         <span v-if="totalUnreadCount > 0" class="unread-dot" aria-hidden="true"></span>
       </button>
-      <button v-if="activeDrawer === 'chat' && !settingsOpen && !isMainAssistantView" type="button" class="mini-ghost-btn topbar-back-main" :title="t('backToMainAgentTitle')" :aria-label="t('backToMainAgentTitle')" @click="openAssistant">
-        <svg class="topbar-back-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg><span>{{ t('backToMainAgent') }}</span>
+      <button v-if="!isMainAssistantView || messages?.length" type="button" class="topbar-orb-home" :class="{ active: isMainAssistantView }" :title="t('backToMainAgentTitle')" :aria-label="t('backToMainAgentTitle')" @click="openAssistant">
+        <JarvisOrb size="compact" :mood="jarvisHome?.orbMood?.value || 'idle'" :badge-count="jarvisHome?.pendingApprovalCount?.value || 0" :interactive="false" />
       </button>
       <template v-if="activeDrawer === 'chat' && !settingsOpen && remoteConversation">
         <button type="button" class="page-name page-name-trigger" :aria-expanded="remoteSessionConfigOpen" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
