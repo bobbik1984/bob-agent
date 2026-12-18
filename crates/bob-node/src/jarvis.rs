@@ -17,7 +17,9 @@ use bob_runtime::native_harness::{
 use bob_runtime::tool_bus::{
     ActionRiskLevel, BobToolBus, PendingApprovalCard, PendingApprovalStore, StructuredCard,
 };
-use bob_runtime::worker_ledger::{WorkerTaskStatus, WorkerTaskStore};
+use bob_runtime::worker_ledger::{
+    classify_active_worker_message, FollowupRouteDecision, WorkerTaskStatus, WorkerTaskStore,
+};
 use bob_runtime::ModelHubRuntime;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -898,7 +900,7 @@ pub fn handle_http_stream(
         }
     }
 
-    let (conv_id, req_id, execution_id, user_text, data_dir, active_worker) = {
+    let (conv_id, req_id, execution_id, user_text, data_dir) = {
         let mut guard = match state.lock() {
             Ok(g) => g,
             Err(_) => {
@@ -913,7 +915,7 @@ pub fn handle_http_stream(
                 return;
             }
         };
-        let (conv_id, req_id, execution_id, user_text, data_dir) = match prepare_turn(&mut *guard, args, at) {
+        match prepare_turn(&mut *guard, args, at) {
             Ok(t) => t,
             Err(err) => {
                 let err_wire = event_to_wire_json(
@@ -926,47 +928,81 @@ pub fn handle_http_stream(
                 events.write_event(&mut stream, &err_wire);
                 return;
             }
-        };
-
-        // WP-E1.2 Thread Direct Subscription: route mid-flight follow-ups directly to active Worker
-        if let Some(active_task) = WorkerTaskStore::active_task_for_conversation(&data_dir, &conv_id) {
-            if let Ok((_, queued_count)) = WorkerTaskStore::enqueue_followup(
-                &data_dir,
-                &active_task.task_id,
-                &req_id,
-                &user_text,
-            ) {
-                let ack = format!(
-                    "Queued for active task ({}) — will incorporate at next step.",
-                    active_task.title
-                );
-                let _ = guard.app.finish_direct_execution(
-                    &execution_id,
-                    DirectExecutionOutcome::Completed {
-                        text: ack.clone(),
-                        provider_reported_model: Some(active_task.maker_model.clone()),
-                        input_tokens: Some(0),
-                        output_tokens: Some(0),
-                    },
-                    now_millis(),
-                );
-                (
-                    conv_id,
-                    req_id,
-                    execution_id,
-                    user_text,
-                    data_dir,
-                    Some((active_task.task_id, queued_count, ack)),
-                )
-            } else {
-                (conv_id, req_id, execution_id, user_text, data_dir, None)
-            }
-        } else {
-            (conv_id, req_id, execution_id, user_text, data_dir, None)
         }
     };
 
-    if let Some((task_id, queued_count, ack_text)) = active_worker {
+    // BOB-D-024 lock-free natural routing (`confidence × mistake cost`):
+    // NEVER hold `state.lock()` across `WorkerTaskStore` file I/O.
+    enum RouterEarlyAction {
+        FollowupQueued {
+            task_id: String,
+            queued_count: usize,
+            reply_text: String,
+        },
+        NeedsConfirmation {
+            reply_text: String,
+        },
+    }
+
+    let router_early = WorkerTaskStore::active_task_for_conversation(&data_dir, &conv_id)
+        .and_then(|active_task| {
+            match classify_active_worker_message(&user_text, &active_task) {
+                FollowupRouteDecision::NormalChat => None,
+                FollowupRouteDecision::AutoEnqueueReversible => {
+                    WorkerTaskStore::enqueue_followup(
+                        &data_dir,
+                        &active_task.task_id,
+                        &req_id,
+                        &user_text,
+                    )
+                    .ok()
+                    .map(|(_, queued_count)| RouterEarlyAction::FollowupQueued {
+                        task_id: active_task.task_id.clone(),
+                        queued_count,
+                        reply_text: format!(
+                            "收到，已顺手补进刚才的「{}」里了（如果我说错了，直接回复“不是这个”或撤销即可）。",
+                            active_task.title
+                        ),
+                    })
+                }
+                FollowupRouteDecision::ConfirmRequired { .. } => {
+                    Some(RouterEarlyAction::NeedsConfirmation {
+                        reply_text: format!(
+                            "后台正在推进「{}」，你刚才这句话是想对这个任务执行操作，还是我们另外聊别的事？（如果是针对它，请明确说一声再继续）",
+                            active_task.title
+                        ),
+                    })
+                }
+            }
+        });
+
+    if let Some(action) = router_early {
+        let (reply_text, router_model, batched_info) = match action {
+            RouterEarlyAction::FollowupQueued {
+                task_id,
+                queued_count,
+                reply_text,
+            } => (
+                reply_text,
+                "bob-router-queued",
+                Some((task_id, queued_count)),
+            ),
+            RouterEarlyAction::NeedsConfirmation { reply_text } => {
+                (reply_text, "bob-router-confirm", None)
+            }
+        };
+        if let Ok(mut guard) = state.lock() {
+            let _ = guard.app.finish_direct_execution(
+                &execution_id,
+                DirectExecutionOutcome::Completed {
+                    text: reply_text.clone(),
+                    provider_reported_model: Some(router_model.to_string()),
+                    input_tokens: Some(0),
+                    output_tokens: Some(0),
+                },
+                now_millis(),
+            );
+        }
         let reply_message_id = format!("direct-reply:{execution_id}");
         events.write_event(
             &mut stream,
@@ -981,21 +1017,23 @@ pub fn handle_http_stream(
             &mut stream,
             &event_to_wire_json(
                 &JarvisStreamEvent::TextDelta {
-                    delta: ack_text.clone(),
+                    delta: reply_text.clone(),
                 },
                 Some(&reply_message_id),
             ),
         );
-        events.write_event(
-            &mut stream,
-            &event_to_wire_json(
-                &JarvisStreamEvent::FollowupBatched {
-                    task_id,
-                    queued_count,
-                },
-                Some(&reply_message_id),
-            ),
-        );
+        if let Some((task_id, queued_count)) = batched_info {
+            events.write_event(
+                &mut stream,
+                &event_to_wire_json(
+                    &JarvisStreamEvent::FollowupBatched {
+                        task_id,
+                        queued_count,
+                    },
+                    Some(&reply_message_id),
+                ),
+            );
+        }
         events.write_event(
             &mut stream,
             &event_to_wire_json(
@@ -1010,7 +1048,7 @@ pub fn handle_http_stream(
             &event_to_wire_json(
                 &JarvisStreamEvent::Done {
                     conversation_id: conv_id,
-                    full_text: ack_text,
+                    full_text: reply_text,
                     usage: TurnUsageSummary::default(),
                 },
                 Some(&reply_message_id),

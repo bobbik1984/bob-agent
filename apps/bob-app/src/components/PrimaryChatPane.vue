@@ -944,7 +944,7 @@ async function handleUndoQuickTodo() {
 }
 
 .streaming-live-bubble {
-  border-left: 3px solid var(--accent-primary);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, var(--line));
   background: var(--bg-secondary);
 }
 
@@ -983,8 +983,7 @@ async function handleUndoQuickTodo() {
   gap: var(--gap-xs);
   padding: 0.45rem 0.65rem;
   border-radius: var(--radius-card);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--accent-primary);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, var(--line));
   background: var(--bg-primary);
 }
 

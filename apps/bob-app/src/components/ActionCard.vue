@@ -537,16 +537,16 @@ const visibleFields = computed(() => {
 
 .action-card.card-approval,
 .action-card.card-takeover {
-  border-left: 3px solid var(--color-warning);
+  border-color: color-mix(in srgb, var(--color-warning) 40%, var(--line));
 }
 
 .action-card.status-approved {
-  border-left-color: var(--color-success);
+  border-color: color-mix(in srgb, var(--color-success) 38%, var(--line));
 }
 
 .action-card.status-rejected,
 .action-card.status-auto_dismissed {
-  border-left-color: var(--line);
+  border-color: var(--line);
   opacity: 0.82;
 }
 

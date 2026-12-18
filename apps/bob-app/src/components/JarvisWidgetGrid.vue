@@ -777,7 +777,7 @@ function handleReviewPending() {
 }
 
 .widget-card.widget-pending {
-  border-left: 3px solid var(--color-warning);
+  border-color: color-mix(in srgb, var(--color-warning) 40%, var(--line));
 }
 
 .widget-card-header {

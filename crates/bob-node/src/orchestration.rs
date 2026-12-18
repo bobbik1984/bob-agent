@@ -7,7 +7,8 @@ use bob_runtime::orchestrator::{
     bootstrap_workspace_local, build_review_card, clamp_max_auto_rounds, evaluate_round_outcome,
     extract_child_artifacts, extract_failure_signature, AutonomyMode, ChildTurnOutcome,
     OrchestrationRoundRecord, OrchestrationRun, OrchestrationStage, OrchestrationStatus,
-    OrchestrationStore, RoundTransition, HARD_MAX_AUTO_ROUNDS,
+    OrchestrationStore, RoundTransition, SideEffectClass, VerificationStatus,
+    HARD_MAX_AUTO_ROUNDS,
 };
 use bob_runtime::tool_bus::{ActionRiskLevel, BobToolBus, ToolSpec};
 use bob_runtime::ModelHubRuntime;
@@ -341,6 +342,8 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
     let run_id = generate_request_id("orch");
     let run = OrchestrationRun {
         run_id: run_id.clone(),
+        delegation_id: Some(format!("del-{run_id}")),
+        revision: 1,
         conversation_id: conv_id,
         project_id,
         title: title.to_string(),
@@ -350,6 +353,7 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
         autonomy_mode,
         max_auto_rounds,
         current_round: 1,
+        attempt: 0,
         connection_id: conn_id.to_string(),
         harness: harness.to_string(),
         workspace: workspace.to_string(),
@@ -359,6 +363,12 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
         last_prompt: prompt.to_string(),
         last_child_summary: None,
         last_failure_signatures: Vec::new(),
+        last_poll_error_at: None,
+        last_poll_error: None,
+        retry_after_at: None,
+        recovery_deadline_at: None,
+        side_effect_class: SideEffectClass::WorkspaceMutating,
+        verification_status: VerificationStatus::Unchecked,
         review_summary: None,
         review_issues: Vec::new(),
         suggested_next_prompt: None,
@@ -644,20 +654,27 @@ fn extract_latest_assistant_excerpt(page: &Value) -> String {
     String::new()
 }
 
-/// Lightweight read-only Main-Agent review call (falls back deterministically if LLM unavailable).
+/// Lightweight read-only Main-Agent review call.
+/// Enforces `BOB-D-024`: fallback prose or unbound excerpts NEVER grant `dod_satisfied = true`,
+/// and `receipt_failed` unconditionally prevents `dod_satisfied = true`.
 fn run_lightweight_review(
     state: &Arc<Mutex<NodeContext>>,
     data_dir: &Path,
     run: &OrchestrationRun,
     child_text: &str,
     receipt_failed: bool,
-) -> (bool, bool, String, Vec<String>, Option<String>) {
+    evidence_bound: bool,
+) -> (bool, VerificationStatus, bool, String, Vec<String>, Option<String>) {
     let failure_sig = extract_failure_signature(child_text);
     let fallback = || {
-        let dod_ok = !receipt_failed && failure_sig.is_none() && !child_text.trim().is_empty();
+        let ver_status = if receipt_failed || failure_sig.is_some() {
+            VerificationStatus::Failed
+        } else {
+            VerificationStatus::Unproven
+        };
         let summary = if child_text.trim().is_empty() {
             format!(
-                "Node '{}' ({}) finished round {}.",
+                "Node '{}' ({}) finished round {} without verifiable output.",
                 run.connection_id, run.harness, run.current_round
             )
         } else {
@@ -666,7 +683,7 @@ fn run_lightweight_review(
         let issues = if receipt_failed || failure_sig.is_some() {
             vec!["Child node reported errors; inspect output or dispatch a targeted fix.".to_string()]
         } else {
-            vec![]
+            vec!["Objective verification unavailable; awaiting verification or review.".to_string()]
         };
         let next_prompt = if receipt_failed || failure_sig.is_some() {
             Some(format!(
@@ -681,7 +698,7 @@ fn run_lightweight_review(
         } else {
             None
         };
-        (dod_ok, false, summary, issues, next_prompt)
+        (false, ver_status, false, summary, issues, next_prompt)
     };
 
     // Respect monthly budget cap strictly before calling any commercial LLM.
@@ -826,21 +843,29 @@ fn run_lightweight_review(
     let Ok(parsed) = serde_json::from_str::<Value>(json_slice) else {
         return fallback();
     };
-    let dod_ok = parsed
+    let raw_dod = parsed
         .get("dod_satisfied")
         .and_then(Value::as_bool)
-        .unwrap_or(!receipt_failed && failure_sig.is_none());
+        .unwrap_or(false);
+    let dod_ok = !receipt_failed && evidence_bound && failure_sig.is_none() && raw_dod;
     let needs_human = parsed
         .get("needs_human_decision")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let ver_status = if receipt_failed || failure_sig.is_some() {
+        VerificationStatus::Failed
+    } else if dod_ok && !needs_human {
+        VerificationStatus::Verified
+    } else {
+        VerificationStatus::Unproven
+    };
     let summary = parsed
         .get("summary")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
-        .unwrap_or_else(|| fallback().2);
+        .unwrap_or_else(|| fallback().3);
     let issues: Vec<String> = parsed
         .get("issues")
         .and_then(Value::as_array)
@@ -859,13 +884,73 @@ fn run_lightweight_review(
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"))
         .map(ToString::to_string);
 
-    (dod_ok, needs_human, summary, issues, next_prompt)
+    (dod_ok, ver_status, needs_human, summary, issues, next_prompt)
+}
+
+const DEFAULT_INFRA_RECOVERY_WINDOW_MS: i64 = 2 * 3600 * 1000;
+
+fn handle_poll_rpc_error(data_dir: &Path, mut run: OrchestrationRun, expected_rev: u64, err: String) {
+    let now = now_millis();
+    run.attempt = run.attempt.saturating_add(1);
+    run.last_poll_error_at = Some(now);
+    run.last_poll_error = Some(err.clone());
+    let deadline = run
+        .recovery_deadline_at
+        .get_or_insert(now + DEFAULT_INFRA_RECOVERY_WINDOW_MS);
+    let deadline_val = *deadline;
+
+    if now < deadline_val {
+        let backoff_ms = match run.attempt {
+            1 => 30_000,
+            2 => 120_000,
+            _ => 300_000,
+        };
+        run.status = OrchestrationStatus::WaitingNodeOnline;
+        run.retry_after_at = Some(now + backoff_ms);
+        run.updated_at = now;
+        let _ = OrchestrationStore::cas_update_run(data_dir, expected_rev, run);
+        return;
+    }
+
+    // Recovery window expired -> escalate ONCE via CAS so user is alerted cleanly.
+    run.status = if run.side_effect_class == SideEffectClass::ReadOnly {
+        OrchestrationStatus::Failed
+    } else {
+        OrchestrationStatus::UnknownPendingReconcile
+    };
+    run.retry_after_at = None;
+    run.updated_at = now;
+    run.review_summary = Some(format!(
+        "节点「{}」连续失联超时（已等待恢复并尝试 {} 次查询），请确认设备在线后核对原任务是否已执行：{}",
+        run.connection_id, run.attempt, err
+    ));
+    let card = build_review_card(&run, now);
+    run.review_card_id = Some(card.id.clone());
+    if let Ok(saved) = OrchestrationStore::cas_update_run(data_dir, expected_rev, run) {
+        let card_val = serde_json::to_value(&card).ok();
+        save_orchestration_message(
+            data_dir,
+            &saved.conversation_id,
+            &format!("orch-recover:{}:a{}", saved.run_id, saved.attempt),
+            saved.review_summary.as_deref().unwrap_or("Node recovery timeout"),
+            card_val.as_ref(),
+        );
+        push_channels::notify_approval_wakeup_async(
+            data_dir.to_path_buf(),
+            format!("orch-recover:{}:a{}", saved.run_id, saved.attempt),
+        );
+    }
 }
 
 fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut run: OrchestrationRun) {
     let Some(req_id) = run.active_request_id.clone() else {
         return;
     };
+    let now = now_millis();
+    if run.retry_after_at.is_some_and(|t| now < t) {
+        return;
+    }
+    let expected_rev = run.revision;
     let receipt = match route_node_rpc(
         data_dir,
         &run.connection_id,
@@ -874,12 +959,18 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
             "connectionId": &run.connection_id,
             "sessionId": &run.session_id,
             "requestId": &req_id,
-            "text": &run.last_prompt,
         }),
     ) {
         Ok(v) => v,
-        Err(_) => return,
+        Err(err) => {
+            handle_poll_rpc_error(data_dir, run, expected_rev, err);
+            return;
+        }
     };
+
+    // Successful receipt resets transient infra backoff counters.
+    run.last_poll_error = None;
+    run.retry_after_at = None;
 
     let raw_status = receipt
         .get("status")
@@ -893,52 +984,54 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
     let is_completed = matches!(raw_status.as_str(), "completed" | "done" | "succeeded" | "settled");
 
     if !is_cancelled && !is_failed && !is_completed {
-        if run.status == OrchestrationStatus::Dispatched
-            && matches!(raw_status.as_str(), "running" | "in_progress" | "streaming")
+        if matches!(
+            run.status,
+            OrchestrationStatus::Dispatched | OrchestrationStatus::WaitingNodeOnline
+        ) && matches!(raw_status.as_str(), "running" | "in_progress" | "streaming")
         {
             run.status = OrchestrationStatus::Running;
             run.updated_at = now_millis();
-            if let Ok(mut store) = OrchestrationStore::open(data_dir) {
-                let _ = store.upsert_run(run);
-            }
+            let _ = OrchestrationStore::cas_update_run(data_dir, expected_rev, run);
         }
         return;
     }
 
-    // Pull latest assistant reply excerpt from remote node
-    let child_excerpt = receipt
+    // Bind child excerpt to the current receipt first; page fallback is marked unbound so it can never grant dod=true.
+    let bound_excerpt = receipt
         .get("summary")
         .or_else(|| receipt.get("lastAssistantText"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            route_node_rpc(
-                data_dir,
-                &run.connection_id,
-                "app_dsh_page",
-                &json!({
-                    "connectionId": &run.connection_id,
-                    "sessionId": &run.session_id,
-                }),
-            )
-            .map(|p| extract_latest_assistant_excerpt(&p))
-            .unwrap_or_default()
-        });
+        .map(ToString::to_string);
+    let evidence_bound = bound_excerpt.is_some();
+    let child_excerpt = bound_excerpt.unwrap_or_else(|| {
+        route_node_rpc(
+            data_dir,
+            &run.connection_id,
+            "app_dsh_page",
+            &json!({
+                "connectionId": &run.connection_id,
+                "sessionId": &run.session_id,
+            }),
+        )
+        .map(|p| extract_latest_assistant_excerpt(&p))
+        .unwrap_or_default()
+    });
 
     let failure_sig = extract_failure_signature(&child_excerpt);
-    let (dod_satisfied, needs_human_decision, review_summary, review_issues, suggested_next_prompt) =
+    let (dod_satisfied, verification_status, needs_human_decision, review_summary, review_issues, suggested_next_prompt) =
         if is_cancelled {
             (
                 false,
+                VerificationStatus::Unchecked,
                 false,
                 format!("Node '{}' cancelled the run.", run.connection_id),
                 vec![],
                 None,
             )
         } else {
-            run_lightweight_review(state, data_dir, &run, &child_excerpt, is_failed)
+            run_lightweight_review(state, data_dir, &run, &child_excerpt, is_failed, evidence_bound)
         };
 
     let outcome = ChildTurnOutcome {
@@ -973,6 +1066,7 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
     run.review_issues = review_issues;
     run.suggested_next_prompt = suggested_next_prompt;
     run.dod_satisfied = dod_satisfied;
+    run.verification_status = verification_status;
     run.artifacts = extract_child_artifacts(&child_excerpt, &run.connection_id, &run.session_id);
     run.updated_at = now;
 
@@ -981,25 +1075,38 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
             next_round,
             next_prompt,
         } => {
+            // Claim dispatch intent FIRST via CAS so two pollers can never double-dispatch.
+            let mut claiming = run.clone();
             let next_req_id = generate_request_id("orch-req");
+            claiming.status = OrchestrationStatus::Dispatching;
+            claiming.active_request_id = Some(next_req_id.clone());
+            claiming.updated_at = now;
+            let Ok(claimed) = OrchestrationStore::cas_update_run(data_dir, expected_rev, claiming) else {
+                return;
+            };
+            let claimed_rev = claimed.revision;
+
             let dispatch_res = route_node_rpc(
                 data_dir,
-                &run.connection_id,
+                &claimed.connection_id,
                 "app_dsh_prompt",
                 &json!({
-                    "connectionId": &run.connection_id,
-                    "sessionId": &run.session_id,
+                    "connectionId": &claimed.connection_id,
+                    "sessionId": &claimed.session_id,
                     "text": &next_prompt,
                     "requestId": &next_req_id,
                     "approvalMode": "full_auto",
                 }),
             );
             if dispatch_res.is_ok() {
-                run.current_round = next_round;
-                run.active_request_id = Some(next_req_id.clone());
-                run.last_prompt = next_prompt.clone();
-                run.status = OrchestrationStatus::AutoRetrying;
-                run.rounds.push(OrchestrationRoundRecord {
+                let mut retrying = claimed;
+                retrying.current_round = next_round;
+                retrying.active_request_id = Some(next_req_id.clone());
+                retrying.last_prompt = next_prompt.clone();
+                retrying.status = OrchestrationStatus::AutoRetrying;
+                retrying.attempt = 0;
+                retrying.recovery_deadline_at = None;
+                retrying.rounds.push(OrchestrationRoundRecord {
                     round: next_round,
                     request_id: next_req_id,
                     prompt: next_prompt,
@@ -1011,24 +1118,45 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
                     review_summary: None,
                     dod_satisfied: false,
                 });
-                if let Ok(mut store) = OrchestrationStore::open(data_dir) {
-                    let _ = store.upsert_run(run.clone());
+                if OrchestrationStore::cas_update_run(data_dir, claimed_rev, retrying.clone()).is_ok() {
+                    save_orchestration_message(
+                        data_dir,
+                        &retrying.conversation_id,
+                        &format!("orch-retry:{}:r{}", retrying.run_id, next_round),
+                        &format!(
+                            "[L2 自动纠错 · 第 {}/{} 轮] {}：{}",
+                            next_round, retrying.max_auto_rounds, retrying.title, review_summary
+                        ),
+                        None,
+                    );
                 }
-                save_orchestration_message(
-                    data_dir,
-                    &run.conversation_id,
-                    &format!("orch-retry:{}:r{}", run.run_id, next_round),
-                    &format!(
-                        "[L2 自动纠错 · 第 {}/{} 轮] {}：{}",
-                        next_round, run.max_auto_rounds, run.title, review_summary
-                    ),
-                    None,
-                );
                 return;
             }
-            // If auto-retry dispatch itself fails, fall through cleanly to PauseForReview
-            run.status = OrchestrationStatus::Failed;
+            // Dispatch outcome ambiguous for non-ReadOnly -> reconcile instead of silent retry.
+            run = claimed;
+            run.status = if run.side_effect_class == SideEffectClass::ReadOnly {
+                OrchestrationStatus::Failed
+            } else {
+                OrchestrationStatus::UnknownPendingReconcile
+            };
             run.active_request_id = None;
+            let card = build_review_card(&run, now);
+            run.review_card_id = Some(card.id.clone());
+            if let Ok(saved) = OrchestrationStore::cas_update_run(data_dir, claimed_rev, run) {
+                let card_val = serde_json::to_value(&card).ok();
+                save_orchestration_message(
+                    data_dir,
+                    &saved.conversation_id,
+                    &format!("orch-review:{}:r{}", saved.run_id, saved.current_round),
+                    &review_summary,
+                    card_val.as_ref(),
+                );
+                push_channels::notify_approval_wakeup_async(
+                    data_dir.to_path_buf(),
+                    format!("orch-review:{}:r{}", saved.run_id, saved.current_round),
+                );
+            }
+            return;
         }
         RoundTransition::Cancelled => {
             run.status = OrchestrationStatus::Cancelled;
@@ -1042,21 +1170,20 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
 
     let card = build_review_card(&run, now);
     run.review_card_id = Some(card.id.clone());
-    if let Ok(mut store) = OrchestrationStore::open(data_dir) {
-        let _ = store.upsert_run(run.clone());
+    if let Ok(saved) = OrchestrationStore::cas_update_run(data_dir, expected_rev, run) {
+        let card_val = serde_json::to_value(&card).ok();
+        save_orchestration_message(
+            data_dir,
+            &saved.conversation_id,
+            &format!("orch-review:{}:r{}", saved.run_id, saved.current_round),
+            &review_summary,
+            card_val.as_ref(),
+        );
+        push_channels::notify_approval_wakeup_async(
+            data_dir.to_path_buf(),
+            format!("orch-review:{}:r{}", saved.run_id, saved.current_round),
+        );
     }
-    let card_val = serde_json::to_value(&card).ok();
-    save_orchestration_message(
-        data_dir,
-        &run.conversation_id,
-        &format!("orch-review:{}:r{}", run.run_id, run.current_round),
-        &review_summary,
-        card_val.as_ref(),
-    );
-    push_channels::notify_approval_wakeup_async(
-        data_dir.to_path_buf(),
-        format!("orch-review:{}:r{}", run.run_id, run.current_round),
-    );
 }
 
 /// Spawns the lightweight background Orchestration Watcher thread (zero work when idle).
@@ -1065,6 +1192,10 @@ pub fn spawn_orchestration_watcher(
     data_dir: PathBuf,
     stop: Arc<AtomicBool>,
 ) {
+    // Reconcile any interrupted `Dispatching` runs or terminal unconsumed followups cleanly on startup.
+    let _ = OrchestrationStore::reconcile_on_startup(&data_dir);
+    let _ = bob_runtime::worker_ledger::WorkerTaskStore::reconcile_on_startup(&data_dir);
+
     std::thread::spawn(move || {
         while !stop.load(Ordering::SeqCst) {
             if let Ok(store) = OrchestrationStore::open(&data_dir) {
@@ -1098,6 +1229,8 @@ mod tests {
         let mut store = OrchestrationStore::open(data_dir).unwrap();
         let run = OrchestrationRun {
             run_id: "orch-node-1".to_string(),
+            delegation_id: Some("del-orch-node-1".to_string()),
+            revision: 1,
             conversation_id: "conv-main".to_string(),
             project_id: Some("proj-bob".to_string()),
             title: "Build release".to_string(),
@@ -1107,6 +1240,7 @@ mod tests {
             autonomy_mode: AutonomyMode::L1Review,
             max_auto_rounds: 1,
             current_round: 1,
+            attempt: 0,
             connection_id: "vps3".to_string(),
             harness: "codex".to_string(),
             workspace: "/home/ubuntu/code/bob-agent-next".to_string(),
@@ -1116,6 +1250,12 @@ mod tests {
             last_prompt: "Run tests".to_string(),
             last_child_summary: Some("270 tests passed".to_string()),
             last_failure_signatures: vec![],
+            last_poll_error_at: None,
+            last_poll_error: None,
+            retry_after_at: None,
+            recovery_deadline_at: None,
+            side_effect_class: SideEffectClass::WorkspaceMutating,
+            verification_status: VerificationStatus::Verified,
             review_summary: Some("DoD satisfied".to_string()),
             review_issues: vec![],
             suggested_next_prompt: Some("Push to 1.0.2".to_string()),
@@ -1155,5 +1295,75 @@ mod tests {
             bus.get_spec("node_bootstrap_workspace").unwrap().risk_level,
             ActionRiskLevel::SideEffect
         );
+    }
+
+    #[test]
+    fn poll_rpc_error_waits_silently_before_deadline_and_escalates_once_after_expiry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let mut store = OrchestrationStore::open(data_dir).unwrap();
+        let run = OrchestrationRun {
+            run_id: "orch-err-1".to_string(),
+            delegation_id: Some("del-orch-err-1".to_string()),
+            revision: 0,
+            conversation_id: "conv-err".to_string(),
+            project_id: None,
+            title: "Render job".to_string(),
+            goal: "Finish render".to_string(),
+            dod: vec![],
+            stage: OrchestrationStage::Execute,
+            autonomy_mode: AutonomyMode::L2BoundedLoop,
+            max_auto_rounds: 3,
+            current_round: 1,
+            attempt: 0,
+            connection_id: "gpu-local".to_string(),
+            harness: "dsh".to_string(),
+            workspace: "/tmp/ws".to_string(),
+            session_id: "s1".to_string(),
+            active_request_id: Some("req-err-1".to_string()),
+            status: OrchestrationStatus::Dispatched,
+            last_prompt: "Render".to_string(),
+            last_child_summary: None,
+            last_failure_signatures: vec![],
+            last_poll_error_at: None,
+            last_poll_error: None,
+            retry_after_at: None,
+            recovery_deadline_at: None,
+            side_effect_class: SideEffectClass::WorkspaceMutating,
+            verification_status: VerificationStatus::Unchecked,
+            review_summary: None,
+            review_issues: vec![],
+            suggested_next_prompt: None,
+            dod_satisfied: false,
+            review_card_id: None,
+            artifacts: vec![],
+            created_at: 1000,
+            updated_at: 1000,
+            rounds: vec![],
+        };
+        let saved = store.upsert_run(run).unwrap();
+
+        // First error within recovery window: moves to WaitingNodeOnline silently with backoff
+        handle_poll_rpc_error(data_dir, saved.clone(), saved.revision, "NODE_OFFLINE".into());
+        let after_first = OrchestrationStore::open(data_dir)
+            .unwrap()
+            .get_run("orch-err-1")
+            .unwrap();
+        assert_eq!(after_first.status, OrchestrationStatus::WaitingNodeOnline);
+        assert_eq!(after_first.attempt, 1);
+        assert!(after_first.retry_after_at.is_some());
+        assert!(after_first.review_card_id.is_none());
+
+        // Expired deadline: escalates to UnknownPendingReconcile with a review card
+        let mut expired = after_first.clone();
+        expired.recovery_deadline_at = Some(1);
+        let expired_rev = expired.revision;
+        handle_poll_rpc_error(data_dir, expired, expired_rev, "NODE_OFFLINE".into());
+        let after_expiry = OrchestrationStore::open(data_dir)
+            .unwrap()
+            .get_run("orch-err-1")
+            .unwrap();
+        assert_eq!(after_expiry.status, OrchestrationStatus::UnknownPendingReconcile);
+        assert!(after_expiry.review_card_id.is_some());
     }
 }

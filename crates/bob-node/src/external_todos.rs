@@ -16,6 +16,10 @@ struct ExternalTodosConfig {
     sources: Vec<ExternalSourceConfig>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct ExternalSourceConfig {
     id: String,
@@ -30,6 +34,8 @@ struct ExternalSourceConfig {
     web_url: Option<String>,
     #[serde(default)]
     auth_token: Option<String>,
+    #[serde(default = "default_true")]
+    exclude_agent_tasks: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +242,29 @@ fn non_empty_field<'a>(item: &'a Value, keys: &[&str]) -> Option<&'a str> {
     None
 }
 
+fn classify_external_assignee_kind(raw: &Value) -> &'static str {
+    if let Some(explicit) = non_empty_field(raw, &["assignee_kind", "assigneeKind", "执行主体"]) {
+        let lower = explicit.to_ascii_lowercase();
+        if matches!(lower.as_str(), "agent" | "ai" | "bob" | "bot" | "auto") {
+            return "agent";
+        }
+        if matches!(lower.as_str(), "human" | "user" | "person") {
+            return "human";
+        }
+    }
+    let counterparty = non_empty_field(raw, &["对接方", "counterparty"]).unwrap_or("");
+    let title = non_empty_field(raw, &["事项简称", "title"]).unwrap_or("");
+    let notes = non_empty_field(raw, &["备注", "note", "具体内容", "description"]).unwrap_or("");
+    let combined = format!("{counterparty} {title} {notes}");
+    if combined.contains("仅模型几何清理")
+        || counterparty.contains("BIM 模型整合方")
+        || (title.contains("Place Holder") && title.contains("模型") && title.contains("修剪"))
+    {
+        return "agent";
+    }
+    "human"
+}
+
 fn map_external_item(source: &ExternalSourceConfig, raw: &Value) -> Option<Value> {
     let ext_id = non_empty_field(raw, &["待办编号", "todo_id", "id"])?;
     let title = non_empty_field(raw, &["事项简称", "title", "具体内容", "description"])?;
@@ -283,6 +312,7 @@ fn map_external_item(source: &ExternalSourceConfig, raw: &Value) -> Option<Value
         "project_id": source.project_id,
         "title": title,
         "kind": "todo",
+        "assignee_kind": classify_external_assignee_kind(raw),
         "status": status,
         "priority": priority,
         "start_at": Value::Null,
@@ -379,7 +409,32 @@ pub(crate) fn fetch_external_schedules(data_dir: &Path) -> Vec<Value> {
     }
     let mut out = Vec::new();
     for source in &sources {
-        out.extend(fetch_source_items(data_dir, source));
+        for item in fetch_source_items(data_dir, source) {
+            if source.exclude_agent_tasks
+                && item.get("assignee_kind").and_then(Value::as_str) == Some("agent")
+            {
+                continue;
+            }
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Exposes external agent/3D automation tickets separately from personal Human Todos (`BOB-D-024`).
+#[allow(dead_code)]
+pub(crate) fn fetch_external_agent_jobs(data_dir: &Path) -> Vec<Value> {
+    let sources = load_sources(data_dir);
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for source in &sources {
+        for item in fetch_source_items(data_dir, source) {
+            if item.get("assignee_kind").and_then(Value::as_str) == Some("agent") {
+                out.push(item);
+            }
+        }
     }
     out
 }
@@ -659,5 +714,67 @@ mod tests {
             calls.lock().unwrap()[0],
             "GET:/api/todo|Bearer test-only-token"
         );
+    }
+
+    #[test]
+    fn automated_3d_agent_tasks_are_excluded_from_personal_schedules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = ExternalSourceConfig {
+            id: "longhua".into(),
+            label: "Mall".into(),
+            project_id: Some("crwork".into()),
+            list_url: "https://map.example.com/api/todo".into(),
+            upsert_url: None,
+            web_url: None,
+            auth_token: None,
+            exclude_agent_tasks: true,
+        };
+        let human_raw = json!({
+            "待办编号": "TODO-H-1",
+            "事项简称": "周五与设计院现场核对",
+            "对接方": "设计院",
+            "状态": "待处理",
+            "截止日期": "2026-12-19"
+        });
+        let explicit_agent_raw = json!({
+            "待办编号": "TODO-A-1",
+            "事项简称": "生成 B2 层对比图",
+            "assignee_kind": "agent",
+            "状态": "待处理",
+            "截止日期": "2026-12-19"
+        });
+        let legacy_3d_raw = json!({
+            "待办编号": "TODO-20261216-01",
+            "事项简称": "L1 室内模型地面 Place Holder 超出边界与景观首层地面重叠，需修剪",
+            "对接方": "BIM 模型整合方",
+            "备注": "仅模型几何清理，不涉及任何铺位条件图版本",
+            "状态": "待处理",
+            "截止日期": "2026-12-19"
+        });
+        let key = cache_key(tmp.path(), &src.id);
+        let mapped = vec![
+            map_external_item(&src, &human_raw).unwrap(),
+            map_external_item(&src, &explicit_agent_raw).unwrap(),
+            map_external_item(&src, &legacy_3d_raw).unwrap(),
+        ];
+        cache_store().lock().unwrap().insert(
+            key,
+            CachedSource {
+                fetched_at: Instant::now(),
+                items: mapped,
+            },
+        );
+        std::fs::write(
+            tmp.path().join(CONFIG_FILENAME),
+            json!({ "sources": [{ "id": "longhua", "label": "Mall", "list_url": "https://map.example.com/api/todo" }] }).to_string(),
+        )
+        .unwrap();
+
+        let personal = fetch_external_schedules(tmp.path());
+        assert_eq!(personal.len(), 1);
+        assert_eq!(personal[0]["external_id"], "TODO-H-1");
+
+        let agent_jobs = fetch_external_agent_jobs(tmp.path());
+        assert_eq!(agent_jobs.len(), 2);
     }
 }

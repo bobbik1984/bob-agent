@@ -17,9 +17,27 @@ use crate::tool_bus::{ActionRiskLevel, CardField, CardItem, StructuredCard};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, OnceLock,
+};
+
+static ORCH_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn orch_lock_for(data_dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(data_dir.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
 
 pub const DEFAULT_L2_MAX_AUTO_ROUNDS: u32 = 3;
 pub const HARD_MAX_AUTO_ROUNDS: u32 = 6;
@@ -413,13 +431,35 @@ impl AutonomyMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SideEffectClass {
+    ReadOnly,
+    #[default]
+    WorkspaceMutating,
+    ExternalSideEffect,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationStatus {
+    #[default]
+    Unchecked,
+    Verified,
+    Unproven,
+    Failed,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum OrchestrationStatus {
+    Dispatching,
     Dispatched,
     Running,
+    WaitingNodeOnline,
     AwaitingReview,
     AutoRetrying,
+    UnknownPendingReconcile,
     Completed,
     HaltedNoProgress,
     HaltedMaxRounds,
@@ -429,13 +469,20 @@ pub enum OrchestrationStatus {
 
 impl OrchestrationStatus {
     pub fn is_active(self) -> bool {
-        matches!(self, Self::Dispatched | Self::Running | Self::AutoRetrying)
+        matches!(
+            self,
+            Self::Dispatched | Self::Running | Self::AutoRetrying | Self::WaitingNodeOnline
+        )
     }
 
     pub fn is_reviewable(self) -> bool {
         matches!(
             self,
-            Self::AwaitingReview | Self::HaltedNoProgress | Self::HaltedMaxRounds | Self::Failed
+            Self::AwaitingReview
+                | Self::HaltedNoProgress
+                | Self::HaltedMaxRounds
+                | Self::Failed
+                | Self::UnknownPendingReconcile
         )
     }
 }
@@ -462,6 +509,10 @@ pub struct OrchestrationRoundRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrchestrationRun {
     pub run_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_id: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
     pub conversation_id: String,
     #[serde(default)]
     pub project_id: Option<String>,
@@ -475,6 +526,8 @@ pub struct OrchestrationRun {
     pub autonomy_mode: AutonomyMode,
     pub max_auto_rounds: u32,
     pub current_round: u32,
+    #[serde(default)]
+    pub attempt: u32,
     pub connection_id: String,
     pub harness: String,
     pub workspace: String,
@@ -487,6 +540,18 @@ pub struct OrchestrationRun {
     pub last_child_summary: Option<String>,
     #[serde(default)]
     pub last_failure_signatures: Vec<String>,
+    #[serde(default)]
+    pub last_poll_error_at: Option<i64>,
+    #[serde(default)]
+    pub last_poll_error: Option<String>,
+    #[serde(default)]
+    pub retry_after_at: Option<i64>,
+    #[serde(default)]
+    pub recovery_deadline_at: Option<i64>,
+    #[serde(default)]
+    pub side_effect_class: SideEffectClass,
+    #[serde(default)]
+    pub verification_status: VerificationStatus,
     #[serde(default)]
     pub review_summary: Option<String>,
     #[serde(default)]
@@ -517,30 +582,92 @@ pub struct OrchestrationStore {
 }
 
 impl OrchestrationStore {
-    pub fn open(data_dir: &Path) -> Result<Self, &'static str> {
+    fn open_unlocked(data_dir: &Path) -> Result<Self, &'static str> {
         let _ = std::fs::create_dir_all(data_dir);
         let file_path = data_dir.join("orchestration_runs.json");
-        let data = if file_path.is_file() {
-            let content =
-                std::fs::read_to_string(&file_path).map_err(|_| "ORCHESTRATION_READ_FAILED")?;
-            serde_json::from_str::<OrchestrationStoreData>(&content).unwrap_or_default()
-        } else {
-            OrchestrationStoreData::default()
+        let data = match std::fs::read(&file_path) {
+            Ok(bytes) => {
+                if bytes.is_empty() {
+                    let backup = data_dir.join(format!(
+                        "orchestration_runs.json.corrupt.{}",
+                        crate::now_millis()
+                    ));
+                    let _ = std::fs::rename(&file_path, &backup);
+                    return Err("ORCHESTRATION_CORRUPT");
+                }
+                match serde_json::from_slice::<OrchestrationStoreData>(&bytes) {
+                    Ok(parsed) => parsed,
+                    Err(_) => {
+                        let backup = data_dir.join(format!(
+                            "orchestration_runs.json.corrupt.{}",
+                            crate::now_millis()
+                        ));
+                        let _ = std::fs::rename(&file_path, &backup);
+                        return Err("ORCHESTRATION_CORRUPT");
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                OrchestrationStoreData::default()
+            }
+            Err(_) => return Err("ORCHESTRATION_READ_FAILED"),
         };
         Ok(Self { file_path, data })
     }
 
-    pub fn save_atomic(&self) -> Result<(), &'static str> {
+    pub fn open(data_dir: &Path) -> Result<Self, &'static str> {
+        let lock = orch_lock_for(data_dir);
+        let _guard = lock.lock().map_err(|_| "ORCHESTRATION_LOCK_POISONED")?;
+        Self::open_unlocked(data_dir)
+    }
+
+    fn save_unlocked(&self) -> Result<(), &'static str> {
         let serialized = serde_json::to_string_pretty(&self.data)
             .map_err(|_| "ORCHESTRATION_SERIALIZE_FAILED")?;
-        let tmp_path = self.file_path.with_extension("json.tmp");
-        std::fs::write(&tmp_path, serialized.as_bytes())
-            .map_err(|_| "ORCHESTRATION_WRITE_FAILED")?;
-        std::fs::rename(&tmp_path, &self.file_path).map_err(|_| "ORCHESTRATION_WRITE_FAILED")?;
+        let seq = ORCH_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = self.file_path.with_file_name(format!(
+            "orchestration_runs.json.tmp.{}.{}",
+            std::process::id(),
+            seq
+        ));
+        {
+            let mut file =
+                std::fs::File::create(&tmp_path).map_err(|_| "ORCHESTRATION_WRITE_FAILED")?;
+            file.write_all(serialized.as_bytes())
+                .map_err(|_| "ORCHESTRATION_WRITE_FAILED")?;
+            file.sync_all().map_err(|_| "ORCHESTRATION_WRITE_FAILED")?;
+        }
+        if std::fs::rename(&tmp_path, &self.file_path).is_err() {
+            if self.file_path.exists() {
+                let _ = std::fs::remove_file(&self.file_path);
+                if std::fs::rename(&tmp_path, &self.file_path).is_err() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err("ORCHESTRATION_WRITE_FAILED");
+                }
+            } else {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err("ORCHESTRATION_WRITE_FAILED");
+            }
+        }
         Ok(())
     }
 
-    pub fn upsert_run(&mut self, run: OrchestrationRun) -> Result<OrchestrationRun, &'static str> {
+    pub fn save_atomic(&self) -> Result<(), &'static str> {
+        let data_dir = self.file_path.parent().unwrap_or_else(|| Path::new("."));
+        let lock = orch_lock_for(data_dir);
+        let _guard = lock.lock().map_err(|_| "ORCHESTRATION_LOCK_POISONED")?;
+        self.save_unlocked()
+    }
+
+    pub fn upsert_run(&mut self, mut run: OrchestrationRun) -> Result<OrchestrationRun, &'static str> {
+        if run.delegation_id.is_none() {
+            run.delegation_id = Some(format!("del-{}", run.run_id));
+        }
+        if run.revision == 0 {
+            run.revision = 1;
+        } else {
+            run.revision = run.revision.saturating_add(1);
+        }
         if let Some(slot) = self.data.runs.iter_mut().find(|r| r.run_id == run.run_id) {
             *slot = run.clone();
         } else {
@@ -553,6 +680,64 @@ impl OrchestrationStore {
         }
         self.save_atomic()?;
         Ok(run)
+    }
+
+    /// Compare-And-Swap update under per-`data_dir` lock preventing concurrent poller races or
+    /// overwriting user cancel/accept actions.
+    pub fn cas_update_run(
+        data_dir: &Path,
+        expected_revision: u64,
+        mut run: OrchestrationRun,
+    ) -> Result<OrchestrationRun, &'static str> {
+        let lock = orch_lock_for(data_dir);
+        let _guard = lock.lock().map_err(|_| "ORCHESTRATION_LOCK_POISONED")?;
+        let mut store = Self::open_unlocked(data_dir)?;
+        let slot = store
+            .data
+            .runs
+            .iter_mut()
+            .find(|r| r.run_id == run.run_id)
+            .ok_or("ORCHESTRATION_RUN_NOT_FOUND")?;
+        if slot.revision != expected_revision {
+            return Err("ORCHESTRATION_REVISION_CONFLICT");
+        }
+        if run.delegation_id.is_none() {
+            run.delegation_id = slot.delegation_id.clone().or_else(|| Some(format!("del-{}", run.run_id)));
+        }
+        run.revision = expected_revision.saturating_add(1);
+        *slot = run.clone();
+        store.save_unlocked()?;
+        Ok(run)
+    }
+
+    /// Reconciles interrupted `Dispatching` runs on startup into `UnknownPendingReconcile`
+    /// so side-effecting dispatches are never blindly replayed after a crash.
+    pub fn reconcile_on_startup(data_dir: &Path) -> usize {
+        let lock = orch_lock_for(data_dir);
+        let Ok(_guard) = lock.lock() else {
+            return 0;
+        };
+        let Ok(mut store) = Self::open_unlocked(data_dir) else {
+            return 0;
+        };
+        let now = crate::now_millis();
+        let mut reconciled = 0usize;
+        for run in &mut store.data.runs {
+            if run.status == OrchestrationStatus::Dispatching {
+                run.status = OrchestrationStatus::UnknownPendingReconcile;
+                run.revision = run.revision.saturating_add(1);
+                run.updated_at = now;
+                run.review_summary = Some(
+                    "Recovered interrupted dispatch after restart; verify child execution before retrying."
+                        .to_string(),
+                );
+                reconciled += 1;
+            }
+        }
+        if reconciled > 0 {
+            let _ = store.save_unlocked();
+        }
+        reconciled
     }
 
     pub fn get_run(&self, run_id: &str) -> Option<OrchestrationRun> {
@@ -1029,6 +1214,8 @@ pub fn build_review_card(run: &OrchestrationRun, now_ms: i64) -> StructuredCard 
             OrchestrationStatus::HaltedNoProgress => "Halted: No Progress",
             OrchestrationStatus::HaltedMaxRounds => "Halted: Round Limit",
             OrchestrationStatus::Failed => "Execution Failed",
+            OrchestrationStatus::UnknownPendingReconcile => "Reconciliation Required",
+            OrchestrationStatus::WaitingNodeOnline => "Waiting Node Online",
             _ => "Awaiting Review",
         }
     };
@@ -1118,6 +1305,8 @@ mod tests {
     fn sample_run(mode: AutonomyMode, stage: OrchestrationStage, round: u32) -> OrchestrationRun {
         OrchestrationRun {
             run_id: "orch-test-1".to_string(),
+            delegation_id: Some("del-orch-test-1".to_string()),
+            revision: 1,
             conversation_id: "conv-main".to_string(),
             project_id: Some("proj-bob".to_string()),
             title: "Fix unit test".to_string(),
@@ -1127,6 +1316,7 @@ mod tests {
             autonomy_mode: mode,
             max_auto_rounds: clamp_max_auto_rounds(mode, None),
             current_round: round,
+            attempt: 0,
             connection_id: "vps3".to_string(),
             harness: "codex".to_string(),
             workspace: "/home/ubuntu/code/bob-agent-next".to_string(),
@@ -1136,6 +1326,12 @@ mod tests {
             last_prompt: "Fix failing test".to_string(),
             last_child_summary: None,
             last_failure_signatures: vec![],
+            last_poll_error_at: None,
+            last_poll_error: None,
+            retry_after_at: None,
+            recovery_deadline_at: None,
+            side_effect_class: SideEffectClass::WorkspaceMutating,
+            verification_status: VerificationStatus::Unchecked,
             review_summary: None,
             review_issues: vec![],
             suggested_next_prompt: None,
@@ -1362,5 +1558,49 @@ mod tests {
         assert_eq!(nodes[1].name, "bob-vm-02-gpu");
         assert_eq!(nodes[2].name, "render-03");
         assert_eq!(nodes[2].access_hint, "Tailscale 100.64.0.15");
+    }
+
+    #[test]
+    fn cas_update_startup_reconcile_and_corrupt_backup_prevent_races_and_wipes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let mut store = OrchestrationStore::open(data_dir).unwrap();
+        let mut run = sample_run(AutonomyMode::L2BoundedLoop, OrchestrationStage::Execute, 1);
+        run.revision = 0;
+        let saved = store.upsert_run(run).unwrap();
+        assert_eq!(saved.revision, 1);
+
+        // First CAS claiming Dispatching succeeds and bumps revision to 2
+        let mut claiming = saved.clone();
+        claiming.status = OrchestrationStatus::Dispatching;
+        claiming.attempt = 3; // infra attempts do NOT touch evaluate_round_outcome
+        let claimed = OrchestrationStore::cas_update_run(data_dir, 1, claiming).unwrap();
+        assert_eq!(claimed.revision, 2);
+
+        // Stale CAS with old revision 1 must be rejected cleanly
+        let mut stale = saved.clone();
+        stale.status = OrchestrationStatus::AutoRetrying;
+        assert_eq!(
+            OrchestrationStore::cas_update_run(data_dir, 1, stale).unwrap_err(),
+            "ORCHESTRATION_REVISION_CONFLICT"
+        );
+
+        // Simulate restart recovery: Dispatching becomes UnknownPendingReconcile
+        assert_eq!(OrchestrationStore::reconcile_on_startup(data_dir), 1);
+        let reloaded = OrchestrationStore::open(data_dir).unwrap();
+        let after = reloaded.get_run("orch-test-1").unwrap();
+        assert_eq!(after.status, OrchestrationStatus::UnknownPendingReconcile);
+        assert_eq!(after.revision, 3);
+        let card = build_review_card(&after, 2000);
+        assert!(card.title.contains("Reconciliation Required"));
+
+        // Corrupt orchestration_runs.json is preserved via .corrupt backup instead of silent wipe
+        std::fs::write(data_dir.join("orchestration_runs.json"), "").unwrap();
+        assert_eq!(OrchestrationStore::open(data_dir).unwrap_err(), "ORCHESTRATION_CORRUPT");
+        let has_backup = std::fs::read_dir(data_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains("orchestration_runs.json.corrupt."));
+        assert!(has_backup);
     }
 }

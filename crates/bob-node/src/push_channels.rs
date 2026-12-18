@@ -22,11 +22,27 @@ use ring::signature::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, OnceLock,
+};
+
+static PUSH_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn push_lock_for(data_dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(data_dir.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
 
 static NOTIFIED_APPROVAL_IDS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
 
@@ -89,36 +105,80 @@ pub struct PushStore {
 }
 
 impl PushStore {
+    fn write_atomic_file(file_path: &Path, data: &PushStoreData) -> Result<(), &'static str> {
+        let serialized =
+            serde_json::to_string_pretty(data).map_err(|_| "PUSH_STORE_SERIALIZE_FAILED")?;
+        let seq = PUSH_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = file_path.with_file_name(format!(
+            "push_store.json.tmp.{}.{}",
+            std::process::id(),
+            seq
+        ));
+        {
+            let mut file =
+                std::fs::File::create(&tmp_path).map_err(|_| "PUSH_STORE_WRITE_FAILED")?;
+            file.write_all(serialized.as_bytes())
+                .map_err(|_| "PUSH_STORE_WRITE_FAILED")?;
+            file.sync_all().map_err(|_| "PUSH_STORE_WRITE_FAILED")?;
+        }
+        if std::fs::rename(&tmp_path, file_path).is_err() {
+            if file_path.exists() {
+                let _ = std::fs::remove_file(file_path);
+                if std::fs::rename(&tmp_path, file_path).is_err() {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err("PUSH_STORE_WRITE_FAILED");
+                }
+            } else {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err("PUSH_STORE_WRITE_FAILED");
+            }
+        }
+        Ok(())
+    }
+
     pub fn open(data_dir: &Path) -> Result<Self, &'static str> {
         let _ = std::fs::create_dir_all(data_dir);
+        let lock = push_lock_for(data_dir);
+        let _guard = lock.lock().map_err(|_| "PUSH_STORE_LOCK_POISONED")?;
         let file_path = data_dir.join("push_store.json");
 
-        let mut data = if file_path.is_file() {
-            let content = std::fs::read_to_string(&file_path).map_err(|_| "PUSH_STORE_READ_FAILED")?;
-            serde_json::from_str::<PushStoreData>(&content).unwrap_or_default()
-        } else {
-            PushStoreData::default()
+        let mut data = match std::fs::read(&file_path) {
+            Ok(bytes) => {
+                if bytes.is_empty() {
+                    let backup = data_dir
+                        .join(format!("push_store.json.corrupt.{}", now_millis()));
+                    let _ = std::fs::rename(&file_path, &backup);
+                    return Err("PUSH_STORE_CORRUPT");
+                }
+                match serde_json::from_slice::<PushStoreData>(&bytes) {
+                    Ok(parsed) => parsed,
+                    Err(_) => {
+                        let backup = data_dir
+                            .join(format!("push_store.json.corrupt.{}", now_millis()));
+                        let _ = std::fs::rename(&file_path, &backup);
+                        return Err("PUSH_STORE_CORRUPT");
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => PushStoreData::default(),
+            Err(_) => return Err("PUSH_STORE_READ_FAILED"),
         };
 
         if data.vapid_pkcs8_base64.is_empty() || data.vapid_public_key_base64url.is_empty() {
             let (pkcs8_b64, pub_b64url) = generate_vapid_keypair()?;
             data.vapid_pkcs8_base64 = pkcs8_b64;
             data.vapid_public_key_base64url = pub_b64url;
-            let serialized = serde_json::to_string_pretty(&data).map_err(|_| "PUSH_STORE_SERIALIZE_FAILED")?;
-            let tmp_path = file_path.with_extension("json.tmp");
-            let _ = std::fs::write(&tmp_path, serialized.as_bytes());
-            let _ = std::fs::rename(&tmp_path, &file_path);
+            Self::write_atomic_file(&file_path, &data)?;
         }
 
         Ok(Self { file_path, data })
     }
 
     pub fn save_atomic(&self) -> Result<(), &'static str> {
-        let serialized = serde_json::to_string_pretty(&self.data).map_err(|_| "PUSH_STORE_SERIALIZE_FAILED")?;
-        let tmp_path = self.file_path.with_extension("json.tmp");
-        std::fs::write(&tmp_path, serialized.as_bytes()).map_err(|_| "PUSH_STORE_WRITE_FAILED")?;
-        std::fs::rename(&tmp_path, &self.file_path).map_err(|_| "PUSH_STORE_WRITE_FAILED")?;
-        Ok(())
+        let data_dir = self.file_path.parent().unwrap_or_else(|| Path::new("."));
+        let lock = push_lock_for(data_dir);
+        let _guard = lock.lock().map_err(|_| "PUSH_STORE_LOCK_POISONED")?;
+        Self::write_atomic_file(&self.file_path, &self.data)
     }
 
     pub fn public_key(&self) -> &str {
@@ -741,5 +801,19 @@ mod tests {
             }),
         );
         assert!(!mark_approval_notified_once("perm-wakeup-unique-3"));
+    }
+
+    #[test]
+    fn corrupt_push_store_backs_up_instead_of_rotating_vapid_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("push_store.json");
+        std::fs::write(&store_path, "{broken json").unwrap();
+        assert_eq!(PushStore::open(dir.path()).unwrap_err(), "PUSH_STORE_CORRUPT");
+        assert!(!store_path.exists());
+        let has_backup = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains("push_store.json.corrupt."));
+        assert!(has_backup);
     }
 }

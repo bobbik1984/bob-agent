@@ -55,6 +55,10 @@ pub struct ChiefOrderReceipt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChiefOrder {
     pub order_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_id: Option<String>,
+    #[serde(default)]
+    pub revision: u64,
     pub approval_id: String,
     pub request_id: String,
     pub payload_hash: String,
@@ -92,9 +96,18 @@ fn load_store(data_dir: &Path) -> Result<ChiefOrderStoreData, &'static str> {
     match fs::read(&path) {
         Ok(bytes) => {
             if bytes.is_empty() {
-                return Ok(ChiefOrderStoreData::default());
+                let backup = data_dir.join(format!("{STORE_FILE}.corrupt.{}", crate::now_millis()));
+                let _ = fs::rename(&path, &backup);
+                return Err("CHIEF_STORE_CORRUPT");
             }
-            serde_json::from_slice(&bytes).map_err(|_| "CHIEF_STORE_CORRUPT")
+            match serde_json::from_slice(&bytes) {
+                Ok(parsed) => Ok(parsed),
+                Err(_) => {
+                    let backup = data_dir.join(format!("{STORE_FILE}.corrupt.{}", crate::now_millis()));
+                    let _ = fs::rename(&path, &backup);
+                    Err("CHIEF_STORE_CORRUPT")
+                }
+            }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             Ok(ChiefOrderStoreData::default())
@@ -528,8 +541,11 @@ fn execute_order_submit(
         + 1;
     let order_id = format!("ord-{now}-{next_seq}");
     let approval_id = format!("chief-order-{order_id}");
+    let delegation_id = Some(format!("del-{order_id}"));
     let order = ChiefOrder {
         order_id,
+        delegation_id,
+        revision: 1,
         approval_id,
         request_id,
         payload_hash,
@@ -719,6 +735,7 @@ pub fn approve_order_by_approval_id(
 
     let order = &mut store.orders[pos];
     order.status = "approved".to_string();
+    order.revision = order.revision.saturating_add(1);
     order.approved_at = Some(now);
     order.updated_at = now;
     if linked_task_id.is_some() {
@@ -754,6 +771,7 @@ pub fn reject_order_by_approval_id(
     }
     let order = &mut store.orders[pos];
     order.status = "rejected".to_string();
+    order.revision = order.revision.saturating_add(1);
     order.rejected_at = Some(now);
     order.updated_at = now;
     store.version += 1;
@@ -923,6 +941,7 @@ pub fn record_order_receipt(
 
     let order = &mut store.orders[pos];
     order.status = next_status.to_string();
+    order.revision = order.revision.saturating_add(1);
     order.updated_at = now;
     order.receipt = Some(ChiefOrderReceipt {
         status: next_status.to_string(),
@@ -1501,5 +1520,19 @@ mod tests {
             assert_eq!(err_rpc["error"], "BOT_SCOPE_DENIED");
         }
         srv.shutdown();
+    }
+
+    #[test]
+    fn corrupt_or_empty_chief_store_is_backed_up_instead_of_wiped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join(STORE_FILE);
+        fs::write(&store_path, b"").unwrap();
+        assert_eq!(load_store(dir.path()).err(), Some("CHIEF_STORE_CORRUPT"));
+        assert!(!store_path.exists());
+        let has_backup = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().contains("chief_orders.json.corrupt."));
+        assert!(has_backup);
     }
 }

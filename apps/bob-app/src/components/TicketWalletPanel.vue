@@ -21,7 +21,7 @@ const props = defineProps({
 
 const emit = defineEmits(['save-ticket', 'delete-ticket', 'recognize-ticket-file']);
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const fileInputRef = ref(null);
 const showManualForm = ref(false);
 const activeDetailId = ref(null);
@@ -128,24 +128,48 @@ const walletGroups = computed(() => {
   return { upcoming, undated, expired };
 });
 
-function categoryLabel(cat) {
+function normalizeCategory(cat) {
   switch (cat) {
+    case 'flight':
+      return 'flight';
+    case 'train':
+    case 'rail':
+      return 'train';
+    case 'movie':
+    case 'film':
+      return 'movie';
+    case 'exhibition':
+    case 'museum':
+      return 'exhibition';
+    case 'concert':
+      return 'concert';
+    default:
+      return 'general';
+  }
+}
+
+function categoryLabel(cat) {
+  switch (normalizeCategory(cat)) {
     case 'flight':
       return t('ticketCategoryFlight');
     case 'train':
-    case 'rail':
       return t('ticketCategoryTrain');
     case 'movie':
-    case 'film':
       return t('ticketCategoryMovie');
     case 'exhibition':
-    case 'museum':
       return t('ticketCategoryExhibition');
     case 'concert':
       return t('ticketCategoryConcert');
     default:
       return t('ticketCategoryGeneral');
   }
+}
+
+function passSubText(item) {
+  const parts = [categoryLabel(item.category)];
+  if (item.meta.number) parts.push(item.meta.number);
+  if (item.meta.coach) parts.push(item.meta.coach);
+  return parts.join(' · ');
 }
 
 function formatTicketTime(ms, rawStr) {
@@ -177,15 +201,25 @@ function formatClockOnly(ms, rawStr) {
 }
 
 function formatDateOnly(ms, rawStr) {
-  if (rawStr && rawStr.includes(' ')) {
-    return rawStr.split(' ')[0];
+  let targetMs = ms;
+  if (!targetMs && rawStr) {
+    const parsed = Date.parse(rawStr.replace(' ', 'T'));
+    if (Number.isFinite(parsed)) targetMs = parsed;
   }
-  if (!ms) return t('ticketStatusUndated');
+  if (!targetMs) {
+    if (rawStr && rawStr.includes(' ')) return rawStr.split(' ')[0];
+    return t('ticketStatusUndated');
+  }
   try {
-    const d = new Date(ms);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const d = new Date(targetMs);
+    const isEn = String(locale?.value || '').toLowerCase().startsWith('en');
+    if (isEn) {
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', weekday: 'short' });
+    }
+    const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${weekdays[d.getDay()]}`;
   } catch {
-    return '';
+    return rawStr ? rawStr.split(' ')[0] : '';
   }
 }
 
@@ -435,79 +469,108 @@ function toggleDetail(id) {
           <article
             v-for="item in group.list"
             :key="item.id"
-            class="boarding-pass-card hub-card"
-            :class="[item.category, { expired: group.expired }]"
+            class="boarding-pass-card"
+            :class="[normalizeCategory(item.category), { expired: group.expired }]"
           >
-            <div class="pass-top-bar" @click="toggleDetail(item.id)">
-              <div class="pass-title-group">
-                <span class="pass-cat-badge">{{ categoryLabel(item.category) }}</span>
-                <strong class="pass-title">{{ item.title }}</strong>
-                <span v-if="item.meta.number" class="pass-number-pill">{{ item.meta.number }}</span>
+            <div class="pass-head" @click="toggleDetail(item.id)">
+              <div class="pass-head-row1">
+                <div class="pass-id-group">
+                  <span class="pass-icon-badge" :class="normalizeCategory(item.category)" aria-hidden="true">
+                    <svg v-if="normalizeCategory(item.category) === 'flight'" viewBox="0 0 24 24" class="pass-svg-fill">
+                      <path d="M12 2c.55 0 1 .45 1 1v7l7.5 4v2L13 14v5l2 1.5V22l-3-1-3 1v-1.5l2-1.5v-5l-7.5 2v-2L11 10V3c0-.55.45-1 1-1Z" />
+                    </svg>
+                    <svg v-else-if="normalizeCategory(item.category) === 'train'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                      <rect x="5" y="3" width="14" height="16" rx="3" />
+                      <path d="M5 10h14M8 22l2-3m6 0 2 3M9 6h1m4 0h1" />
+                    </svg>
+                    <svg v-else-if="normalizeCategory(item.category) === 'movie'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                      <rect x="3" y="5" width="18" height="15" rx="2" />
+                      <path d="M3 10h18M8 5l3 5m3-5 3 5" />
+                    </svg>
+                    <svg v-else-if="normalizeCategory(item.category) === 'exhibition'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                      <path d="M3 9l9-5 9 5M4 10h16M6 10v9m4-9v9m4-9v9m4-9v9M3 20h18" />
+                    </svg>
+                    <svg v-else viewBox="0 0 24 24" class="pass-svg-stroke">
+                      <path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3a2 2 0 0 0 0 4v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3a2 2 0 0 0 0-4V7z" />
+                      <path d="M13 5v2m0 4v2m0 4v2" />
+                    </svg>
+                  </span>
+                  <strong class="pass-title" :title="item.title">{{ item.title }}</strong>
+                </div>
+                <span class="pass-date">{{ formatDateOnly(item.startAtMs, item.meta.start_time) }}</span>
               </div>
-              <div class="pass-date-group">
-                <span class="pass-date-text">{{ formatDateOnly(item.startAtMs, item.meta.start_time) }}</span>
-                <span class="schedule-status-badge" :class="group.expired ? 'cancelled' : 'scheduled'">
-                  {{ group.expired ? t('ticketStatusExpired') : item.startAtMs ? t('ticketStatusUpcoming') : t('ticketStatusUndated') }}
+              <div class="pass-head-row2">
+                <span class="pass-sub">{{ passSubText(item) }}</span>
+                <span
+                  class="pass-status-tag"
+                  :class="{
+                    'is-expired': group.expired,
+                    'is-undated': !group.expired && !item.startAtMs,
+                  }"
+                >
+                  <span class="pass-status-dot" aria-hidden="true"></span>
+                  <span>{{ group.expired ? t('ticketStatusExpired') : item.startAtMs ? t('ticketStatusUpcoming') : t('ticketStatusUndated') }}</span>
                 </span>
               </div>
             </div>
 
-            <div
-              v-if="item.meta.origin || item.meta.destination"
-              class="pass-route-band"
-              @click="toggleDetail(item.id)"
-            >
-              <div class="pass-station-col">
-                <span class="pass-station-name">{{ item.meta.origin || '--' }}</span>
-                <strong class="pass-clock">{{ formatClockOnly(item.startAtMs, item.meta.start_time) }}</strong>
-              </div>
-              <div class="pass-route-arrow">
-                <span class="pass-route-line"></span>
-                <span v-if="item.meta.number" class="pass-route-code">{{ item.meta.number }}</span>
-                <span class="pass-route-line"></span>
-              </div>
-              <div class="pass-station-col align-end">
-                <span class="pass-station-name">{{ item.meta.destination || '--' }}</span>
-                <strong class="pass-clock">{{ item.meta.end_time ? formatClockOnly(item.endAtMs, item.meta.end_time) : '--:--' }}</strong>
-              </div>
-            </div>
+            <div class="pass-body" @click="toggleDetail(item.id)">
+              <template v-if="item.meta.origin || item.meta.destination">
+                <div class="pass-stations-row">
+                  <span class="pass-station-name">{{ item.meta.origin || '--' }}</span>
+                  <span class="pass-station-name align-end">{{ item.meta.destination || '--' }}</span>
+                </div>
+                <div class="pass-times-row">
+                  <strong class="pass-clock">{{ formatClockOnly(item.startAtMs, item.meta.start_time) }}</strong>
+                  <div class="pass-track">
+                    <span class="pass-track-dot"></span>
+                    <span class="pass-track-line"></span>
+                    <span v-if="item.meta.number" class="pass-track-pill">{{ item.meta.number }}</span>
+                    <span class="pass-track-line"></span>
+                    <span class="pass-track-dot"></span>
+                  </div>
+                  <strong class="pass-clock">{{ item.meta.end_time ? formatClockOnly(item.endAtMs, item.meta.end_time) : '--:--' }}</strong>
+                </div>
+              </template>
 
-            <div v-else-if="item.meta.venue" class="pass-venue-band" @click="toggleDetail(item.id)">
-              <span>{{ t('ticketVenueLabel') }}: <strong>{{ item.meta.venue }}</strong></span>
-              <span v-if="item.startAtMs || item.meta.start_time">
-                {{ formatTicketTime(item.startAtMs, item.meta.start_time) }}
-              </span>
-            </div>
-
-            <div class="pass-meta-strip">
-              <span v-if="item.meta.seat">
-                {{ t('ticketSeatLabel') }}: <strong>{{ item.meta.seat }}</strong>
-              </span>
-              <span v-if="item.meta.coach">
-                {{ t('ticketCoachLabel') }}: <strong>{{ item.meta.coach }}</strong>
-              </span>
-              <span v-if="item.meta.gate">
-                {{ t('ticketGateLabel') }}: <strong>{{ item.meta.gate }}</strong>
-              </span>
-              <span v-if="item.meta.passenger">
-                {{ t('ticketPassengerLabel') }}: <strong>{{ item.meta.passenger }}</strong>
-              </span>
-              <span v-if="item.meta.pickup_code">
-                {{ t('ticketPickupCodeLabel') }}: <strong>{{ item.meta.pickup_code }}</strong>
-              </span>
+              <div v-else-if="item.meta.venue" class="pass-venue-row">
+                <span class="pass-venue-name">{{ item.meta.venue }}</span>
+                <span v-if="item.startAtMs || item.meta.start_time" class="pass-venue-time">
+                  {{ formatTicketTime(item.startAtMs, item.meta.start_time) }}
+                </span>
+              </div>
             </div>
 
             <div v-if="activeDetailId === item.id && item.meta.media_id" class="pass-media-preview">
               <CaptureImage :media-id="item.meta.media_id" />
             </div>
 
-            <div class="pass-actions-row">
-              <button type="button" class="mini-ghost-btn" @click="openEditForm(item)">
-                {{ t('ticketEditBtn') }}
-              </button>
-              <button type="button" class="mini-ghost-btn" @click="emit('delete-ticket', item)">
-                {{ t('ticketDeleteBtn') }}
-              </button>
+            <div class="pass-foot">
+              <div class="pass-meta-strip">
+                <span v-if="item.meta.seat">
+                  {{ t('ticketSeatLabel') }} <strong>{{ item.meta.seat }}</strong>
+                </span>
+                <span v-if="item.meta.coach">
+                  <strong>{{ item.meta.coach }}</strong>
+                </span>
+                <span v-if="item.meta.gate">
+                  {{ t('ticketGateLabel') }} <strong>{{ item.meta.gate }}</strong>
+                </span>
+                <span v-if="item.meta.passenger">
+                  {{ t('ticketPassengerLabel') }} <strong>{{ item.meta.passenger }}</strong>
+                </span>
+                <span v-if="item.meta.pickup_code">
+                  {{ t('ticketPickupCodeLabel') }} <strong>{{ item.meta.pickup_code }}</strong>
+                </span>
+              </div>
+              <div class="pass-actions-row">
+                <button type="button" class="mini-ghost-btn" @click="openEditForm(item)">
+                  {{ t('ticketEditBtn') }}
+                </button>
+                <button type="button" class="mini-ghost-btn" @click="emit('delete-ticket', item)">
+                  {{ t('ticketDeleteBtn') }}
+                </button>
+              </div>
             </div>
           </article>
         </div>
@@ -571,121 +634,268 @@ function toggleDetail(id) {
 .boarding-pass-card {
   display: flex;
   flex-direction: column;
+  padding: 0;
+  border-radius: 14px;
+  background: var(--bg-primary);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+.boarding-pass-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-lg);
+}
+.boarding-pass-card.expired .pass-head,
+.boarding-pass-card.expired .pass-body,
+.boarding-pass-card.expired .pass-meta-strip {
+  opacity: 0.56;
+  filter: grayscale(0.85);
+  transition: opacity 0.15s ease, filter 0.15s ease;
+}
+.boarding-pass-card.expired:hover .pass-head,
+.boarding-pass-card.expired:hover .pass-body,
+.boarding-pass-card.expired:hover .pass-meta-strip {
+  opacity: 0.85;
+  filter: grayscale(0.3);
+}
+.boarding-pass-card.expired .pass-icon-badge {
+  background: var(--bg-secondary);
+  color: var(--text-tertiary);
+}
+.pass-head {
+  padding: 12px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-primary);
+  cursor: pointer;
+}
+.pass-head-row1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  padding: 14px;
-  border-left: 3px solid var(--user-accent, var(--accent-primary));
-  transition: opacity 0.2s ease;
 }
-.boarding-pass-card.expired {
-  opacity: 0.68;
-  border-left-color: var(--text-tertiary);
+.pass-id-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
 }
-.pass-top-bar {
+.pass-icon-badge {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+.pass-icon-badge.flight {
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-primary));
+  color: var(--accent-primary);
+}
+.pass-icon-badge.train {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+.pass-icon-badge.movie {
+  background: color-mix(in srgb, var(--orb-core-magenta) 12%, var(--bg-primary));
+  color: var(--orb-core-magenta);
+}
+.pass-icon-badge.exhibition,
+.pass-icon-badge.concert {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+}
+.pass-icon-badge svg {
+  width: 17px;
+  height: 17px;
+}
+.pass-svg-fill {
+  fill: currentColor;
+  stroke: none;
+}
+.pass-svg-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pass-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pass-date {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex: none;
+}
+.pass-head-row2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-left: 42px;
+}
+.pass-sub {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pass-status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--success-text);
+  white-space: nowrap;
+  flex: none;
+}
+.pass-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-success);
+  flex: none;
+}
+.pass-status-tag.is-undated {
+  color: var(--accent-primary);
+}
+.pass-status-tag.is-undated .pass-status-dot {
+  background: var(--accent-primary);
+}
+.pass-status-tag.is-expired {
+  color: var(--text-tertiary);
+}
+.pass-status-tag.is-expired .pass-status-dot {
+  background: var(--text-tertiary);
+}
+.pass-body {
+  padding: 14px 16px 12px;
+  background: var(--bg-primary);
   cursor: pointer;
 }
-.pass-title-group {
+.pass-stations-row {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.pass-cat-badge {
-  font-size: 0.72rem;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
-  color: var(--user-accent, var(--accent-primary));
-  font-weight: 600;
-}
-.pass-title {
-  font-size: 0.95rem;
-  color: var(--text-primary);
-}
-.pass-number-pill {
-  font-size: 0.75rem;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-}
-.pass-date-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 12px;
   font-size: 0.78rem;
   color: var(--text-secondary);
 }
-.pass-route-band {
+.pass-station-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pass-station-name.align-end {
+  text-align: right;
+}
+.pass-times-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg-secondary);
-  cursor: pointer;
-}
-.pass-station-col {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.pass-station-col.align-end {
-  align-items: flex-end;
-}
-.pass-station-name {
-  font-size: 0.8rem;
-  color: var(--text-secondary);
+  margin-top: 4px;
 }
 .pass-clock {
-  font-size: 1.15rem;
+  font-size: 1.45rem;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
+  white-space: nowrap;
 }
-.pass-route-arrow {
+.pass-track {
   display: flex;
   align-items: center;
   flex: 1;
-  gap: 6px;
-  color: var(--text-tertiary);
-  font-size: 0.75rem;
+  gap: 4px;
+  min-width: 48px;
 }
-.pass-route-line {
+.pass-track-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--text-tertiary);
+  flex: none;
+}
+.pass-track-line {
   flex: 1;
   height: 1px;
-  border-bottom: 1px dashed var(--border-subtle);
+  border-bottom: 1.5px dashed var(--line);
 }
-.pass-venue-band {
+.pass-track-pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.pass-venue-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  font-size: 0.84rem;
+  gap: 10px;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+}
+.pass-venue-name {
+  font-weight: 700;
+}
+.pass-venue-time {
+  font-size: 0.78rem;
   color: var(--text-secondary);
-  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pass-media-preview {
+  padding: 0 14px 12px;
+  background: var(--bg-primary);
+}
+.pass-foot {
+  background: var(--bg-secondary);
+  border-top: 1px dashed var(--line);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .pass-meta-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 14px;
-  font-size: 0.8rem;
+  gap: 6px 14px;
+  font-size: 0.78rem;
   color: var(--text-secondary);
 }
 .pass-meta-strip strong {
   color: var(--text-primary);
+  font-weight: 700;
 }
 .pass-actions-row {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border-subtle);
 }
 </style>
