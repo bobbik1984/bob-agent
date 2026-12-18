@@ -483,9 +483,16 @@ function applyModelHubSnapshot(snap, { preserveRemoteNodes = false } = {}) {
 
 const MODEL_DISCOVER_TTL_MS = 24 * 60 * 60 * 1000;
 const MODEL_DISCOVER_KEY = 'bob-models-last-discover-at-v2';
+let autoDiscoverTimer = null;
+onUnmounted(() => {
+  if (autoDiscoverTimer) {
+    clearTimeout(autoDiscoverTimer);
+    autoDiscoverTimer = null;
+  }
+});
 
 function maybeAutoDiscoverModels() {
-  if (!available || !kernelBridge.modelsDiscover || discoveringModels.value) return;
+  if (!available || !kernelBridge.modelsDiscover || discoveringModels.value || autoDiscoverTimer) return;
   try {
     if (typeof localStorage !== 'undefined') {
       const last = Number(localStorage.getItem(MODEL_DISCOVER_KEY) || 0);
@@ -493,10 +500,15 @@ function maybeAutoDiscoverModels() {
       localStorage.setItem(MODEL_DISCOVER_KEY, String(Date.now()));
     }
   } catch {}
-  discoverLatestModels(null).catch(() => {});
+  autoDiscoverTimer = setTimeout(() => {
+    autoDiscoverTimer = null;
+    if (!discoveringModels.value) {
+      discoverLatestModels(null).catch(() => {});
+    }
+  }, 4000);
 }
 
-async function loadModelHub() {
+async function loadModelHub({ skipAutoDiscover = false } = {}) {
   if (available && kernelBridge.modelHubGet) {
     if (isRemoteHomeModelSyncActive() && typeof kernelBridge.modelHubRemoteSnapshot === 'function') {
       const [localSnap, remoteSnap] = await Promise.all([
@@ -515,14 +527,14 @@ async function loadModelHub() {
         : localSnap;
       if (merged) {
         applyModelHubSnapshot(merged);
-        maybeAutoDiscoverModels();
+        if (!skipAutoDiscover) maybeAutoDiscoverModels();
         return;
       }
     } else {
       const snap = await kernelBridge.modelHubGet().catch(() => null);
       if (snap) {
         applyModelHubSnapshot(snap);
-        maybeAutoDiscoverModels();
+        if (!skipAutoDiscover) maybeAutoDiscoverModels();
         return;
       }
     }

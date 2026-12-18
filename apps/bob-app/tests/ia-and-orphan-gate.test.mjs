@@ -87,6 +87,7 @@ test('Navigation IA Isomorphism Gate: desktop rail and mobile bottom-nav share i
   assert.equal(appVueSource.includes('page-name-trigger'), false);
   assert.equal(appVueSource.includes("switchPrimaryDrawer('work')"), false);
   assert.equal(appVueSource.includes('ux1OpenWorkspaceBtn'), false);
+  assert.ok(appVueSource.includes('v-if="layoutState.isCompact" type="button" class="icon-button topbar-nav-toggle"'));
 });
 
 test('Unified Directory Consistency Gate: projectDirectorySnapshot isolates test/legacy sessions identically across modes', () => {

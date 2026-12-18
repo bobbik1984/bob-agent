@@ -16,6 +16,7 @@ import DesktopWelcomeOverlay from './components/DesktopWelcomeOverlay.vue';
 import PrimaryNavIcon from './components/PrimaryNavIcon.vue';
 import { PRIMARY_DESTINATIONS, isTopbarSessionConfigVisible } from './navigation-ia.mjs';
 import { bindViewport } from './viewport.mjs';
+import { isBobNodeRuntime } from './http-bridge.mjs';
 import { getProviderLogo } from './layout-mode.mjs';
 import brandLogo from './assets/bob-logo.svg';
 import { canCancelExecution } from './execution-controller.mjs';
@@ -213,6 +214,18 @@ function dismissConversationMenu(event) {
   if (menu && !menu.contains(event.target)) menu.open = false;
 }
 
+function handleConversationMenuToggle(event) {
+  if (!event?.currentTarget?.open) return;
+  void loadModelHub({ skipAutoDiscover: true });
+  void jarvisHome?.refreshJarvisState(sessionId.value);
+  if (!isBobNodeRuntime() && available && devicePaired.value && typeof kernelBridge.syncHome === 'function') {
+    void kernelBridge
+      .syncHome()
+      .then(() => loadModelHub({ skipAutoDiscover: true }))
+      .catch(() => {});
+  }
+}
+
 onMounted(async () => {
   releaseViewport = bindViewport(window, document.documentElement);
   updateLayoutState();
@@ -266,7 +279,7 @@ onUnmounted(() => {
     ]"
   >
     <header v-if="!securityLock.isBlocked.value" class="topbar">
-      <button type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="layoutState.isCompact ? navigationOpen : showDesktopWorkspacePanels" @click="layoutState.isCompact ? (navigationOpen = !navigationOpen) : toggleWorkspacePanels()">
+      <button v-if="layoutState.isCompact" type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="navigationOpen" @click="navigationOpen = !navigationOpen">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         <span v-if="totalUnreadCount > 0" class="unread-dot" aria-hidden="true"></span>
       </button>
@@ -304,7 +317,7 @@ onUnmounted(() => {
       <button v-if="showRemoteSessionConfigBtn" type="button" class="icon-button topbar-session-config" :aria-expanded="remoteSessionConfigOpen" :aria-label="t('sessionConfigTitle')" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>
       </button>
-      <details class="conversation-menu" @toggle="$event.currentTarget.open && (loadModelHub(), jarvisHome?.refreshJarvisState(sessionId))" @keydown.esc="$event.currentTarget.open=false; $event.currentTarget.querySelector('summary').focus()" @focusout="$event.relatedTarget && !$event.currentTarget.contains($event.relatedTarget) && ($event.currentTarget.open=false)">
+      <details class="conversation-menu" @toggle="handleConversationMenuToggle" @keydown.esc="$event.currentTarget.open=false; $event.currentTarget.querySelector('summary').focus()" @focusout="$event.relatedTarget && !$event.currentTarget.contains($event.relatedTarget) && ($event.currentTarget.open=false)">
         <summary :aria-label="t('conversationMenu')"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg></summary>
         <div class="conversation-menu-panel">
           <button type="button" class="conversation-menu-action" @click="immersive = !immersive; $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>{{ t(immersive ? 'exitImmersive' : 'enterImmersive') }}</button>
@@ -351,11 +364,13 @@ onUnmounted(() => {
             type="button"
             class="rail-item"
             :data-dest="dest.id"
+            :aria-expanded="dest.id === 'chat' ? showDesktopWorkspacePanels : undefined"
             :class="{ on: dest.id === 'settings' ? (settingsOpen || activeDrawer === 'settings') : (activeDrawer === dest.id && !settingsOpen) }"
             :title="t(dest.navLabelKey)"
             @click="switchPrimaryDrawer(dest.id)"
           >
             <PrimaryNavIcon :id="dest.id" class="rail-icon" />
+            <span v-if="dest.id === 'chat' && totalUnreadCount > 0" class="dot-badge">{{ totalUnreadCount }}</span>
             <span v-if="dest.id === 'inbox' && inboxBadgeCount > 0" class="dot-badge">{{ inboxBadgeCount }}</span>
             <span>{{ t(dest.navLabelKey) }}</span>
           </button>

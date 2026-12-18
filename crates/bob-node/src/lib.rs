@@ -4265,6 +4265,65 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             write_json_response(&mut stream,status,&value.to_string());
             return;
         }
+        if command.trim() == "app_quota_checkpoint_sync" {
+            let data_dir = guard.runtime.data_dir.clone();
+            drop(guard);
+            let quotas = bob_runtime::subscription_quota::read(&data_dir);
+            let res = quota_sync::sync_now(&quotas);
+            let payload = serde_json::to_string(&json!({ "ok": true, "result": res }))
+                .unwrap_or_else(|_| r#"{"ok":true,"result":null}"#.to_owned());
+            write_json_response(&mut stream, 200, &payload);
+            return;
+        }
+        if command.trim() == "app_models_discover" {
+            static DISCOVER_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+            struct DiscoverInFlightGuard(&'static AtomicBool);
+            impl Drop for DiscoverInFlightGuard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let data_dir = guard.runtime.data_dir.clone();
+            drop(guard);
+            let pid = args
+                .get("providerId")
+                .or_else(|| args.get("provider_id"))
+                .and_then(Value::as_str);
+            let io_res = if DISCOVER_IN_FLIGHT
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let _in_flight = DiscoverInFlightGuard(&DISCOVER_IN_FLIGHT);
+                match ModelHubRuntime::with_file_vault(data_dir) {
+                    Ok(rt) => rt.discover_and_curate_models_io(pid),
+                    Err(_) => Err("MODEL_HUB_UNAVAILABLE"),
+                }
+            } else {
+                Ok(())
+            };
+            let mut guard = match state.lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    write_json_response(&mut stream, 500, r#"{"error":"NODE_LOCK_POISONED"}"#);
+                    return;
+                }
+            };
+            let result = io_res.and_then(|_| {
+                let ctx = &mut *guard;
+                let mut snap = ctx.runtime.build_snapshot_and_sync(&mut ctx.app)?;
+                if let Some(quotas) = snap.get("subscriptionQuotas") {
+                    quota_sync::maybe_sync_in_background(quotas);
+                }
+                snap["quotaCheckpoint"] = quota_sync::status_snapshot();
+                Ok(snap)
+            });
+            let (status, value) = match result {
+                Ok(result) => (200, json!({ "ok": true, "result": result })),
+                Err(e) => (400, json!({ "ok": false, "error": e })),
+            };
+            write_json_response(&mut stream, status, &value.to_string());
+            return;
+        }
         if matches!(command.trim(), "app_assistant_execute" | "app_assistant_poll") {
             drop(guard);
             let result=if command.trim()=="app_assistant_execute" { assistant::execute(&state,&args) } else { assistant::poll(&state,&args) };
@@ -6201,6 +6260,53 @@ mod tests {
             list_res["result"]["titles"]["node-vps3::sess-99"],
             json!("Custom Remote Name")
         );
+
+        srv.shutdown();
+    }
+
+    #[test]
+    fn rpc_quota_checkpoint_and_models_discover_execute_without_lock_poisoning() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = now_millis();
+        node_access::initialize(dir.path(), "owner-secret-password-123").unwrap();
+        let owner = node_access::issue_owner_token(dir.path(), "owner-test", ts).unwrap();
+        let owner_token = owner["access_token"].as_str().unwrap().to_owned();
+        let srv = spawn_node_server(BobNodeConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            data_dir: dir.path().to_path_buf(),
+            static_dir: None,
+            legacy_db_path: None,
+        })
+        .unwrap();
+        let (st_q, res_q) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_quota_checkpoint_sync",
+            Some(&owner_token),
+            Some("{}"),
+        );
+        assert_eq!(st_q, 200);
+        assert_eq!(res_q["ok"], json!(true));
+        assert!(res_q["result"].get("configured").is_some());
+
+        let prev_env = std::env::var("BOB_MODEL_CATALOG_URL").ok();
+        std::env::set_var("BOB_MODEL_CATALOG_URL", "disabled");
+        let (st_d, res_d) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_models_discover",
+            Some(&owner_token),
+            Some(r#"{"providerId":"deepseek"}"#),
+        );
+        if let Some(prev) = prev_env {
+            std::env::set_var("BOB_MODEL_CATALOG_URL", prev);
+        } else {
+            std::env::remove_var("BOB_MODEL_CATALOG_URL");
+        }
+        assert_eq!(st_d, 200);
+        assert_eq!(res_d["ok"], json!(true));
+        assert!(res_d["result"]["registry"]["providers"].is_array());
+        assert!(res_d["result"]["quotaCheckpoint"].is_object());
 
         srv.shutdown();
     }

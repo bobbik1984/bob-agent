@@ -148,6 +148,35 @@ fn resolve_provider_base_url(provider: &Value, variants: &Value) -> String {
     default_url
 }
 
+fn load_cached_paired_quotas(data_dir: &std::path::Path) -> Option<(String, Value)> {
+    let path = data_dir.join("paired-subscription-quotas.json");
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let peer_id = val
+        .get("peerId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let quotas = val.get("quotas").filter(|v| v.is_object())?.clone();
+    Some((peer_id, quotas))
+}
+
+fn save_cached_paired_quotas(data_dir: &std::path::Path, peer_id: &str, quotas: &Value) {
+    let pid = peer_id.trim();
+    if pid.is_empty() || !quotas.is_object() {
+        return;
+    }
+    let path = data_dir.join("paired-subscription-quotas.json");
+    let tmp = data_dir.join("paired-subscription-quotas.json.tmp");
+    let payload = json!({ "peerId": pid, "quotas": quotas });
+    if let Ok(raw) = serde_json::to_string_pretty(&payload) {
+        if std::fs::write(&tmp, raw).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 async fn build_model_hub_snapshot_and_sync<R: Runtime>(
     host: &AppHandle<R>,
     state: &State<'_, AppState>,
@@ -160,11 +189,17 @@ async fn build_model_hub_snapshot_and_sync<R: Runtime>(
 
     let registry = load_or_init_registry(&data_dir);
     let mut hub_state = load_hub_state(&data_dir);
-    let subscription_quotas = host.try_state::<crate::home_link::HomeLinkState>()
+    let subscription_quotas = host
+        .try_state::<crate::home_link::HomeLinkState>()
         .and_then(|link| link.subscription_quotas.lock().ok()?.clone())
-        .filter(|(id, _)| hub_state["remoteNodes"].as_array().is_some_and(|nodes| nodes.iter().any(|n|
-            n["id"].as_str() == Some(id.as_str()) && n["enabled"] != false
-        )))
+        .or_else(|| load_cached_paired_quotas(&data_dir))
+        .filter(|(id, _)| {
+            hub_state["remoteNodes"].as_array().is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .any(|n| n["id"].as_str() == Some(id.as_str()) && n["enabled"] != false)
+            })
+        })
         .map(|(_, value)| bob_runtime::subscription_quota::from_paired_view(&value))
         .unwrap_or_else(bob_runtime::probe_subscription_quotas_cached);
     let providers = registry
@@ -3886,6 +3921,7 @@ pub(crate) async fn sync_with_paired_remote_nodes<R: Runtime>(
         if let Some(synced) = sync_res {
             apply_synced_topology_payload(host, state, &synced, None, is_web_host).await?;
             if read_quotas && synced["subscriptionQuotas"].is_object() {
+                save_cached_paired_quotas(&dir, &peer_id, &synced["subscriptionQuotas"]);
                 if let Some(link) = host.try_state::<crate::home_link::HomeLinkState>() {
                     if let Ok(mut cached) = link.subscription_quotas.lock() {
                         *cached = Some((peer_id, synced["subscriptionQuotas"].clone()));
@@ -5036,6 +5072,14 @@ pub(crate) async fn app_remote_home_rpc<R: Runtime>(
                 .is_some_and(|arr| !arr.is_empty())
             {
                 let _ = save_registry_file(&data_dir, remote_reg);
+            }
+        }
+        if let Some(quotas) = payload.get("subscriptionQuotas").filter(|v| v.is_object()) {
+            save_cached_paired_quotas(&data_dir, &node_id, quotas);
+            if let Some(link) = host.try_state::<crate::home_link::HomeLinkState>() {
+                if let Ok(mut cached) = link.subscription_quotas.lock() {
+                    *cached = Some((node_id.clone(), quotas.clone()));
+                }
             }
         }
     }

@@ -80,3 +80,37 @@ test('loadModelHub prefers authoritative remote bob-online registry over stale l
     globalThis.localStorage = prevStorage;
   }
 });
+
+test('loadModelHub({ skipAutoDiscover: true }) never triggers modelsDiscover even when discover TTL is missing', async () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = createMemoryStorage();
+  try {
+    let discoverCalls = 0;
+    const ctx = {
+      t: k => k,
+      available: true,
+      getProviderLogo: () => '',
+      modelHub: null,
+      activeDrawer: { value: 'chat' },
+      kernelBridge: {
+        modelHubGet: async () => ({
+          registry: {
+            providers: [
+              { id: 'gemini', name: 'Google Gemini', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', visible: true }] },
+            ],
+          },
+          state: { active_roles: { main: { provider_id: 'gemini', model_id: 'gemini-4-neon' }, flash: null }, remote_nodes: [] },
+        }),
+        modelsDiscover: async () => {
+          discoverCalls += 1;
+          return null;
+        },
+      },
+    };
+    const hubApi = useModelHub(ctx);
+    await hubApi.loadModelHub({ skipAutoDiscover: true });
+    assert.equal(discoverCalls, 0);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});

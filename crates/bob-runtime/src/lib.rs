@@ -1605,11 +1605,10 @@ impl ModelHubRuntime {
             .filter(|s| !s.is_empty())
     }
 
-    pub fn discover_and_curate_models(
+    pub fn discover_and_curate_models_io(
         &self,
-        app: &mut LocalApp,
         target_provider_id: Option<&str>,
-    ) -> Result<Value, &'static str> {
+    ) -> Result<(), &'static str> {
         let mut registry = self.load_or_init_registry();
         let mut hub = self.load_hub_state();
         let variants = hub
@@ -1618,11 +1617,6 @@ impl ModelHubRuntime {
             .unwrap_or_else(|| json!({}));
 
         let feed_opt = Self::try_load_knowledge_feed();
-        let tavily_key_opt = self.get_tool_secret("tavily", "TAVILY_API_KEY");
-        let judge_profile_opt = self
-            .resolve_role_profile("main")
-            .or_else(|_| self.resolve_role_profile("flash"))
-            .ok();
 
         let mut any_updated = false;
         let mut hub_updated = false;
@@ -1650,7 +1644,6 @@ impl ModelHubRuntime {
                         continue;
                     }
                 }
-                let pname = p.get("name").and_then(Value::as_str).unwrap_or(pid).to_owned();
                 let slot = provider_slot(pid);
                 let api_key = self.secrets.get(&slot).unwrap_or_default().trim().to_owned();
                 let base_url = resolve_provider_base_url(p, &variants);
@@ -1663,102 +1656,126 @@ impl ModelHubRuntime {
                             .collect()
                     })
                     .unwrap_or_default();
-                targets.push((pid.to_owned(), pname, base_url, api_key, existing_ids));
+                targets.push((pid.to_owned(), base_url, api_key, existing_ids));
             }
         }
 
-        for (pid, pname, base_url, api_key, existing_ids) in targets {
+        // Parallelize per-provider live /models probes (6s timeout per provider) so total
+        // runtime is bounded by a single network RTT instead of N sequential timeouts.
+        let probe_results: Vec<Vec<String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = targets
+                .iter()
+                .map(|(pid, base_url, api_key, _)| {
+                    let catalog_ref = catalog_opt.as_ref();
+                    let preserved_ref = &preserved_ids;
+                    scope.spawn(move || -> Vec<String> {
+                        let mut live_ids = Vec::new();
+                        if api_key.is_empty() || base_url.is_empty() {
+                            return live_ids;
+                        }
+                        let cat_curated_ids = catalog_ref
+                            .map(|c| curated_model_ids_for_provider(c, pid))
+                            .unwrap_or_default();
+                        let base_trimmed = base_url.trim_end_matches('/');
+                        let auth_header = format!("Bearer {api_key}");
+                        let (models_url, headers): (String, Vec<(&str, &str)>) = if pid == "gemini"
+                            || base_trimmed.contains("generativelanguage.googleapis.com")
+                        {
+                            let native_base = base_trimmed.strip_suffix("/openai").unwrap_or(base_trimmed);
+                            (
+                                format!("{native_base}/models?pageSize=1000&key={api_key}"),
+                                vec![("Accept", "application/json")],
+                            )
+                        } else if pid == "anthropic" || base_trimmed.contains("api.anthropic.com") {
+                            let url = if base_trimmed.ends_with("/v1") {
+                                format!("{base_trimmed}/models")
+                            } else {
+                                format!("{base_trimmed}/v1/models")
+                            };
+                            (
+                                url,
+                                vec![
+                                    ("x-api-key", api_key.as_str()),
+                                    ("anthropic-version", "2023-06-01"),
+                                    ("Accept", "application/json"),
+                                ],
+                            )
+                        } else {
+                            let url = if base_trimmed.ends_with("/v1")
+                                || base_trimmed.contains("/compatible-mode/")
+                                || base_trimmed.contains("/api/v3")
+                            {
+                                format!("{base_trimmed}/models")
+                            } else {
+                                format!("{base_trimmed}/v1/models")
+                            };
+                            (
+                                url,
+                                vec![
+                                    ("Authorization", auth_header.as_str()),
+                                    ("Accept", "application/json"),
+                                ],
+                            )
+                        };
+
+                        if let Ok(body) = get_url_curl_with_timeout(&models_url, &headers, 6) {
+                            if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                                let items = parsed
+                                    .get("data")
+                                    .and_then(Value::as_array)
+                                    .or_else(|| parsed.get("models").and_then(Value::as_array));
+                                if let Some(remote_list) = items {
+                                    for rm in remote_list {
+                                        let raw_id = rm
+                                            .get("id")
+                                            .or_else(|| rm.get("name"))
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .trim();
+                                        if raw_id.is_empty() || !is_chat_model_id(raw_id) {
+                                            continue;
+                                        }
+                                        let clean = if pid == "gemini" {
+                                            raw_id.strip_prefix("models/").unwrap_or(raw_id)
+                                        } else {
+                                            raw_id
+                                        };
+                                        if is_deprecated_or_bloat_model(
+                                            pid,
+                                            clean,
+                                            catalog_ref,
+                                            &cat_curated_ids,
+                                        ) && !is_model_preserved(pid, clean, preserved_ref)
+                                        {
+                                            continue;
+                                        }
+                                        if !live_ids.iter().any(|x| x == clean) {
+                                            live_ids.push(clean.to_owned());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        live_ids
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+
+        for ((pid, _base_url, api_key, existing_ids), live_ids) in
+            targets.into_iter().zip(probe_results.into_iter())
+        {
             let cat_curated_ids = catalog_opt
                 .as_ref()
                 .map(|c| curated_model_ids_for_provider(c, &pid))
                 .unwrap_or_default();
-            let mut candidate_ids: Vec<String> = Vec::new();
-            let mut live_ids: Vec<String> = Vec::new();
+            let mut candidate_ids: Vec<String> = live_ids.clone();
 
-            // 1. Live /models probe if provider API key is configured
-            if !api_key.is_empty() && !base_url.is_empty() {
-                let base_trimmed = base_url.trim_end_matches('/');
-                let auth_header = format!("Bearer {api_key}");
-                let (models_url, headers) = if pid == "gemini"
-                    || base_trimmed.contains("generativelanguage.googleapis.com")
-                {
-                    let native_base = base_trimmed.strip_suffix("/openai").unwrap_or(base_trimmed);
-                    (
-                        format!("{native_base}/models?pageSize=1000&key={api_key}"),
-                        vec![("Accept", "application/json")],
-                    )
-                } else if pid == "anthropic" || base_trimmed.contains("api.anthropic.com") {
-                    let url = if base_trimmed.ends_with("/v1") {
-                        format!("{base_trimmed}/models")
-                    } else {
-                        format!("{base_trimmed}/v1/models")
-                    };
-                    (
-                        url,
-                        vec![
-                            ("x-api-key", api_key.as_str()),
-                            ("anthropic-version", "2023-06-01"),
-                            ("Accept", "application/json"),
-                        ],
-                    )
-                } else {
-                    let url = if base_trimmed.ends_with("/v1")
-                        || base_trimmed.contains("/compatible-mode/")
-                        || base_trimmed.contains("/api/v3")
-                    {
-                        format!("{base_trimmed}/models")
-                    } else {
-                        format!("{base_trimmed}/v1/models")
-                    };
-                    (
-                        url,
-                        vec![
-                            ("Authorization", auth_header.as_str()),
-                            ("Accept", "application/json"),
-                        ],
-                    )
-                };
-
-                if let Ok(body) = get_https_curl(&models_url, &headers) {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
-                        let items = parsed
-                            .get("data")
-                            .and_then(Value::as_array)
-                            .or_else(|| parsed.get("models").and_then(Value::as_array));
-                        if let Some(remote_list) = items {
-                            for rm in remote_list {
-                                let raw_id = rm
-                                    .get("id")
-                                    .or_else(|| rm.get("name"))
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("")
-                                    .trim();
-                                if raw_id.is_empty() || !is_chat_model_id(raw_id) {
-                                    continue;
-                                }
-                                let clean = if pid == "gemini" {
-                                    raw_id.strip_prefix("models/").unwrap_or(raw_id)
-                                } else {
-                                    raw_id
-                                };
-                                if is_deprecated_or_bloat_model(&pid, clean, catalog_opt.as_ref(), &cat_curated_ids)
-                                    && !is_model_preserved(&pid, clean, &preserved_ids)
-                                {
-                                    continue;
-                                }
-                                if !candidate_ids.iter().any(|x| x == clean) {
-                                    candidate_ids.push(clean.to_owned());
-                                }
-                                if !live_ids.iter().any(|x| x == clean) {
-                                    live_ids.push(clean.to_owned());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. Merge with existing catalog models & optional knowledge feed, excluding deprecated/bloat models
+            // Merge with existing catalog models & optional knowledge feed, excluding deprecated/bloat models
             for eid in &existing_ids {
                 if is_chat_model_id(eid)
                     && (!is_deprecated_or_bloat_model(&pid, eid, catalog_opt.as_ref(), &cat_curated_ids)
@@ -1785,62 +1802,14 @@ impl ModelHubRuntime {
                 continue;
             }
 
-            // Only run live LLM + Tavily Scout Skill for providers the user has configured (or explicitly targeted)
             let should_scout = !api_key.is_empty() || target_provider_id == Some(pid.as_str());
             if !should_scout {
                 continue;
             }
 
-            let mut chosen_main: Option<String> = None;
-            let mut chosen_flash: Option<String> = None;
-
-            // 3. Built-in Model Scout Skill: Query Tavily Web Search if key is available
-            let search_context = if tavily_key_opt.is_some() {
-                query_tavily_search(
-                    tavily_key_opt.as_ref().unwrap(),
-                    &format!("{pname} ({pid}) latest LLM API model release benchmark ranking 2026"),
-                )
-                .unwrap_or_default()
-            } else {
-                String::new()
-            };
-
-            if judge_profile_opt.is_some() {
-                let prof = judge_profile_opt.as_ref().unwrap();
-                let prompt = format!(
-                    "You are the built-in `model-scout` skill for an AI Agent workbench.\nProvider: {pname} ({pid})\nCandidate Model IDs: {:?}\nLatest Web Search Intelligence:\n{}\n\nSelection Rules:\n1. Pick 'main': The single newest, highest-capability flagship/pro/reasoning model for complex coding and architecture.\n2. Pick 'flash': The single newest, fastest high-efficiency flash/mini/haiku model for daily tasks and routing.\n3. Only choose API IDs confirmed by the provider model list. Marketing names and date-suffixed snapshots do not prove API availability; prefer a verified stable alias over an unverified snapshot.\n4. Both selected IDs MUST come from the Candidate Model IDs list above and MUST be distinct if at least 2 models exist.\nReturn ONLY raw JSON (no markdown fences):\n{{\"main\": {{\"id\": \"...\", \"vision\": true}}, \"flash\": {{\"id\": \"...\", \"vision\": true}}}}",
-                    &candidate_ids[..candidate_ids.len().min(80)],
-                    if search_context.is_empty() { "(No external search configured; apply strict version & date-suffix rules)" } else { &search_context }
-                );
-                if let Ok(reply) = self.invoke_direct_model(prof, &[], &prompt) {
-                    let trimmed = reply.trim();
-                    let clean_json = if let Some(s) = trimmed.strip_prefix("```json") {
-                        s.strip_suffix("```").unwrap_or(s).trim()
-                    } else if let Some(s) = trimmed.strip_prefix("```") {
-                        s.strip_suffix("```").unwrap_or(s).trim()
-                    } else {
-                        trimmed
-                    };
-                    if let Ok(v) = serde_json::from_str::<Value>(clean_json) {
-                        chosen_main = v["main"]["id"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .filter(|id| candidate_ids.iter().any(|c| c == id));
-                        chosen_flash = v["flash"]["id"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .filter(|id| candidate_ids.iter().any(|c| c == id));
-                    }
-                }
-            }
-
-            // Deterministic version-aware fallback heuristic
-            if chosen_flash.is_none() {
-                chosen_flash = pick_best_tier_model(&candidate_ids, true, None);
-            }
-            if chosen_main.is_none() {
-                chosen_main = pick_best_tier_model(&candidate_ids, false, chosen_flash.as_deref());
-            }
+            let chosen_flash = pick_best_tier_model(&candidate_ids, true, None);
+            let chosen_main =
+                pick_best_tier_model(&candidate_ids, false, chosen_flash.as_deref());
 
             if chosen_main.is_none() && chosen_flash.is_none() {
                 continue;
@@ -1863,7 +1832,7 @@ impl ModelHubRuntime {
                 any_updated = true;
             }
 
-            // If activeRoles currently uses this provider, upgrade to the newly scouted main/flash
+            // If activeRoles currently uses this provider, upgrade to the newly curated main/flash
             if hub["activeRoles"].is_object() {
                 let current_main = hub["activeRoles"].get("main").and_then(Value::as_str).unwrap_or("");
                 if current_main.starts_with(&format!("{pid}::")) {
@@ -1888,6 +1857,15 @@ impl ModelHubRuntime {
         if hub_updated {
             let _ = self.save_hub_state(&hub);
         }
+        Ok(())
+    }
+
+    pub fn discover_and_curate_models(
+        &self,
+        app: &mut LocalApp,
+        target_provider_id: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        self.discover_and_curate_models_io(target_provider_id)?;
         self.build_snapshot_and_sync(app)
     }
 }
@@ -2186,6 +2164,7 @@ fn pick_best_tier_model(candidates: &[String], want_flash: bool, exclude: Option
     best.map(|(_, id)| id)
 }
 
+#[allow(dead_code)]
 fn query_tavily_search(api_key: &str, query: &str) -> Option<String> {
     let body = json!({
         "api_key": api_key,
@@ -3173,6 +3152,7 @@ pub fn apply_authoritative_registry_mirror(
     true
 }
 
+#[allow(dead_code)]
 fn get_https_curl(
     url: &str,
     headers: &[(&str, &str)],
@@ -4276,6 +4256,116 @@ mod tests {
             saved_hub["activeRoles"]["flash"],
             json!("gemini::gemini-4-hydrogen")
         );
+    }
+
+    #[test]
+    fn discover_and_curate_models_io_updates_registry_without_local_app() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let api_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api_addr = api_listener.local_addr().unwrap();
+        let api_body = json!({
+            "data": [
+                { "id": "deepseek-flash" },
+                { "id": "deepseek-v4-pro" }
+            ]
+        })
+        .to_string();
+        let api_handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = api_listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    api_body.len(),
+                    api_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let catalog_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let catalog_addr = catalog_listener.local_addr().unwrap();
+        let cat_body = json!({
+            "schema_version": "1.0.0",
+            "verified_date": "2026-12-18",
+            "replaces": {},
+            "providers": {
+                "deepseek": {
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "base_url": format!("http://{api_addr}/v1"),
+                    "openai_base_url": format!("http://{api_addr}/v1"),
+                    "default_model": "deepseek-flash",
+                    "models": [
+                        { "id": "deepseek-v4-pro", "label": "deepseek-v4-pro", "tier": "pro" },
+                        { "id": "deepseek-flash", "label": "DeepSeek V4.1 Flash (1214)", "tier": "flash" }
+                    ]
+                }
+            }
+        })
+        .to_string();
+        let cat_handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = catalog_listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    cat_body.len(),
+                    cat_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ModelHubRuntime::with_file_vault(dir.path().to_path_buf()).unwrap();
+        runtime
+            .secrets
+            .set(&provider_slot("deepseek"), "sk-test-deepseek")
+            .unwrap();
+        runtime
+            .save_registry(&json!({
+                "$schema_version": 5,
+                "providers": [{
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "base_url": format!("http://{api_addr}/v1"),
+                    "models": [
+                        { "id": "deepseek-v4-pro", "name": "deepseek-v4-pro", "visible": true },
+                        { "id": "deepseek-flash", "name": "DeepSeek Old", "visible": true }
+                    ]
+                }]
+            }))
+            .unwrap();
+
+        let prev_env = std::env::var("BOB_MODEL_CATALOG_URL").ok();
+        std::env::set_var("BOB_MODEL_CATALOG_URL", format!("http://{catalog_addr}/catalog"));
+        let res = runtime.discover_and_curate_models_io(Some("deepseek"));
+        if let Some(prev) = prev_env {
+            std::env::set_var("BOB_MODEL_CATALOG_URL", prev);
+        } else {
+            std::env::remove_var("BOB_MODEL_CATALOG_URL");
+        }
+        let _ = cat_handle.join();
+        let _ = api_handle.join();
+
+        assert!(res.is_ok());
+        let saved = runtime.load_or_init_registry();
+        let ds = saved["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "deepseek")
+            .unwrap();
+        let flash = ds["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "deepseek-flash")
+            .unwrap();
+        assert_eq!(flash["name"], json!("DeepSeek V4.1 Flash (1214)"));
     }
 }
 

@@ -541,6 +541,14 @@ function openProjectDirectory() {
 async function switchPrimaryDrawer(drawer) {
   if (drawer === 'work') return openProjectDirectory();
   drawer = normalizePrimaryDrawer(drawer);
+  if (drawer === 'chat' && activeDrawer.value === 'chat' && !settingsOpen.value) {
+    if (layoutState.value.isCompact) {
+      navigationOpen.value = !navigationOpen.value;
+    } else {
+      toggleWorkspacePanels();
+    }
+    return;
+  }
   navigationOpen.value = false;
   if (drawer === 'settings') {
     toggleSettingsHome();
