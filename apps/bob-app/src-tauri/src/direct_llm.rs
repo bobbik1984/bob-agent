@@ -37,81 +37,8 @@ pub(crate) fn remote_node_token_slot(node_id: &str) -> String {
     format!("remote-node-token-{}", node_id.trim())
 }
 
-fn merge_registry_with_embedded_defaults(mut disk_val: Value, embedded_val: &Value) -> Value {
-    let Some(emb_providers) = embedded_val.get("providers").and_then(Value::as_array) else {
-        return disk_val;
-    };
-    let Some(disk_providers) = disk_val.get_mut("providers").and_then(Value::as_array_mut) else {
-        return embedded_val.clone();
-    };
-    for emb_p in emb_providers {
-        let Some(pid) = emb_p.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if let Some(disk_p) = disk_providers
-            .iter_mut()
-            .find(|p| p.get("id").and_then(Value::as_str) == Some(pid))
-        {
-            if let (Some(emb_models), Some(disk_models)) = (
-                emb_p.get("models").and_then(Value::as_array),
-                disk_p.get_mut("models").and_then(Value::as_array_mut),
-            ) {
-                let mut merged_models = Vec::new();
-                for em in emb_models {
-                    if let Some(em_id) = em.get("id").and_then(Value::as_str) {
-                        if let Some(existing) = disk_models
-                            .iter()
-                            .find(|dm| dm.get("id").and_then(Value::as_str) == Some(em_id))
-                        {
-                            let mut updated = existing.clone();
-                            if let Some(name) = em.get("name") {
-                                updated["name"] = name.clone();
-                            }
-                            if em.get("default").and_then(Value::as_bool) == Some(true) {
-                                updated["default"] = json!(true);
-                                updated["visible"] = json!(true);
-                            } else if let Some(obj) = updated.as_object_mut() {
-                                obj.remove("default");
-                            }
-                            if em.get("visible").and_then(Value::as_bool) == Some(true) {
-                                updated["visible"] = json!(true);
-                            }
-                            merged_models.push(updated);
-                        } else {
-                            merged_models.push(em.clone());
-                        }
-                    }
-                }
-                for dm in disk_models.iter() {
-                    if let Some(dm_id) = dm.get("id").and_then(Value::as_str) {
-                        if !merged_models
-                            .iter()
-                            .any(|m| m.get("id").and_then(Value::as_str) == Some(dm_id))
-                        {
-                            let mut extra = dm.clone();
-                            if let Some(obj) = extra.as_object_mut() {
-                                obj.remove("default");
-                                obj.insert("visible".to_owned(), json!(false));
-                            }
-                            merged_models.push(extra);
-                        }
-                    }
-                }
-                disk_p["models"] = json!(merged_models);
-            }
-        } else {
-            disk_providers.push(emb_p.clone());
-        }
-    }
-    disk_val["$schema_version"] = embedded_val
-        .get("$schema_version")
-        .cloned()
-        .unwrap_or_else(|| json!(4));
-    disk_val["last_updated"] = embedded_val
-        .get("last_updated")
-        .cloned()
-        .unwrap_or_else(|| json!("2026-10-30"));
-    disk_val
+fn merge_registry_with_embedded_defaults(disk_val: Value, embedded_val: &Value) -> Value {
+    bob_runtime::merge_registry_with_embedded_defaults(disk_val, embedded_val)
 }
 
 fn load_or_init_registry(data_dir: &std::path::Path) -> Value {
@@ -151,8 +78,8 @@ fn save_registry_file(data_dir: &std::path::Path, registry: &Value) -> Result<()
 fn default_hub_state() -> Value {
     json!({
         "activeRoles": {
-            "main": "deepseek::deepseek-v4.1-flash-1017",
-            "flash": "deepseek::deepseek-v4.1-flash-1017"
+            "main": "deepseek::deepseek-flash",
+            "flash": "deepseek::deepseek-flash"
         },
         "providerVariants": {},
         "customModels": [],
@@ -1836,6 +1763,14 @@ pub(crate) async fn app_model_visibility_set<R: Runtime>(
     build_model_hub_snapshot_and_sync(&host, &state).await
 }
 
+pub(crate) fn apply_authoritative_registry_mirror(
+    data_dir: &std::path::Path,
+    remote_reg: &Value,
+    remote_active_roles: Option<&Value>,
+) -> bool {
+    bob_runtime::apply_authoritative_registry_mirror(data_dir, remote_reg, remote_active_roles)
+}
+
 pub(crate) async fn fetch_and_sync_local_registry_from_curated_catalog<R: Runtime>(
     host: &AppHandle<R>,
     data_dir: &std::path::Path,
@@ -1861,7 +1796,10 @@ pub(crate) async fn fetch_and_sync_local_registry_from_curated_catalog<R: Runtim
         return (false, None);
     }
     let mut registry = load_or_init_registry(data_dir);
-    let hub = load_hub_state(data_dir);
+    let mut hub = load_hub_state(data_dir);
+    if bob_runtime::migrate_retired_alias_active_roles(&mut hub, &catalog) {
+        let _ = save_hub_state(data_dir, &hub);
+    }
     let preserved = bob_runtime::collect_preserved_model_ids(&hub);
     let updated = bob_runtime::apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved)
         && save_registry_file(data_dir, &registry).is_ok();
@@ -1886,6 +1824,88 @@ pub(crate) async fn app_models_discover<R: Runtime>(
         .app_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
+
+    // If a paired authoritative `web_host` (bob-online) is configured, delegate live discovery
+    // to it and mirror its curated registry onto this device instead of building stale local lists.
+    let initial_hub = load_hub_state(&data_dir);
+    if let Some(nodes) = initial_hub.get("remoteNodes").and_then(Value::as_array) {
+        for n in nodes {
+            if bob_runtime::node_pairing::is_host_loopback_alias(n)
+                || !n.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+            {
+                continue;
+            }
+            let Some(peer_url) = n
+                .get("baseUrl")
+                .or_else(|| n.get("url"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            else {
+                continue;
+            };
+            let is_web_host = n.get("remark").and_then(Value::as_str) == Some("web_host")
+                || n.get("selectedProjectId").and_then(Value::as_str) == Some("web_host")
+                || peer_url.contains("bob-online");
+            if !is_web_host {
+                continue;
+            }
+            let node_id = n
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| resolve_node_id(&initial_hub, peer_url));
+            let tok = read_api_key(&host, &remote_node_token_slot(&node_id))
+                .await
+                .unwrap_or_default();
+            if tok.trim().is_empty() {
+                continue;
+            }
+            let body = serde_json::to_string(&json!({ "providerId": provider_id }))
+                .unwrap_or_else(|_| "{}".to_owned());
+            let spec = ProviderRequestSpec {
+                url: format!("{}/api/rpc/app_models_discover", peer_url.trim_end_matches('/')),
+                headers: vec![
+                    ("Authorization".to_owned(), format!("Bearer {}", tok.trim())),
+                    ("X-Bob-Rpc".to_owned(), "1".to_owned()),
+                    ("Content-Type".to_owned(), "application/json".to_owned()),
+                    ("Accept".to_owned(), "application/json".to_owned()),
+                ],
+                body,
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            if let Ok((status, raw)) =
+                execute_http_spec(Some(&host), spec, cancel, Duration::from_secs(30)).await
+            {
+                if (200..300).contains(&status) {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+                        let payload = if let Some(ok) = parsed.get("ok").and_then(Value::as_bool) {
+                            if ok {
+                                parsed.get("result").cloned().unwrap_or(Value::Null)
+                            } else {
+                                Value::Null
+                            }
+                        } else {
+                            parsed
+                        };
+                        if let Some(remote_reg) = payload.get("registry") {
+                            if apply_authoritative_registry_mirror(
+                                &data_dir,
+                                remote_reg,
+                                payload.get("activeRoles"),
+                            ) {
+                                return build_model_hub_snapshot_and_sync(&host, &state).await;
+                            }
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+
     let (synced_curated, catalog_opt) =
         fetch_and_sync_local_registry_from_curated_catalog(&host, &data_dir).await;
     let mut registry = load_or_init_registry(&data_dir);
@@ -3653,6 +3673,7 @@ async fn apply_synced_topology_payload<R: Runtime>(
     state: &State<'_, AppState>,
     synced: &Value,
     skip_node_id: Option<&str>,
+    is_authoritative_host: bool,
 ) -> Result<(), &'static str> {
     let at_ms = now()?;
     let dir = host
@@ -3760,8 +3781,18 @@ async fn apply_synced_topology_payload<R: Runtime>(
                 }
             }
         }
+        if is_authoritative_host {
+            if let Some(remote_reg) = mh.get("registry") {
+                let _ = apply_authoritative_registry_mirror(&dir, remote_reg, mh.get("activeRoles"));
+            }
+        }
         if let Ok(mh_str) = serde_json::to_string(&Value::Object(mh.clone())) {
             merge_shared_config_for_host(host, &state.0, &mh_str).await;
+        }
+        if is_authoritative_host {
+            if let Some(remote_reg) = mh.get("registry") {
+                let _ = apply_authoritative_registry_mirror(&dir, remote_reg, mh.get("activeRoles"));
+            }
         }
     }
 
@@ -3853,7 +3884,7 @@ pub(crate) async fn sync_with_paired_remote_nodes<R: Runtime>(
     for (peer_id, is_web_host, read_quotas, handle) in tasks {
         let sync_res = handle.await.ok().flatten();
         if let Some(synced) = sync_res {
-            apply_synced_topology_payload(host, state, &synced, None).await?;
+            apply_synced_topology_payload(host, state, &synced, None, is_web_host).await?;
             if read_quotas && synced["subscriptionQuotas"].is_object() {
                 if let Some(link) = host.try_state::<crate::home_link::HomeLinkState>() {
                     if let Ok(mut cached) = link.subscription_quotas.lock() {
@@ -3911,7 +3942,16 @@ pub(crate) async fn pair_and_sync_node_qr<R: Runtime>(
     .await;
 
     if let Some(synced) = ex_out.get("syncedTopology") {
-        let _ = apply_synced_topology_payload(host, state, synced, Some(&inv.node_id)).await;
+        let is_authoritative_host =
+            inv.role == "web_host" || inv.base_url.contains("bob-online");
+        let _ = apply_synced_topology_payload(
+            host,
+            state,
+            synced,
+            Some(&inv.node_id),
+            is_authoritative_host,
+        )
+        .await;
     }
 
     Ok(inv)
@@ -4770,7 +4810,8 @@ pub(crate) async fn app_node_connect<R: Runtime>(
   .get("syncedTopology")
   .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
  {
-  let _ = apply_synced_topology_payload(&host, &state, synced, Some(&node_id)).await;
+  let is_authoritative_host = role == "web_host" || node_base_url.contains("bob-online");
+  let _ = apply_synced_topology_payload(&host, &state, synced, Some(&node_id), is_authoritative_host).await;
  }
 
  Ok(json!({

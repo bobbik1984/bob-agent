@@ -757,9 +757,9 @@ pub fn export_local_topology_with_app(
         .filter_map(|item| normalize_harness_item(&item))
         .collect();
 
+    let registry = runtime.load_or_init_registry();
     let mut provider_keys = serde_json::Map::new();
     if include_tokens {
-        let registry = runtime.load_or_init_registry();
         if let Some(providers) = registry.get("providers").and_then(Value::as_array) {
             for p in providers {
                 if let Some(pid) = p.get("id").and_then(Value::as_str) {
@@ -786,6 +786,7 @@ pub fn export_local_topology_with_app(
     }
 
     let model_hub = json!({
+        "registry": registry,
         "activeRoles": hub.get("activeRoles").cloned().unwrap_or_else(|| json!({})),
         "providerVariants": hub.get("providerVariants").cloned().unwrap_or_else(|| json!({})),
         "customModels": hub.get("customModels").cloned().unwrap_or_else(|| json!([])),
@@ -932,6 +933,9 @@ pub fn merge_topology(
     }
 
     if let Some(mh) = incoming.get("modelHub").and_then(Value::as_object) {
+        // NOTE: Intentionally ignore incoming `mh.get("registry")` here — `bob-online`
+        // (web_host) is the SSOT authority for `model_providers.json`, so stale mobile/client
+        // replicas pushing topology must never overwrite or regress the host's curated registry.
         let mut hub = runtime.load_hub_state();
         let mut hub_changed = false;
         if let Some(roles) = mh.get("activeRoles").and_then(Value::as_object) {
@@ -1997,6 +2001,86 @@ mod tests {
 
         let phone_notes = phone_app.list_notes(None).unwrap();
         assert!(phone_notes.iter().any(|n| n.id == "note-1"));
+
+        let _ = fs::remove_dir_all(&base_tmp);
+    }
+
+    #[test]
+    fn topology_exports_model_registry_and_host_merge_never_regresses_from_stale_client_registry() {
+        let base_tmp = std::env::temp_dir().join(format!("bob_topo_reg_ssot_{}", now_millis()));
+        let host_dir = base_tmp.join("host");
+        let phone_dir = base_tmp.join("phone");
+        fs::create_dir_all(&host_dir).unwrap();
+        fs::create_dir_all(&phone_dir).unwrap();
+
+        let mut host_app = LocalApp::open(&host_dir.join("host.db")).unwrap();
+        let host_rt = ModelHubRuntime::with_file_vault(host_dir.clone()).unwrap();
+        host_rt
+            .save_registry(&json!({
+                "$schema_version": 5,
+                "providers": [{
+                    "id": "gemini",
+                    "name": "Google Gemini",
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "default_model": "gemini-4-neon",
+                    "models": [
+                        { "id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "visible": true },
+                        { "id": "gemini-4-neon", "name": "Gemini 4 Neon", "visible": true, "default": true },
+                        { "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "visible": true }
+                    ]
+                }]
+            }))
+            .unwrap();
+
+        let host_exported =
+            export_local_topology_with_app(&host_dir, Some(&host_app), &host_rt, false);
+        let exp_models: Vec<&str> = host_exported["modelHub"]["registry"]["providers"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(
+            exp_models,
+            vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]
+        );
+
+        let phone_payload = json!({
+            "modelHub": {
+                "registry": {
+                    "$schema_version": 4,
+                    "providers": [{
+                        "id": "gemini",
+                        "name": "Google Gemini",
+                        "models": [
+                            { "id": "models/gemini-2.5-flash", "name": "Old 2.5", "visible": true }
+                        ]
+                    }]
+                }
+            }
+        });
+        let reply = merge_topology(&host_dir, &mut host_app, &host_rt, &phone_payload).unwrap();
+        let host_after = host_rt.load_or_init_registry();
+        let host_models: Vec<&str> = host_after["providers"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(
+            host_models,
+            vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]
+        );
+        let reply_models: Vec<&str> = reply["modelHub"]["registry"]["providers"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(
+            reply_models,
+            vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]
+        );
 
         let _ = fs::remove_dir_all(&base_tmp);
     }

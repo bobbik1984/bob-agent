@@ -249,8 +249,12 @@ const quickSwitcherModels = computed(() => {
   const prov = quickSwitcherProvider.value;
   if (!prov) return [];
   const q = quickSwitcherSearchQuery.value.trim().toLowerCase();
+  const seen = new Set();
   return (prov.models || []).filter(m => {
     if (m.visible === false) return false;
+    const norm = String(m.id || '').replace(/^models\//, '');
+    if (!norm || seen.has(norm)) return false;
+    seen.add(norm);
     if (!q) return true;
     return (
       (m.name && m.name.toLowerCase().includes(q)) ||

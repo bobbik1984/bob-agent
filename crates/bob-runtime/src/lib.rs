@@ -2924,6 +2924,255 @@ pub fn apply_curated_catalog_to_registry(
     *registry != before
 }
 
+pub fn merge_registry_with_embedded_defaults(mut disk_val: Value, embedded_val: &Value) -> Value {
+    let Some(emb_providers) = embedded_val.get("providers").and_then(Value::as_array) else {
+        return disk_val;
+    };
+    let Some(disk_providers) = disk_val.get_mut("providers").and_then(Value::as_array_mut) else {
+        return embedded_val.clone();
+    };
+    for emb_p in emb_providers {
+        let Some(pid) = emb_p.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(disk_p) = disk_providers
+            .iter_mut()
+            .find(|p| p.get("id").and_then(Value::as_str) == Some(pid))
+        {
+            if let (Some(emb_models), Some(disk_models)) = (
+                emb_p.get("models").and_then(Value::as_array),
+                disk_p.get_mut("models").and_then(Value::as_array_mut),
+            ) {
+                let mut merged_models = Vec::new();
+                for em in emb_models {
+                    if let Some(em_id) = em.get("id").and_then(Value::as_str) {
+                        if let Some(existing) = disk_models
+                            .iter()
+                            .find(|dm| dm.get("id").and_then(Value::as_str) == Some(em_id))
+                        {
+                            let mut updated = existing.clone();
+                            if let Some(name) = em.get("name") {
+                                updated["name"] = name.clone();
+                            }
+                            if em.get("default").and_then(Value::as_bool) == Some(true) {
+                                updated["default"] = json!(true);
+                                updated["visible"] = json!(true);
+                            } else if let Some(obj) = updated.as_object_mut() {
+                                obj.remove("default");
+                            }
+                            if em.get("visible").and_then(Value::as_bool) == Some(true) {
+                                updated["visible"] = json!(true);
+                            }
+                            merged_models.push(updated);
+                        } else {
+                            merged_models.push(em.clone());
+                        }
+                    }
+                }
+                for dm in disk_models.iter() {
+                    if let Some(dm_id) = dm.get("id").and_then(Value::as_str) {
+                        let dm_lower = dm_id.to_ascii_lowercase();
+                        if is_deprecated_or_bloat_model(pid, dm_id, None, &[])
+                            || dm_id.starts_with("models/")
+                            || dm_lower.contains("2.5")
+                        {
+                            continue;
+                        }
+                        if !merged_models
+                            .iter()
+                            .any(|m| m.get("id").and_then(Value::as_str) == Some(dm_id))
+                        {
+                            let mut extra = dm.clone();
+                            if let Some(obj) = extra.as_object_mut() {
+                                obj.remove("default");
+                                obj.insert("visible".to_owned(), json!(false));
+                            }
+                            merged_models.push(extra);
+                        }
+                    }
+                }
+                disk_p["models"] = json!(merged_models);
+            }
+        } else {
+            disk_providers.push(emb_p.clone());
+        }
+    }
+    disk_val["$schema_version"] = embedded_val
+        .get("$schema_version")
+        .cloned()
+        .unwrap_or_else(|| json!(5));
+    disk_val["last_updated"] = embedded_val
+        .get("last_updated")
+        .cloned()
+        .unwrap_or_else(|| json!("2026-12-18"));
+    disk_val
+}
+
+fn registry_has_model(reg: &Value, pid: &str, mid: &str) -> bool {
+    let clean_target = normalize_model_id_for_provider(pid, mid);
+    if clean_target.is_empty() {
+        return false;
+    }
+    reg.get("providers")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(pid)))
+        .and_then(|p| p.get("models").and_then(Value::as_array))
+        .is_some_and(|models| {
+            models.iter().any(|m| {
+                m.get("id").and_then(Value::as_str).is_some_and(|id| {
+                    id == mid || normalize_model_id_for_provider(pid, id) == clean_target
+                })
+            })
+        })
+}
+
+fn fallback_model_for_provider(reg: &Value, pid: &str) -> Option<String> {
+    let prov = reg
+        .get("providers")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|p| p.get("id").and_then(Value::as_str) == Some(pid))?;
+    let models = prov.get("models").and_then(Value::as_array)?;
+    if let Some(dm) = prov
+        .get("default_model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if models
+            .iter()
+            .any(|m| m.get("id").and_then(Value::as_str) == Some(dm))
+        {
+            return Some(dm.to_owned());
+        }
+    }
+    models
+        .iter()
+        .find(|m| m.get("visible").and_then(Value::as_bool) != Some(false))
+        .or_else(|| models.first())
+        .and_then(|m| m.get("id").and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+fn is_retired_model_ref(mid: &str) -> bool {
+    let trimmed = mid.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.starts_with("models/")
+        || lower.ends_with("-latest")
+        || lower.contains("2.5")
+        || lower == "deepseek-v4.1-flash-1017"
+}
+
+fn write_json_atomic(path: &Path, value: &Value) -> bool {
+    let Ok(raw) = serde_json::to_string_pretty(value) else {
+        return false;
+    };
+    let tmp_path = path.with_extension("json.tmp");
+    if std::fs::write(&tmp_path, raw).is_err() {
+        return false;
+    }
+    if std::fs::rename(&tmp_path, path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return false;
+    }
+    true
+}
+
+pub fn apply_authoritative_registry_mirror(
+    data_dir: &Path,
+    remote_reg: &Value,
+    remote_active_roles: Option<&Value>,
+) -> bool {
+    if !remote_reg
+        .get("providers")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty())
+    {
+        return false;
+    }
+    if !write_json_atomic(&data_dir.join("model_providers.json"), remote_reg) {
+        return false;
+    }
+    let hub_path = data_dir.join("model_hub_state.json");
+    let mut hub = std::fs::read_to_string(&hub_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| {
+            json!({
+                "activeRoles": {
+                    "main": "deepseek::deepseek-flash",
+                    "flash": "deepseek::deepseek-flash"
+                },
+                "providerVariants": {},
+                "customModels": [],
+                "remoteNodes": [],
+                "credentialTimestamps": {},
+                "updatedAt": 0
+            })
+        });
+    let mut hub_changed = false;
+    if let Some(roles_obj) = hub.get_mut("activeRoles").and_then(Value::as_object_mut) {
+        let remote_roles_obj = remote_active_roles.and_then(Value::as_object);
+        for role in ["main", "flash", "clerk", "vision"] {
+            let Some(cur_spec) = roles_obj
+                .get(role)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            let Some((pid, mid)) = cur_spec.split_once("::") else {
+                continue;
+            };
+            let pid = pid.trim();
+            let mid = mid.trim();
+            if !is_retired_model_ref(mid) && registry_has_model(remote_reg, pid, mid) {
+                continue;
+            }
+            let mut replacement: Option<String> = None;
+            if let Some(r_obj) = remote_roles_obj {
+                let candidate_key = if r_obj.contains_key(role) {
+                    Some(role)
+                } else if role == "clerk" && r_obj.contains_key("flash") {
+                    Some("flash")
+                } else if role == "flash" && r_obj.contains_key("clerk") {
+                    Some("clerk")
+                } else {
+                    None
+                };
+                if let Some(ck) = candidate_key {
+                    if let Some(r_spec) = r_obj.get(ck).and_then(Value::as_str).map(str::trim) {
+                        if let Some((r_pid, r_mid)) = r_spec.split_once("::") {
+                            if !is_retired_model_ref(r_mid)
+                                && registry_has_model(remote_reg, r_pid.trim(), r_mid.trim())
+                            {
+                                replacement = Some(format!("{}::{}", r_pid.trim(), r_mid.trim()));
+                            }
+                        }
+                    }
+                }
+            }
+            if replacement.is_none() {
+                if let Some(fallback_mid) = fallback_model_for_provider(remote_reg, pid) {
+                    replacement = Some(format!("{pid}::{fallback_mid}"));
+                }
+            }
+            if let Some(next_spec) = replacement {
+                if next_spec != cur_spec {
+                    roles_obj.insert(role.to_owned(), json!(next_spec));
+                    hub_changed = true;
+                }
+            }
+        }
+    }
+    if hub_changed || !hub_path.exists() {
+        let _ = write_json_atomic(&hub_path, &hub);
+    }
+    true
+}
+
 fn get_https_curl(
     url: &str,
     headers: &[(&str, &str)],
@@ -3918,6 +4167,115 @@ mod tests {
             .filter_map(|m| m["id"].as_str())
             .collect();
         assert_eq!(gem_ids, vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]);
+    }
+
+    #[test]
+    fn embedded_upgrade_v4_to_v5_drops_retired_and_keeps_carbon() {
+        let stale_disk = json!({
+            "$schema_version": 4,
+            "last_updated": "2026-12-14",
+            "providers": [{
+                "id": "gemini",
+                "name": "Google Gemini",
+                "models": [
+                    { "id": "gemini-4-neon", "name": "Gemini 4 Neon", "visible": true },
+                    { "id": "models/gemini-2.5-flash", "name": "models/gemini-2.5-flash", "visible": true, "discovered": true },
+                    { "id": "models/gemini-flash-lite-latest", "name": "models/gemini-flash-lite-latest", "visible": true, "discovered": true }
+                ]
+            }]
+        });
+        let embedded: Value = serde_json::from_str(include_str!(
+            "../../../apps/bob-app/src-tauri/resources/model_providers.json"
+        ))
+        .unwrap();
+        let upgraded = merge_registry_with_embedded_defaults(stale_disk, &embedded);
+        assert_eq!(upgraded["$schema_version"], json!(5));
+        let gem_ids: Vec<&str> = upgraded["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "gemini")
+            .unwrap()["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(
+            gem_ids,
+            vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]
+        );
+    }
+
+    #[test]
+    fn apply_authoritative_registry_mirror_replaces_stale_disk_and_heals_active_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ModelHubRuntime::with_file_vault(dir.path().to_path_buf()).unwrap();
+        runtime
+            .save_registry(&json!({
+                "$schema_version": 4,
+                "providers": [{
+                    "id": "gemini",
+                    "name": "Google Gemini",
+                    "models": [
+                        { "id": "models/gemini-2.5-flash", "name": "Old 2.5", "visible": true },
+                        { "id": "models/gemini-flash-lite-latest", "name": "Latest Lite", "visible": true }
+                    ]
+                }]
+            }))
+            .unwrap();
+        runtime
+            .save_hub_state(&json!({
+                "activeRoles": {
+                    "main": "gemini::gemini-4-neon",
+                    "flash": "gemini::models/gemini-flash-lite-latest"
+                },
+                "providerVariants": {},
+                "customModels": [],
+                "remoteNodes": [],
+                "updatedAt": 9999999999999i64
+            }))
+            .unwrap();
+
+        let remote_reg = json!({
+            "$schema_version": 5,
+            "providers": [{
+                "id": "gemini",
+                "name": "Google Gemini",
+                "default_model": "gemini-4-neon",
+                "models": [
+                    { "id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "visible": true },
+                    { "id": "gemini-4-neon", "name": "Gemini 4 Neon", "visible": true, "default": true },
+                    { "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "visible": true }
+                ]
+            }]
+        });
+        let remote_roles = json!({
+            "main": "gemini::gemini-4-neon",
+            "flash": "gemini::gemini-4-hydrogen"
+        });
+        assert!(apply_authoritative_registry_mirror(
+            dir.path(),
+            &remote_reg,
+            Some(&remote_roles)
+        ));
+
+        let saved_reg = runtime.load_or_init_registry();
+        let gem_ids: Vec<&str> = saved_reg["providers"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(
+            gem_ids,
+            vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]
+        );
+        let saved_hub = runtime.load_hub_state();
+        assert_eq!(
+            saved_hub["activeRoles"]["flash"],
+            json!("gemini::gemini-4-hydrogen")
+        );
     }
 }
 
