@@ -1148,90 +1148,6 @@ pub(crate) async fn execute_http_get<R: Runtime>(
     }
 }
 
-fn is_chat_model_id(id: &str) -> bool {
-    let lower = id.to_ascii_lowercase();
-    let skip_patterns = [
-        "embed",
-        "rerank",
-        "tts",
-        "whisper",
-        "audio",
-        "realtime",
-        "moderation",
-        "dall-e",
-        "wanx",
-        "cogview",
-        "cogvideo",
-        "paraformer",
-        "cosyvoice",
-        "sambert",
-        "babbage",
-        "davinci",
-        "canary",
-        "guard",
-        "text-embedding",
-    ];
-    for p in skip_patterns {
-        if lower.contains(p) {
-            return false;
-        }
-    }
-    if lower.starts_with("ft:") {
-        return false;
-    }
-    true
-}
-
-fn is_high_signal_flagship_model(provider_id: &str, model_id: &str) -> bool {
-    let lower = model_id.to_ascii_lowercase();
-    match provider_id {
-        "qwen" => {
-            (lower.starts_with("qwen3.")
-                || lower.starts_with("qwen4")
-                || lower.starts_with("qwen-max")
-                || lower.starts_with("qwen-plus"))
-                && (lower.contains("-max")
-                    || lower.contains("-flash")
-                    || lower.contains("-plus")
-                    || lower.contains("-coder"))
-                && !lower.contains("preview")
-                && !lower.contains("audio")
-        }
-        "openrouter" => {
-            (lower.starts_with("deepseek/deepseek-v4")
-                || lower.starts_with("moonshotai/kimi-k3")
-                || lower.starts_with("qwen/qwen3.8")
-                || lower.starts_with("google/gemini-3.8")
-                || lower.starts_with("google/gemini-4")
-                || lower.starts_with("anthropic/claude-fable")
-                || lower.starts_with("anthropic/claude-sonnet-5")
-                || lower.starts_with("openai/gpt-5.6"))
-                && !lower.contains(":free")
-                && !lower.contains("extended")
-        }
-        "modelscope" => {
-            lower.contains("deepseek-v4")
-                || lower.contains("kimi-k3")
-                || lower.contains("qwen3.8")
-                || lower.contains("glm-5.3")
-        }
-        _ => true,
-    }
-}
-
-fn prettify_discovered_model_name(provider_id: &str, model_id: &str) -> String {
-    let raw = model_id.strip_prefix("models/").unwrap_or(model_id);
-    if provider_id == "deepseek" && raw.starts_with("deepseek-") {
-        let rest = raw.trim_start_matches("deepseek-");
-        return format!("DeepSeek {}", rest.replace('-', " ").to_uppercase());
-    }
-    if provider_id == "kimi" && raw.starts_with("kimi-") {
-        let rest = raw.trim_start_matches("kimi-");
-        return format!("Kimi {}", rest.to_uppercase());
-    }
-    raw.to_owned()
-}
-
 #[tauri::command]
 pub(crate) async fn app_provider_get(
     state: State<'_, AppState>,
@@ -1920,10 +1836,10 @@ pub(crate) async fn app_model_visibility_set<R: Runtime>(
     build_model_hub_snapshot_and_sync(&host, &state).await
 }
 
-pub(crate) async fn sync_local_registry_from_curated_catalog<R: Runtime>(
+pub(crate) async fn fetch_and_sync_local_registry_from_curated_catalog<R: Runtime>(
     host: &AppHandle<R>,
     data_dir: &std::path::Path,
-) -> bool {
+) -> (bool, Option<Value>) {
     let url = bob_runtime::CURATED_CATALOG_PUBLIC_URL.to_owned();
     let Ok((status, body)) = execute_http_get(
         Some(host),
@@ -1933,24 +1849,30 @@ pub(crate) async fn sync_local_registry_from_curated_catalog<R: Runtime>(
     )
     .await
     else {
-        return false;
+        return (false, None);
     };
     if !(200..300).contains(&status) {
-        return false;
+        return (false, None);
     }
     let Ok(catalog) = serde_json::from_str::<Value>(&body) else {
-        return false;
+        return (false, None);
     };
     if catalog.get("providers").and_then(Value::as_object).is_none() {
-        return false;
+        return (false, None);
     }
     let mut registry = load_or_init_registry(data_dir);
     let hub = load_hub_state(data_dir);
     let preserved = bob_runtime::collect_preserved_model_ids(&hub);
-    if bob_runtime::apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved) {
-        return save_registry_file(data_dir, &registry).is_ok();
-    }
-    false
+    let updated = bob_runtime::apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved)
+        && save_registry_file(data_dir, &registry).is_ok();
+    (updated, Some(catalog))
+}
+
+pub(crate) async fn sync_local_registry_from_curated_catalog<R: Runtime>(
+    host: &AppHandle<R>,
+    data_dir: &std::path::Path,
+) -> bool {
+    fetch_and_sync_local_registry_from_curated_catalog(host, data_dir).await.0
 }
 
 #[tauri::command]
@@ -1964,9 +1886,11 @@ pub(crate) async fn app_models_discover<R: Runtime>(
         .app_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
-    let synced_curated = sync_local_registry_from_curated_catalog(&host, &data_dir).await;
+    let (synced_curated, catalog_opt) =
+        fetch_and_sync_local_registry_from_curated_catalog(&host, &data_dir).await;
     let mut registry = load_or_init_registry(&data_dir);
     let hub = load_hub_state(&data_dir);
+    let preserved = bob_runtime::collect_preserved_model_ids(&hub);
     let variants = hub
         .get("providerVariants")
         .cloned()
@@ -1989,163 +1913,111 @@ pub(crate) async fn app_models_discover<R: Runtime>(
                     continue;
                 }
             }
+            let existing_ids: Vec<String> = p
+                .get("models")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
             let slot = provider_slot(pid);
-            let Ok(api_key) = read_api_key(&host, &slot).await else {
-                continue;
-            };
-            let trimmed_key = api_key.trim().to_owned();
-            if trimmed_key.is_empty() {
-                continue;
-            }
+            let api_key = read_api_key(&host, &slot)
+                .await
+                .map(|k| k.trim().to_owned())
+                .unwrap_or_default();
             let base_url = resolve_provider_base_url(p, &variants);
-            if base_url.is_empty() {
-                continue;
-            }
-            targets.push((pid.to_owned(), base_url, trimmed_key));
+            targets.push((pid.to_owned(), base_url, api_key, existing_ids));
         }
     }
 
     let mut any_updated = false;
-    for (pid, base_url, api_key) in targets {
-        let base_trimmed = base_url.trim_end_matches('/');
-        let (models_url, headers) = if pid == "gemini"
-            || (base_trimmed.contains("generativelanguage.googleapis.com")
-                && !base_trimmed.contains("/openai"))
-        {
-            (
-                format!("{base_trimmed}/models?key={api_key}"),
-                vec![("Accept".to_owned(), "application/json".to_owned())],
-            )
-        } else if pid == "anthropic" || base_trimmed.contains("api.anthropic.com") {
-            let url = if base_trimmed.ends_with("/v1") {
-                format!("{base_trimmed}/models")
-            } else {
-                format!("{base_trimmed}/v1/models")
-            };
-            (
-                url,
-                vec![
-                    ("x-api-key".to_owned(), api_key),
-                    ("anthropic-version".to_owned(), "2023-06-01".to_owned()),
-                    ("Accept".to_owned(), "application/json".to_owned()),
-                ],
-            )
-        } else {
-            let url = if base_trimmed.ends_with("/v1")
-                || base_trimmed.contains("/compatible-mode/")
-                || base_trimmed.contains("/api/v3")
+    for (pid, base_url, api_key, existing_ids) in targets {
+        let mut raw_live_ids: Vec<String> = Vec::new();
+        if !api_key.is_empty() && !base_url.is_empty() {
+            let base_trimmed = base_url.trim_end_matches('/');
+            let (models_url, headers) = if pid == "gemini"
+                || base_trimmed.contains("generativelanguage.googleapis.com")
             {
-                format!("{base_trimmed}/models")
+                let native_base = base_trimmed.strip_suffix("/openai").unwrap_or(base_trimmed);
+                (
+                    format!("{native_base}/models?pageSize=1000&key={api_key}"),
+                    vec![("Accept".to_owned(), "application/json".to_owned())],
+                )
+            } else if pid == "anthropic" || base_trimmed.contains("api.anthropic.com") {
+                let url = if base_trimmed.ends_with("/v1") {
+                    format!("{base_trimmed}/models")
+                } else {
+                    format!("{base_trimmed}/v1/models")
+                };
+                (
+                    url,
+                    vec![
+                        ("x-api-key".to_owned(), api_key),
+                        ("anthropic-version".to_owned(), "2023-06-01".to_owned()),
+                        ("Accept".to_owned(), "application/json".to_owned()),
+                    ],
+                )
             } else {
-                format!("{base_trimmed}/v1/models")
+                let url = if base_trimmed.ends_with("/v1")
+                    || base_trimmed.contains("/compatible-mode/")
+                    || base_trimmed.contains("/api/v3")
+                {
+                    format!("{base_trimmed}/models")
+                } else {
+                    format!("{base_trimmed}/v1/models")
+                };
+                (
+                    url,
+                    vec![
+                        ("Authorization".to_owned(), format!("Bearer {api_key}")),
+                        ("Accept".to_owned(), "application/json".to_owned()),
+                    ],
+                )
             };
-            (
-                url,
-                vec![
-                    ("Authorization".to_owned(), format!("Bearer {api_key}")),
-                    ("Accept".to_owned(), "application/json".to_owned()),
-                ],
-            )
-        };
 
-        let Ok((status, body)) =
-            execute_http_get(Some(&host), models_url, headers, Duration::from_secs(10)).await
-        else {
-            continue;
-        };
-        if !(200..300).contains(&status) {
-            continue;
-        }
-        let Ok(parsed) = serde_json::from_str::<Value>(&body) else {
-            continue;
-        };
-        let items = parsed
-            .get("data")
-            .and_then(Value::as_array)
-            .or_else(|| parsed.get("models").and_then(Value::as_array));
-        let Some(remote_list) = items else {
-            continue;
-        };
-
-        let is_catalog_heavy = matches!(pid.as_str(), "qwen" | "openrouter" | "modelscope");
-        let max_auto_visible = if is_catalog_heavy { 4usize } else { 8usize };
-
-        if let Some(providers) = registry.get_mut("providers").and_then(Value::as_array_mut) {
-            if let Some(prov) = providers
-                .iter_mut()
-                .find(|p| p.get("id").and_then(Value::as_str) == Some(pid.as_str()))
+            if let Ok((status, body)) =
+                execute_http_get(Some(&host), models_url, headers, Duration::from_secs(10)).await
             {
-                if let Some(models) = prov.get_mut("models").and_then(Value::as_array_mut) {
-                    let mut auto_promoted = 0usize;
-                    let mut newly_visible = Vec::new();
-                    let mut newly_hidden = Vec::new();
-                    for rm in remote_list {
-                        let raw_id = rm
-                            .get("id")
-                            .or_else(|| rm.get("name"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim();
-                        if raw_id.is_empty() || !is_chat_model_id(raw_id) {
-                            continue;
+                if (200..300).contains(&status) {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                        let items = parsed
+                            .get("data")
+                            .and_then(Value::as_array)
+                            .or_else(|| parsed.get("models").and_then(Value::as_array));
+                        if let Some(remote_list) = items {
+                            for rm in remote_list {
+                                let raw_id = rm
+                                    .get("id")
+                                    .or_else(|| rm.get("name"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim();
+                                if !raw_id.is_empty() {
+                                    raw_live_ids.push(raw_id.to_owned());
+                                }
+                            }
                         }
-                        let clean_id = if pid == "gemini" {
-                            raw_id.strip_prefix("models/").unwrap_or(raw_id)
-                        } else {
-                            raw_id
-                        };
-                        if models.iter().any(|m| {
-                            let existing_id = m.get("id").and_then(Value::as_str).unwrap_or("");
-                            existing_id == clean_id || existing_id == raw_id
-                        }) {
-                            continue;
-                        }
-                        let display_name = rm
-                            .get("display_name")
-                            .or_else(|| rm.get("displayName"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| prettify_discovered_model_name(&pid, clean_id));
-
-                        let should_be_visible = if is_catalog_heavy {
-                            auto_promoted < max_auto_visible
-                                && is_high_signal_flagship_model(&pid, clean_id)
-                        } else {
-                            auto_promoted < max_auto_visible
-                        };
-
-                        if should_be_visible {
-                            auto_promoted += 1;
-                            newly_visible.push(json!({
-                                "id": clean_id,
-                                "name": display_name,
-                                "visible": true,
-                                "discovered": true,
-                                "vision": clean_id.contains("vl") || clean_id.contains("vision") || clean_id.contains("k3") || clean_id.contains("v4"),
-                                "pricing": { "input": 0.0, "output": 0.0 }
-                            }));
-                        } else {
-                            newly_hidden.push(json!({
-                                "id": clean_id,
-                                "name": display_name,
-                                "visible": false,
-                                "discovered": true,
-                                "vision": false,
-                                "pricing": { "input": 0.0, "output": 0.0 }
-                            }));
-                        }
-                    }
-                    if !newly_visible.is_empty() || !newly_hidden.is_empty() {
-                        any_updated = true;
-                        let mut combined = newly_visible;
-                        combined.append(models);
-                        combined.extend(newly_hidden);
-                        *models = combined;
                     }
                 }
             }
+        }
+        let merge_pool = if raw_live_ids.is_empty() {
+            existing_ids
+        } else {
+            raw_live_ids
+        };
+        if bob_runtime::merge_curated_live_provider_models(
+            &mut registry,
+            &pid,
+            &merge_pool,
+            None,
+            None,
+            catalog_opt.as_ref(),
+            &preserved,
+        ) {
+            any_updated = true;
         }
     }
 
@@ -5095,7 +4967,7 @@ pub(crate) async fn app_remote_home_rpc<R: Runtime>(
             .unwrap_or_else(|| format!("HTTP_{status}"));
         return Err(code);
     }
-    if let Some(ok) = parsed.get("ok").and_then(Value::as_bool) {
+    let payload = if let Some(ok) = parsed.get("ok").and_then(Value::as_bool) {
         if !ok {
             let err = parsed
                 .get("error")
@@ -5104,9 +4976,29 @@ pub(crate) async fn app_remote_home_rpc<R: Runtime>(
                 .unwrap_or("RPC_FAILED");
             return Err(err.to_owned());
         }
-        return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
+        parsed.get("result").cloned().unwrap_or(Value::Null)
+    } else {
+        parsed
+    };
+    if matches!(
+        cmd,
+        "app_model_hub_snapshot"
+            | "app_models_discover"
+            | "app_model_role_assign"
+            | "app_provider_key_set"
+            | "app_model_visibility_set"
+    ) {
+        if let Some(remote_reg) = payload.get("registry") {
+            if remote_reg
+                .get("providers")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty())
+            {
+                let _ = save_registry_file(&data_dir, remote_reg);
+            }
+        }
     }
-    Ok(parsed)
+    Ok(payload)
 }
 
 pub(crate) fn parse_sse_json_events(raw: &str) -> Vec<Value> {

@@ -3,8 +3,8 @@ import { computed, reactive, ref, onMounted, onUnmounted } from 'vue';
 import { isBobNodeRuntime } from '../http-bridge.mjs';
 import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
 import { resolveAssistantFirstStartup } from '../assistant-home-entry.mjs';
-import defaultRegistryData from '../assets/model_providers.json';
-import mobileModelsData from '../assets/mobile_models.json';
+import defaultRegistryData from '../assets/model_providers.json' with { type: 'json' };
+import mobileModelsData from '../assets/mobile_models.json' with { type: 'json' };
 
 export function useModelHub(ctx) {
   const {
@@ -40,14 +40,14 @@ const modelHub = ref({
     active_roles: {
       main: {
         provider_id: 'deepseek',
-        model_id: 'deepseek-v4.1-flash-1017',
-        model_name: 'DeepSeek V4.1 Flash 1017',
+        model_id: 'deepseek-flash',
+        model_name: 'DeepSeek V4.1 Flash (1214)',
         provider_name: 'DeepSeek',
       },
       flash: {
         provider_id: 'deepseek',
-        model_id: 'deepseek-v4.1-flash-1017',
-        model_name: 'DeepSeek V4.1 Flash',
+        model_id: 'deepseek-flash',
+        model_name: 'DeepSeek V4.1 Flash (1214)',
         provider_name: 'DeepSeek',
       },
     },
@@ -494,19 +494,33 @@ function maybeAutoDiscoverModels() {
 
 async function loadModelHub() {
   if (available && kernelBridge.modelHubGet) {
-    const snap = await kernelBridge.modelHubGet().catch(() => null);
-    if (snap) {
-      applyModelHubSnapshot(snap);
-    }
     if (isRemoteHomeModelSyncActive() && typeof kernelBridge.modelHubRemoteSnapshot === 'function') {
-      const remoteSnap = await kernelBridge.modelHubRemoteSnapshot().catch(() => null);
-      if (remoteSnap) {
-        applyModelHubSnapshot(remoteSnap, { preserveRemoteNodes: true });
+      const [localSnap, remoteSnap] = await Promise.all([
+        kernelBridge.modelHubGet().catch(() => null),
+        kernelBridge.modelHubRemoteSnapshot().catch(() => null),
+      ]);
+      const merged = remoteSnap
+        ? {
+            ...(localSnap || {}),
+            ...remoteSnap,
+            ...(localSnap?.remoteNodes !== undefined ? { remoteNodes: localSnap.remoteNodes } : {}),
+            ...(localSnap?.state?.remote_nodes && !remoteSnap?.state?.remote_nodes
+              ? { state: { ...(remoteSnap.state || {}), remote_nodes: localSnap.state.remote_nodes } }
+              : {}),
+          }
+        : localSnap;
+      if (merged) {
+        applyModelHubSnapshot(merged);
+        maybeAutoDiscoverModels();
+        return;
       }
-    }
-    if (snap) {
-      maybeAutoDiscoverModels();
-      return;
+    } else {
+      const snap = await kernelBridge.modelHubGet().catch(() => null);
+      if (snap) {
+        applyModelHubSnapshot(snap);
+        maybeAutoDiscoverModels();
+        return;
+      }
     }
   }
   if (available && kernelBridge.providerGet) {
@@ -680,7 +694,7 @@ function onProviderKindChange() {
       providerForm.value.baseUrl = 'https://api.anthropic.com/v1';
     }
     if (providerForm.value.modelId.startsWith('gpt-') || providerForm.value.modelId.startsWith('gemini-')) {
-      providerForm.value.modelId = 'claude-3-5-sonnet-latest';
+      providerForm.value.modelId = 'claude-sonnet-5-5';
     }
     if (providerForm.value.label === 'OpenAI' || providerForm.value.label === 'Gemini') {
       providerForm.value.label = 'Anthropic';
@@ -690,7 +704,7 @@ function onProviderKindChange() {
       providerForm.value.baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
     }
     if (providerForm.value.modelId.startsWith('gpt-') || providerForm.value.modelId.startsWith('claude-')) {
-      providerForm.value.modelId = 'gemini-2.5-flash';
+      providerForm.value.modelId = 'gemini-4-neon';
     }
     if (providerForm.value.label === 'OpenAI' || providerForm.value.label === 'Anthropic') {
       providerForm.value.label = 'Gemini';
@@ -700,7 +714,7 @@ function onProviderKindChange() {
       providerForm.value.baseUrl = 'https://api.openai.com/v1';
     }
     if (providerForm.value.modelId.startsWith('claude-') || providerForm.value.modelId.startsWith('gemini-')) {
-      providerForm.value.modelId = 'gpt-4o-mini';
+      providerForm.value.modelId = 'gpt-6.2-sol';
     }
     if (providerForm.value.label === 'Anthropic' || providerForm.value.label === 'Gemini') {
       providerForm.value.label = 'OpenAI';

@@ -1,6 +1,6 @@
 {
   "$schema_version": 4,
-  "last_updated": "2026-12-14",
+  "last_updated": "2026-12-18",
   "providers": [
     {
       "base_url": "https://api.deepseek.com",
@@ -25,8 +25,8 @@
         },
         {
           "id": "deepseek-flash",
-          "name": "DeepSeek V4.1 (1017)",
-          "label": "DeepSeek V4.1 (1017)",
+          "name": "DeepSeek V4.1 Flash (1214)",
+          "label": "DeepSeek V4.1 Flash (1214)",
           "tier": "flash",
           "visible": true,
           "vision": false,
@@ -317,6 +317,23 @@
       "id": "gemini",
       "models": [
         {
+          "id": "gemini-4-carbon",
+          "name": "Gemini 4 Carbon",
+          "label": "Gemini 4 Carbon",
+          "tier": "flagship",
+          "visible": true,
+          "vision": true,
+          "default": false,
+          "pricing": {
+            "input": 4.0,
+            "output": 20.0
+          },
+          "input_price_usd_per_1m": 4.0,
+          "output_price_usd_per_1m": 20.0,
+          "context_window": 1048576,
+          "max_tokens": 65536
+        },
+        {
           "id": "gemini-4-neon",
           "name": "Gemini 4 Neon",
           "label": "Gemini 4 Neon",
@@ -325,11 +342,11 @@
           "vision": true,
           "default": true,
           "pricing": {
-            "input": 0.8,
-            "output": 3.0
+            "input": 3.0,
+            "output": 15.0
           },
-          "input_price_usd_per_1m": 0.8,
-          "output_price_usd_per_1m": 3.0,
+          "input_price_usd_per_1m": 3.0,
+          "output_price_usd_per_1m": 15.0,
           "context_window": 1048576,
           "max_tokens": 65536
         },
@@ -342,11 +359,11 @@
           "vision": true,
           "default": false,
           "pricing": {
-            "input": 0.5,
-            "output": 2.0
+            "input": 1.5,
+            "output": 7.5
           },
-          "input_price_usd_per_1m": 0.5,
-          "output_price_usd_per_1m": 2.0,
+          "input_price_usd_per_1m": 1.5,
+          "output_price_usd_per_1m": 7.5,
           "context_window": 1048576,
           "max_tokens": 65536
         }

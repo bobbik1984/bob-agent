@@ -1782,20 +1782,8 @@ impl ModelHubRuntime {
             let mut chosen_main: Option<String> = None;
             let mut chosen_flash: Option<String> = None;
 
-            // For DeepSeek: Official benchmark certification proves v4.1 flash 1017 outperforms v4 pro, so only 1 model is needed
-            if pid == "deepseek" {
-                let best = candidate_ids
-                    .iter()
-                    .find(|id| id.contains("4.1") && id.contains("1017"))
-                    .cloned()
-                    .or_else(|| candidate_ids.iter().find(|id| id.contains("4.1")).cloned())
-                    .unwrap_or_else(|| "deepseek-flash".to_string());
-                chosen_main = Some(best.clone());
-                chosen_flash = Some(best);
-            }
-
             // 3. Built-in Model Scout Skill: Query Tavily Web Search if key is available
-            let search_context = if pid != "deepseek" && tavily_key_opt.is_some() {
+            let search_context = if tavily_key_opt.is_some() {
                 query_tavily_search(
                     tavily_key_opt.as_ref().unwrap(),
                     &format!("{pname} ({pid}) latest LLM API model release benchmark ranking 2026"),
@@ -1805,7 +1793,7 @@ impl ModelHubRuntime {
                 String::new()
             };
 
-            if pid != "deepseek" && judge_profile_opt.is_some() {
+            if judge_profile_opt.is_some() {
                 let prof = judge_profile_opt.as_ref().unwrap();
                 let prompt = format!(
                     "You are the built-in `model-scout` skill for an AI Agent workbench.\nProvider: {pname} ({pid})\nCandidate Model IDs: {:?}\nLatest Web Search Intelligence:\n{}\n\nSelection Rules:\n1. Pick 'main': The single newest, highest-capability flagship/pro/reasoning model for complex coding and architecture.\n2. Pick 'flash': The single newest, fastest high-efficiency flash/mini/haiku model for daily tasks and routing.\n3. Only choose API IDs confirmed by the provider model list. Marketing names and date-suffixed snapshots do not prove API availability; prefer a verified stable alias over an unverified snapshot.\n4. Both selected IDs MUST come from the Candidate Model IDs list above and MUST be distinct if at least 2 models exist.\nReturn ONLY raw JSON (no markdown fences):\n{{\"main\": {{\"id\": \"...\", \"vision\": true}}, \"flash\": {{\"id\": \"...\", \"vision\": true}}}}",
@@ -1846,112 +1834,21 @@ impl ModelHubRuntime {
                 continue;
             }
 
-            if let Some(providers) = registry.get_mut("providers").and_then(Value::as_array_mut) {
-                if let Some(prov) = providers.iter_mut().find(|p| p.get("id").and_then(Value::as_str) == Some(&pid)) {
-                    if let Some(models) = prov.get_mut("models").and_then(Value::as_array_mut) {
-                        let norm_id = |s: &str| -> String {
-                            if pid == "gemini" {
-                                s.strip_prefix("models/").unwrap_or(s).to_owned()
-                            } else {
-                                s.to_owned()
-                            }
-                        };
-                        let main_clean = chosen_main.as_deref().map(norm_id);
-                        let flash_clean = chosen_flash.as_deref().map(norm_id);
-                        let fallback_pool: Vec<String> = if live_ids.is_empty() {
-                            candidate_ids.iter().map(|s| norm_id(s)).collect()
-                        } else {
-                            live_ids.clone()
-                        };
-                        let live_latest_ids: Vec<String> = latest_generation_live_ids(&pid, &fallback_pool)
-                            .into_iter()
-                            .filter(|id| {
-                                !is_deprecated_or_bloat_model(&pid, id, catalog_opt.as_ref(), &cat_curated_ids)
-                            })
-                            .take(if pid == "openrouter" { 8 } else { 3 })
-                            .collect();
-
-                        // When curated catalog is available, keep ONLY curated SSOT models (+ non-bloat live matches,
-                        // capped at <= 3 per non-openrouter vendor, plus any actively pinned preserved_ids).
-                        if !cat_curated_ids.is_empty() {
-                            let mut kept: Vec<Value> = Vec::new();
-                            let mut kept_non_preserved = 0usize;
-                            let vendor_cap = if pid == "openrouter" { usize::MAX } else { 3 };
-
-                            for m in models.iter() {
-                                let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
-                                let clean_mid = norm_id(mid);
-                                let in_curated = cat_curated_ids.iter().any(|c| norm_id(c) == clean_mid);
-                                let is_pres = is_model_preserved(&pid, mid, &preserved_ids);
-                                let is_live_match = live_latest_ids.iter().any(|id| id == &clean_mid);
-                                if in_curated || (is_live_match && !is_deprecated_or_bloat_model(&pid, &clean_mid, catalog_opt.as_ref(), &cat_curated_ids)) {
-                                    if kept_non_preserved < vendor_cap {
-                                        let mut item = m.clone();
-                                        item["visible"] = json!(true);
-                                        kept.push(item);
-                                        kept_non_preserved += 1;
-                                    }
-                                } else if is_pres {
-                                    kept.push(m.clone());
-                                }
-                            }
-                            for lid in &live_latest_ids {
-                                if kept_non_preserved >= vendor_cap {
-                                    break;
-                                }
-                                if !kept.iter().any(|m| norm_id(m.get("id").and_then(Value::as_str).unwrap_or("")) == lid.as_str()) {
-                                    kept.push(json!({
-                                        "id": lid,
-                                        "name": lid,
-                                        "visible": true,
-                                        "vision": true,
-                                        "discovered": true,
-                                        "default": main_clean.as_deref() == Some(lid.as_str()),
-                                        "pricing": { "input": 0.0, "output": 0.0 }
-                                    }));
-                                    kept_non_preserved += 1;
-                                }
-                            }
-                            *models = kept;
-                        } else {
-                            // Ensure chosen_main, chosen_flash, and live latest-generation models exist in `models`
-                            for sel_id in main_clean.iter().chain(flash_clean.iter()).chain(live_latest_ids.iter()) {
-                                if !models.iter().any(|m| {
-                                    let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
-                                    norm_id(mid) == sel_id.as_str()
-                                }) {
-                                    models.insert(0, json!({
-                                        "id": sel_id,
-                                        "name": sel_id,
-                                        "visible": true,
-                                        "vision": true,
-                                        "discovered": true,
-                                        "default": main_clean.as_deref() == Some(sel_id.as_str()),
-                                        "pricing": { "input": 0.0, "output": 0.0 }
-                                    }));
-                                }
-                            }
-
-                            for m in models.iter_mut() {
-                                let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
-                                let clean_mid = norm_id(mid);
-                                let is_curated = main_clean.as_deref() == Some(clean_mid.as_str())
-                                    || flash_clean.as_deref() == Some(clean_mid.as_str())
-                                    || live_latest_ids.iter().any(|id| id == &clean_mid);
-                                m["visible"] = json!(is_curated);
-                                if is_curated {
-                                    m["vision"] = json!(true);
-                                }
-                            }
-                            if !models.iter().any(|m| m.get("visible").and_then(Value::as_bool) == Some(true)) {
-                                for m in models.iter_mut().take(3) {
-                                    m["visible"] = json!(true);
-                                }
-                            }
-                        }
-                        any_updated = true;
-                    }
-                }
+            let merge_pool: Vec<String> = if live_ids.is_empty() {
+                candidate_ids.clone()
+            } else {
+                live_ids.clone()
+            };
+            if merge_curated_live_provider_models(
+                &mut registry,
+                &pid,
+                &merge_pool,
+                chosen_main.as_deref(),
+                chosen_flash.as_deref(),
+                catalog_opt.as_ref(),
+                &preserved_ids,
+            ) {
+                any_updated = true;
             }
 
             // If activeRoles currently uses this provider, upgrade to the newly scouted main/flash
@@ -2023,8 +1920,8 @@ fn extract_model_version_score(id: &str) -> i64 {
     best
 }
 
-fn latest_generation_live_ids(pid: &str, live_ids: &[String]) -> Vec<String> {
-    if pid == "deepseek" || live_ids.is_empty() {
+pub fn latest_generation_live_ids(_pid: &str, live_ids: &[String]) -> Vec<String> {
+    if live_ids.is_empty() {
         return Vec::new();
     }
     let filtered: Vec<&String> = live_ids
@@ -2039,6 +1936,10 @@ fn latest_generation_live_ids(pid: &str, live_ids: &[String]) -> Vec<String> {
                 && !l.contains("veo")
                 && !l.contains("gemma")
                 && !l.contains("deep-research")
+                && !l.contains("-healthcare")
+                && !l.contains("nano-banana")
+                && !l.contains("gemini-decision")
+                && !l.ends_with("-latest")
         })
         .collect();
     let max_major = filtered
@@ -2051,13 +1952,199 @@ fn latest_generation_live_ids(pid: &str, live_ids: &[String]) -> Vec<String> {
     }
     filtered
         .into_iter()
-        .filter(|id| {
-            let l = id.to_ascii_lowercase();
-            (extract_model_version_score(id) / 100) >= max_major || l.ends_with("-latest")
-        })
+        .filter(|id| (extract_model_version_score(id) / 100) >= max_major)
         .take(16)
         .cloned()
         .collect()
+}
+
+fn extract_snapshot_date_score(id: &str) -> i64 {
+    let bytes = id.as_bytes();
+    let mut best: i64 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            let tok = &id[i..j];
+            if tok.len() == 4 {
+                if let Ok(val) = tok.parse::<i64>() {
+                    let mm = val / 100;
+                    let dd = val % 100;
+                    if (25..=35).contains(&mm) && (1..=12).contains(&dd) {
+                        // YYMM snapshot (e.g. 2602 -> 20260200)
+                        best = best.max((2000 + mm) * 10000 + dd * 100);
+                    } else if (1..=12).contains(&mm) && (1..=31).contains(&dd) {
+                        // MMDD snapshot (e.g. 1214 > 1017 -> 20261214)
+                        best = best.max(20260000 + val);
+                    }
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    best
+}
+
+pub fn merge_curated_live_provider_models(
+    registry: &mut Value,
+    pid: &str,
+    raw_live_ids: &[String],
+    chosen_main: Option<&str>,
+    chosen_flash: Option<&str>,
+    catalog_opt: Option<&Value>,
+    preserved_ids: &[String],
+) -> bool {
+    let cat_curated_ids = catalog_opt
+        .map(|c| curated_model_ids_for_provider(c, pid))
+        .unwrap_or_default();
+    let mut clean_pool: Vec<String> = Vec::new();
+    for raw in raw_live_ids {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !is_chat_model_id(trimmed) {
+            continue;
+        }
+        let clean = normalize_model_id_for_provider(pid, trimmed);
+        if is_deprecated_or_bloat_model(pid, &clean, catalog_opt, &cat_curated_ids)
+            && !is_model_preserved(pid, &clean, preserved_ids)
+        {
+            continue;
+        }
+        if !clean_pool.iter().any(|x| x == &clean) {
+            clean_pool.push(clean);
+        }
+    }
+    let live_latest_ids: Vec<String> = latest_generation_live_ids(pid, &clean_pool)
+        .into_iter()
+        .filter(|id| !is_deprecated_or_bloat_model(pid, id, catalog_opt, &cat_curated_ids))
+        .take(if pid == "openrouter" { 8 } else { 4 })
+        .collect();
+
+    let Some(providers) = registry.get_mut("providers").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let Some(prov) = providers
+        .iter_mut()
+        .find(|p| p.get("id").and_then(Value::as_str) == Some(pid))
+    else {
+        return false;
+    };
+    let Some(models) = prov.get_mut("models").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let before = models.clone();
+    let main_clean = chosen_main.map(|s| normalize_model_id_for_provider(pid, s));
+    let flash_clean = chosen_flash.map(|s| normalize_model_id_for_provider(pid, s));
+
+    if !cat_curated_ids.is_empty() {
+        let mut kept: Vec<Value> = Vec::new();
+        let mut kept_non_preserved = 0usize;
+        let vendor_cap = if pid == "openrouter" {
+            usize::MAX
+        } else {
+            cat_curated_ids.len().max(3) + 2
+        };
+
+        for m in models.iter() {
+            let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+            let clean_mid = normalize_model_id_for_provider(pid, mid);
+            let in_curated = cat_curated_ids
+                .iter()
+                .any(|c| normalize_model_id_for_provider(pid, c) == clean_mid);
+            let is_pres = is_model_preserved(pid, mid, preserved_ids);
+            let is_live_match = live_latest_ids.iter().any(|id| id == &clean_mid);
+            if in_curated
+                || (is_live_match
+                    && !is_deprecated_or_bloat_model(pid, &clean_mid, catalog_opt, &cat_curated_ids))
+            {
+                if kept_non_preserved < vendor_cap {
+                    let mut item = m.clone();
+                    item["id"] = json!(clean_mid);
+                    item["visible"] = json!(true);
+                    kept.push(item);
+                    kept_non_preserved += 1;
+                }
+            } else if is_pres {
+                kept.push(m.clone());
+            }
+        }
+        for lid in &live_latest_ids {
+            if kept_non_preserved >= vendor_cap {
+                break;
+            }
+            if !kept.iter().any(|m| {
+                normalize_model_id_for_provider(pid, m.get("id").and_then(Value::as_str).unwrap_or(""))
+                    == *lid
+            }) {
+                kept.push(json!({
+                    "id": lid,
+                    "name": lid,
+                    "visible": true,
+                    "vision": true,
+                    "discovered": true,
+                    "default": main_clean.as_deref() == Some(lid.as_str()),
+                    "pricing": { "input": 0.0, "output": 0.0 }
+                }));
+                kept_non_preserved += 1;
+            }
+        }
+        *models = kept;
+    } else {
+        for sel_id in main_clean
+            .iter()
+            .chain(flash_clean.iter())
+            .chain(live_latest_ids.iter())
+        {
+            if !models.iter().any(|m| {
+                normalize_model_id_for_provider(pid, m.get("id").and_then(Value::as_str).unwrap_or(""))
+                    == *sel_id
+            }) {
+                models.insert(
+                    0,
+                    json!({
+                        "id": sel_id,
+                        "name": sel_id,
+                        "visible": true,
+                        "vision": true,
+                        "discovered": true,
+                        "default": main_clean.as_deref() == Some(sel_id.as_str()),
+                        "pricing": { "input": 0.0, "output": 0.0 }
+                    }),
+                );
+            }
+        }
+        models.retain(|m| {
+            let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+            let clean_mid = normalize_model_id_for_provider(pid, mid);
+            !is_deprecated_or_bloat_model(pid, &clean_mid, catalog_opt, &cat_curated_ids)
+                || is_model_preserved(pid, mid, preserved_ids)
+        });
+        for m in models.iter_mut() {
+            let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+            let clean_mid = normalize_model_id_for_provider(pid, mid);
+            m["id"] = json!(clean_mid);
+            let is_curated = main_clean.as_deref() == Some(clean_mid.as_str())
+                || flash_clean.as_deref() == Some(clean_mid.as_str())
+                || live_latest_ids.iter().any(|id| id == &clean_mid);
+            m["visible"] = json!(is_curated);
+            if is_curated {
+                m["vision"] = json!(true);
+            }
+        }
+        if !models
+            .iter()
+            .any(|m| m.get("visible").and_then(Value::as_bool) == Some(true))
+        {
+            for m in models.iter_mut().take(3) {
+                m["visible"] = json!(true);
+            }
+        }
+    }
+    *models != before
 }
 
 fn pick_best_tier_model(candidates: &[String], want_flash: bool, exclude: Option<&str>) -> Option<String> {
@@ -2068,17 +2155,15 @@ fn pick_best_tier_model(candidates: &[String], want_flash: bool, exclude: Option
         }
         let l = id.to_ascii_lowercase();
         let is_flash_like = l.contains("flash") || l.contains("mini") || l.contains("haiku") || l.contains("lite");
-        let is_main_like = l.contains("pro") || l.contains("max") || l.contains("sonnet") || l.contains("opus") || l.contains("plus") || l == "gpt-4o" || l.contains("ultra");
+        let is_main_like = l.contains("pro") || l.contains("max") || l.contains("sonnet") || l.contains("opus") || l.contains("plus") || l == "gpt-4o" || l.contains("ultra") || l.contains("carbon") || l.contains("astra");
         let mut score: i64 = 0;
         if want_flash {
             if is_flash_like { score += 10000; }
         } else if is_main_like && !is_flash_like {
             score += 10000;
         }
-        score += extract_model_version_score(id) * 10;
-        if l.contains("1017") || l.contains("2602") || l.contains("2026") {
-            score += 200;
-        }
+        score += extract_model_version_score(id) * 1000;
+        score += extract_snapshot_date_score(id) / 1000;
         if l.contains("lite") && want_flash {
             score -= 50; // Prefer standard flash over flash-lite
         }
@@ -2184,7 +2269,7 @@ fn registry_to_catalog_provider_id(reg_pid: &str) -> Option<&'static str> {
     }
 }
 
-fn normalize_model_id_for_provider(reg_pid: &str, mid: &str) -> String {
+pub fn normalize_model_id_for_provider(reg_pid: &str, mid: &str) -> String {
     let trimmed = mid.trim();
     if reg_pid == "gemini" {
         trimmed.strip_prefix("models/").unwrap_or(trimmed).to_owned()
@@ -2267,7 +2352,7 @@ fn catalog_replaces_target(catalog: &Value, cat_pid: &str, mid: &str) -> Option<
     None
 }
 
-fn curated_model_ids_for_provider(catalog: &Value, reg_pid: &str) -> Vec<String> {
+pub fn curated_model_ids_for_provider(catalog: &Value, reg_pid: &str) -> Vec<String> {
     let Some(cat_pid) = registry_to_catalog_provider_id(reg_pid) else {
         return Vec::new();
     };
@@ -2287,7 +2372,7 @@ fn curated_model_ids_for_provider(catalog: &Value, reg_pid: &str) -> Vec<String>
         .unwrap_or_default()
 }
 
-fn is_deprecated_or_bloat_model(
+pub fn is_deprecated_or_bloat_model(
     reg_pid: &str,
     mid: &str,
     catalog: Option<&Value>,
@@ -2314,6 +2399,11 @@ fn is_deprecated_or_bloat_model(
     }
     let l = clean.to_ascii_lowercase();
     l.contains("preview")
+        || l.ends_with("-latest")
+        || l.contains("-healthcare")
+        || l.contains("nano-banana")
+        || l.contains("-live")
+        || l.contains("gemini-decision")
         || l.contains("happyhorse")
         || l.contains("-image")
         || l.contains("video")
@@ -2343,7 +2433,6 @@ fn is_deprecated_or_bloat_model(
         || l.starts_with("gemini-2.")
         || l.starts_with("gemini-3.")
         || l == "gemini-4-argon"
-        || l == "gemini-4-carbon"
         || l.starts_with("qwen2")
         || l.starts_with("qwen3.5")
         || l.starts_with("qwen3.6")
@@ -3506,6 +3595,76 @@ mod tests {
             &catalog,
             &preserved
         ));
+    }
+
+    #[test]
+    fn live_discovery_filters_aliases_allows_carbon_4_and_works_for_deepseek() {
+        let curated_google = vec![
+            "gemini-4-carbon".to_owned(),
+            "gemini-4-neon".to_owned(),
+            "gemini-4-hydrogen".to_owned(),
+        ];
+        assert!(!is_deprecated_or_bloat_model("gemini", "gemini-4-carbon", None, &curated_google));
+        assert!(is_deprecated_or_bloat_model("gemini", "models/gemini-2.5-flash", None, &curated_google));
+        assert!(is_deprecated_or_bloat_model("gemini", "gemini-flash-latest", None, &curated_google));
+        assert!(is_deprecated_or_bloat_model("gemini", "gemini-flash-lite-latest", None, &curated_google));
+        assert!(is_deprecated_or_bloat_model("openai", "gpt-6.3-astra-healthcare", None, &[]));
+
+        let ds_live = latest_generation_live_ids(
+            "deepseek",
+            &["deepseek-flash".to_owned(), "deepseek-v4-pro".to_owned(), "deepseek-v5-flash".to_owned()],
+        );
+        assert_eq!(ds_live, vec!["deepseek-v5-flash".to_owned()]);
+
+        let mut reg = json!({
+            "$schema_version": 4,
+            "providers": [{
+                "id": "gemini",
+                "name": "Google Gemini",
+                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                "models": [
+                    { "id": "models/gemini-2.5-flash", "name": "Gemini 2.5 Flash", "visible": true },
+                    { "id": "gemini-flash-latest", "name": "gemini-flash-latest", "visible": true },
+                    { "id": "gemini-4-neon", "name": "Gemini 4 Neon", "visible": true },
+                    { "id": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "visible": true }
+                ]
+            }]
+        });
+        let catalog = json!({
+            "replaces": {
+                "gemini-2.5-flash": "gemini-4-hydrogen",
+                "gemini-flash-latest": "gemini-4-hydrogen"
+            },
+            "providers": {
+                "google": {
+                    "id": "google",
+                    "name": "Google Gemini",
+                    "default_model": "gemini-4-neon",
+                    "models": [
+                        { "id": "gemini-4-carbon", "label": "Gemini 4 Carbon", "tier": "flagship", "input_usd": 4.0, "output_usd": 20.0, "capabilities": ["chat", "vision"] },
+                        { "id": "gemini-4-neon", "label": "Gemini 4 Neon", "tier": "pro", "input_usd": 3.0, "output_usd": 15.0, "capabilities": ["chat", "vision"] },
+                        { "id": "gemini-4-hydrogen", "label": "Gemini 4 Hydrogen", "tier": "flash", "input_usd": 1.5, "output_usd": 7.5, "capabilities": ["chat", "vision"] }
+                    ]
+                }
+            }
+        });
+        assert!(apply_curated_catalog_to_registry(&mut reg, &catalog, &[]));
+        let live_raw = vec![
+            "models/gemini-2.5-flash".to_owned(),
+            "models/gemini-flash-latest".to_owned(),
+            "models/gemini-4-carbon".to_owned(),
+            "models/gemini-4-neon".to_owned(),
+            "models/gemini-4-hydrogen".to_owned(),
+            "models/gemini-5-flash".to_owned(),
+        ];
+        assert!(merge_curated_live_provider_models(&mut reg, "gemini", &live_raw, None, None, Some(&catalog), &[]));
+        let ids: Vec<&str> = reg["providers"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-5-flash"]);
     }
 
     #[test]
