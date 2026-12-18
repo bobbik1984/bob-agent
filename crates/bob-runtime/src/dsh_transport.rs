@@ -1307,6 +1307,87 @@ pub fn finalize_attachment_staging(
  }))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentDeliveryStatus { Delivered, LocalFallback, Failed }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentReceipt {
+ pub name: String,
+ pub status: AttachmentDeliveryStatus,
+ pub delivered_path: Option<String>,
+ pub target_path: String,
+ pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentStagingReport {
+ pub text: String,
+ pub receipts: Vec<AttachmentReceipt>,
+}
+
+fn write_attachment(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+ std::fs::create_dir_all(path.parent().unwrap())?;
+ let mut options = std::fs::OpenOptions::new();
+ #[cfg(unix)]
+ {
+  use std::os::unix::fs::OpenOptionsExt;
+  options.mode(0o600);
+ }
+ let mut file = options.create(true).write(true).truncate(true).open(path)?;
+ #[cfg(unix)]
+ {
+  use std::os::unix::fs::PermissionsExt;
+  file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+ }
+ file.write_all(bytes)?;
+ file.flush()
+}
+
+fn transfer_attachment(command: &mut std::process::Command, bytes: Vec<u8>, timeout: Duration) -> Result<(), &'static str> {
+ use std::process::Stdio;
+ let mut child = command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+  .spawn().map_err(|_| "SSH_SPAWN_FAILED")?;
+ let start = Instant::now();
+ let input = child.stdin.take();
+ let writer = std::thread::spawn(move || {
+  let Some(mut stdin) = input else { return false };
+  let success = stdin.write_all(&bytes).and_then(|()| stdin.flush()).is_ok();
+  drop(stdin);
+  success
+ });
+ let mut writer = Some(writer);
+ let reason = loop {
+  if writer.as_ref().is_some_and(|handle| handle.is_finished()) {
+   if !writer.take().unwrap().join().unwrap_or(false) {
+    break "SSH_STDIN_WRITE_FAILED";
+   }
+  }
+  if writer.is_none() {
+   match child.try_wait() {
+    Ok(Some(status)) if status.success() => return Ok(()),
+    Ok(Some(_)) => return Err("SSH_TRANSFER_FAILED"),
+    Ok(None) => (),
+    Err(_) => break "SSH_WAIT_FAILED",
+   }
+  }
+  let remaining = timeout.saturating_sub(start.elapsed());
+  if remaining.is_zero() { break "SSH_TRANSFER_TIMEOUT"; }
+  std::thread::sleep(remaining.min(Duration::from_millis(10)));
+ };
+ let _ = child.kill();
+ let _ = child.wait();
+ Err(reason)
+}
+
+fn ssh_attachment(ssh_bin: &str, ssh_timeout: Duration, host: &str, dir: &str, path: &str, bytes: &[u8]) -> Result<(), &'static str> {
+ let quoted_dir = dir.replace('\'', "'\\''");
+ let quoted_file = path.replace('\'', "'\\''");
+ let remote_cmd = format!("umask 077; mkdir -p '{quoted_dir}' && touch '{quoted_file}' && chmod 600 '{quoted_file}' && cat > '{quoted_file}'");
+ let mut command = std::process::Command::new(ssh_bin);
+ command.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "--", host, &remote_cmd]);
+ transfer_attachment(&mut command, bytes.to_vec(), ssh_timeout)
+}
+
 pub fn stage_attachments_for_prompt(
  data_dir: &std::path::Path,
  connection: &str,
@@ -1315,10 +1396,20 @@ pub fn stage_attachments_for_prompt(
  text: &str,
  attachments: Option<&Value>,
 ) -> String {
- let Some(arr) = attachments.and_then(Value::as_array).filter(|a| !a.is_empty()) else {
-  return text.to_owned();
+ stage_attachments_with_receipts(data_dir, connection, session, workspace_hint, text, attachments).text
+}
+
+pub fn stage_attachments_with_receipts(
+ data_dir: &std::path::Path,
+ connection: &str,
+ session: &str,
+ workspace_hint: Option<&str>,
+ text: &str,
+ attachments: Option<&Value>,
+) -> AttachmentStagingReport {
+ let Some(arr) = attachments.and_then(Value::as_array).filter(|items| !items.is_empty()) else {
+  return AttachmentStagingReport { text: text.to_owned(), receipts: Vec::new() };
  };
- use base64::Engine;
  let grant_opt = crate::claude_harness::find_grant(data_dir, connection, session).ok().flatten();
  let conn_ssh = find_remote_ssh_target_for_connection(data_dir, connection);
  let ssh_target = grant_opt
@@ -1331,80 +1422,66 @@ pub fn stage_attachments_for_prompt(
   .or_else(|| grant_opt.as_ref().and_then(|g| g.remote_cwd.clone().or_else(|| Some(g.cwd.clone()))))
   .unwrap_or_else(|| "/tmp/bob_attachments".to_owned());
 
+ stage_resolved_attachments(data_dir, &workspace, ssh_target.as_deref(), text, arr, |host, dir, path, bytes| {
+  ssh_attachment("ssh", Duration::from_secs(30), host, dir, path, bytes)
+ })
+}
+
+fn attachment_bytes(data_dir: &std::path::Path, item: &Value) -> Option<Vec<u8>> {
+ use base64::Engine;
+ if let Some(uid) = item.get("uploadId").and_then(Value::as_str).filter(|uid| !uid.trim().is_empty()) {
+  let staged_path = data_dir.join("attachment_staging").join(sanitize_upload_id(uid).ok()?).join("staged.bin");
+  let bytes = std::fs::read(staged_path).ok()?;
+  return (!bytes.is_empty() && bytes.len() <= MAX_STAGED_ATTACHMENT_BYTES).then_some(bytes);
+ }
+ let encoded = item.get("base64")?.as_str()?;
+ let bytes = base64::engine::general_purpose::STANDARD.decode(encoded.trim()).ok()?;
+ (!bytes.is_empty() && bytes.len() <= 10 * 1024 * 1024).then_some(bytes)
+}
+
+fn stage_resolved_attachments(
+ data_dir: &std::path::Path, workspace: &str, ssh_target: Option<&str>, text: &str, arr: &[Value],
+ transfer: impl Fn(&str, &str, &str, &[u8]) -> Result<(), &'static str>,
+) -> AttachmentStagingReport {
  let mut updated = text.to_owned();
+ let mut receipts = Vec::new();
  for item in arr.iter().take(8) {
   let Some(raw_name) = item.get("name").and_then(Value::as_str) else { continue };
-  let bytes: Vec<u8> = if let Some(uid) = item.get("uploadId").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-   let Ok(safe_uid) = sanitize_upload_id(uid) else { continue };
-   let staged_path = data_dir.join("attachment_staging").join(safe_uid).join("staged.bin");
-   let Ok(b) = std::fs::read(&staged_path) else { continue };
-   if b.is_empty() || b.len() > MAX_STAGED_ATTACHMENT_BYTES { continue; }
-   b
-  } else {
-   let Some(b64) = item.get("base64").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue };
-   let Ok(b) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else { continue };
-   if b.is_empty() || b.len() > 10 * 1024 * 1024 { continue; }
-   b
-  };
   let safe_name = sanitize_attachment_name(raw_name);
   let target_dir = format!("{}/.bob_attachments", workspace.trim_end_matches(['/', '\\']));
   let target_file = format!("{target_dir}/{safe_name}");
-  let mut staged_ok = false;
-
-  let local_ws_path = std::path::Path::new(&workspace);
-  if ssh_target.is_none() || local_ws_path.exists() {
-   let dir_path = local_ws_path.join(".bob_attachments");
-   if std::fs::create_dir_all(&dir_path).is_ok() {
-    let file_path = dir_path.join(&safe_name);
-    if std::fs::write(&file_path, &bytes).is_ok() {
-     #[cfg(unix)]
-     {
-      use std::os::unix::fs::PermissionsExt;
-      let _ = std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o644));
-     }
-     staged_ok = true;
+  let bytes = attachment_bytes(data_dir, item);
+  let result = match (&bytes, ssh_target) {
+   (None, _) => Err("ATTACHMENT_SOURCE_UNAVAILABLE"),
+   (Some(bytes), Some(host)) => transfer(host, &target_dir, &target_file, bytes),
+   (Some(bytes), None) => write_attachment(std::path::Path::new(&target_file), bytes).map_err(|_| "LOCAL_WRITE_FAILED"),
+  };
+  let mut receipt = AttachmentReceipt {
+   name: raw_name.to_owned(), target_path: target_file.clone(), status: AttachmentDeliveryStatus::Failed,
+   delivered_path: None, error: result.err().map(str::to_owned),
+  };
+  let new_marker = match result {
+   Ok(()) => {
+    receipt.status = AttachmentDeliveryStatus::Delivered;
+    receipt.delivered_path = Some(target_file.clone());
+    format!("[Attachment: {raw_name} -> {target_file}]")
+   }
+   Err(err) => {
+    let fallback = data_dir.join("bob_attachments").join(&safe_name);
+    if bytes.as_ref().is_some_and(|bytes| write_attachment(&fallback, bytes).is_ok()) {
+     let path = fallback.to_string_lossy();
+     receipt.status = AttachmentDeliveryStatus::LocalFallback;
+     receipt.delivered_path = Some(path.to_string());
+     format!("[Attachment: {raw_name} (delivery=local_fallback -> {path}; target_unavailable={target_file}; error={err})]")
+    } else {
+     format!("[Attachment: {raw_name} (delivery=failed; target_unavailable={target_file}; error={err})]")
     }
    }
-  }
-  if !staged_ok {
-   if let Some(ref ssh) = ssh_target {
-    let quoted_dir = target_dir.replace('\'', "'\\''");
-    let quoted_file = target_file.replace('\'', "'\\''");
-    let remote_cmd = format!("mkdir -p '{quoted_dir}' && cat > '{quoted_file}' && chmod 644 '{quoted_file}'");
-    if let Ok(mut child) = std::process::Command::new("ssh")
-     .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=6", ssh, &remote_cmd])
-     .stdin(std::process::Stdio::piped())
-     .stdout(std::process::Stdio::null())
-     .stderr(std::process::Stdio::null())
-     .spawn()
-    {
-     if let Some(mut stdin) = child.stdin.take() {
-      let _ = stdin.write_all(&bytes);
-     }
-     if let Ok(status) = child.wait() {
-      staged_ok = status.success();
-     }
-    }
-   }
-  }
-  if !staged_ok {
-   let fallback_dir = data_dir.join("bob_attachments");
-   if std::fs::create_dir_all(&fallback_dir).is_ok() {
-    let fallback_file = fallback_dir.join(&safe_name);
-    if std::fs::write(&fallback_file, &bytes).is_ok() {
-     #[cfg(unix)]
-     {
-      use std::os::unix::fs::PermissionsExt;
-      let _ = std::fs::set_permissions(&fallback_file, std::fs::Permissions::from_mode(0o644));
-     }
-    }
-   }
-  }
-
-  let size = item.get("size").and_then(Value::as_u64).unwrap_or(bytes.len() as u64);
+  };
+  receipts.push(receipt);
+  let size = item.get("size").and_then(Value::as_u64).unwrap_or_else(|| bytes.as_ref().map_or(0, |bytes| bytes.len() as u64));
   let old_marker_sized = format!("[Attachment: {raw_name} ({size} bytes)]");
   let old_marker_plain = format!("[Attachment: {raw_name}]");
-  let new_marker = format!("[Attachment: {raw_name} -> {target_file}]");
   if updated.contains(&old_marker_sized) {
    updated = updated.replace(&old_marker_sized, &new_marker);
   } else if updated.contains(&old_marker_plain) {
@@ -1423,7 +1500,7 @@ pub fn stage_attachments_for_prompt(
    }
   }
  }
- updated
+ AttachmentStagingReport { text: updated, receipts }
 }
 
 #[cfg(test)]
@@ -1431,6 +1508,50 @@ mod attachment_stage_tests {
  use super::*;
  use base64::Engine;
  use serde_json::json;
+
+ fn remote_report(root: &std::path::Path, error: &'static str) -> AttachmentStagingReport {
+  stage_resolved_attachments(root, root.to_str().unwrap(), Some("remote"), "[Attachment: a.txt]",
+   &[json!({"name":"a.txt", "base64":"YWJj"})], |_, _, _, _| Err(error))
+ }
+
+ #[test]
+ fn remote_failure_reports_only_the_actual_fallback() {
+  let temp = tempfile::tempdir().unwrap();
+  let report = remote_report(temp.path(), "SSH_TRANSFER_FAILED");
+  let receipt = &report.receipts[0];
+  assert_eq!(receipt.status, AttachmentDeliveryStatus::LocalFallback);
+  let path = receipt.delivered_path.as_ref().unwrap();
+  assert_eq!(std::fs::read(path).unwrap(), b"abc");
+  assert!(report.text.contains(&format!("delivery=local_fallback -> {path}")));
+  assert!(!report.text.contains(&format!("-> {}", receipt.target_path)));
+ }
+
+ #[test]
+ fn blocked_ssh_stdin_times_out_and_reaps_child() {
+  if std::env::var_os("BOB_TEST_BLOCK_STDIN").is_some() {
+   std::thread::sleep(Duration::from_secs(15));
+   return;
+  }
+  let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+  command.arg("blocked_ssh_stdin_times_out_and_reaps_child").env("BOB_TEST_BLOCK_STDIN", "1");
+  let start = Instant::now();
+  let error = transfer_attachment(&mut command, vec![0; 2 * 1024 * 1024], Duration::from_millis(150)).unwrap_err();
+  assert_eq!(error, "SSH_TRANSFER_TIMEOUT");
+  assert!(start.elapsed() < Duration::from_secs(5));
+  let temp = tempfile::tempdir().unwrap();
+  assert!(remote_report(temp.path(), error).text.contains("error=SSH_TRANSFER_TIMEOUT"));
+ }
+
+ #[test]
+ fn failed_fallback_has_no_delivered_path() {
+  let temp = tempfile::tempdir().unwrap();
+  std::fs::write(temp.path().join("bob_attachments"), b"blocked").unwrap();
+  let report = remote_report(temp.path(), "SSH_STDIN_WRITE_FAILED");
+  assert_eq!(report.receipts[0].status, AttachmentDeliveryStatus::Failed);
+  assert_eq!(report.receipts[0].delivered_path, None);
+  assert!(report.text.contains("delivery=failed;"));
+  assert!(!report.text.contains("->"));
+ }
 
  #[test]
  fn stages_attachment_bytes_into_session_workspace_and_rewrites_marker() {

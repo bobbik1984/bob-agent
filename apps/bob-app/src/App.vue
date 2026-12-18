@@ -8,13 +8,13 @@ import KnowledgeView from './views/KnowledgeView.vue';
 import SettingsView from './views/SettingsView.vue';
 import NavigationDrawer from './components/NavigationDrawer.vue';
 import PrimaryChatPane from './components/PrimaryChatPane.vue';
-import JarvisOrb from './components/JarvisOrb.vue';
 import QuickNoteOverlay from './components/QuickNoteOverlay.vue';
 import SidebarCreateForm from './components/SidebarCreateForm.vue';
 import MobileSecurityGate from './components/MobileSecurityGate.vue';
 import DesktopWindowControls from './components/DesktopWindowControls.vue';
 import DesktopWelcomeOverlay from './components/DesktopWelcomeOverlay.vue';
-import SessionSwitcherPopover from './components/SessionSwitcherPopover.vue';
+import PrimaryNavIcon from './components/PrimaryNavIcon.vue';
+import { PRIMARY_DESTINATIONS, isTopbarSessionConfigVisible } from './navigation-ia.mjs';
 import { bindViewport } from './viewport.mjs';
 import { getProviderLogo } from './layout-mode.mjs';
 import brandLogo from './assets/bob-logo.svg';
@@ -76,11 +76,24 @@ const {
   organizeSessionsViaAgent,
   workspacePanelsOpen,
   toggleWorkspacePanels,
+  projectDetailModalId,
+  projectDetailOpen,
+  closeProjectDetail,
   moveLocalConversation,
 } = useChatSession(shell);
 
 const isMainAssistantView = computed(() => activeDrawer.value === 'chat' && !settingsOpen.value && !remoteConversation.value && (!sessionId.value || sessionId.value === assistantConversationId.value));
 const showDesktopWorkspacePanels = computed(() => shouldShowDesktopWorkspacePanels({ isCompact: layoutState.value.isCompact, activeDrawer: activeDrawer.value, settingsOpen: settingsOpen.value, isMainAssistant: isMainAssistantView.value, hasRemoteConversation: Boolean(remoteConversation.value), userExpanded: workspacePanelsOpen.value }));
+const showRemoteSessionConfigBtn = computed(() => isTopbarSessionConfigVisible({ activeDrawer: activeDrawer.value, settingsOpen: settingsOpen.value, hasRemoteConversation: Boolean(remoteConversation.value) }));
+const inboxBadgeCount = computed(() => inbox?.unsortedCount?.value ?? inbox?.unsortedCount ?? 0);
+const topbarTitle = computed(() => {
+  if (settingsOpen.value || activeDrawer.value === 'settings') {
+    return t(settingsView.value === 'provider' ? 'directModelProvider' : settingsTab.value === 'connection' ? 'deviceAndConnection' : 'settings');
+  }
+  const dest = PRIMARY_DESTINATIONS.find(d => d.id === activeDrawer.value);
+  if (dest && dest.id !== 'chat') return t(dest.titleKey);
+  return currentConversation.value;
+});
 shell.organizeSessionsViaAgent = organizeSessionsViaAgent;
 shell.catalog = catalog;
 shell.projectList = projectList;
@@ -174,6 +187,11 @@ function handleGlobalKeydown(event) {
     else void openQuickNoteOverlay();
     return;
   }
+  if (event.key === 'Escape' && projectDetailOpen.value) {
+    event.preventDefault();
+    closeProjectDetail();
+    return;
+  }
   if (event.key === 'Escape' && quickNoteOpen.value) {
     event.preventDefault();
     quickNoteOpen.value = false;
@@ -248,38 +266,15 @@ onUnmounted(() => {
     ]"
   >
     <header v-if="!securityLock.isBlocked.value" class="topbar">
-      <button type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="navigationOpen" @click="navigationOpen = true">
+      <button type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="layoutState.isCompact ? navigationOpen : showDesktopWorkspacePanels" @click="layoutState.isCompact ? (navigationOpen = !navigationOpen) : toggleWorkspacePanels()">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
         <span v-if="totalUnreadCount > 0" class="unread-dot" aria-hidden="true"></span>
       </button>
-      <button v-if="!isMainAssistantView || messages?.length" type="button" class="topbar-orb-home" :class="{ active: isMainAssistantView }" :title="t('backToMainAgentTitle')" :aria-label="t('backToMainAgentTitle')" @click="openAssistant">
-        <JarvisOrb size="compact" :mood="jarvisHome?.orbMood?.value || 'idle'" :badge-count="jarvisHome?.pendingApprovalCount?.value || 0" :interactive="false" />
-      </button>
-      <template v-if="activeDrawer === 'chat' && !settingsOpen && remoteConversation">
-        <button type="button" class="page-name page-name-trigger" :aria-expanded="remoteSessionConfigOpen" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
-          <span class="page-name-trigger-row"><span class="page-name-main">{{ remoteSessionTitleOverride || remoteConversation.session.title }}</span><svg class="page-name-chevron" :class="{ open: remoteSessionConfigOpen }" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></span>
-          <small v-if="remoteSessionSubtitle" class="page-name-sub">{{ remoteSessionSubtitle }}</small>
-        </button>
-        <button v-if="!layoutState.isCompact" type="button" class="mini-ghost-btn" :aria-pressed="workspacePanelsOpen" :title="t('ux1OpenWorkspaceBtn')" @click="toggleWorkspacePanels">{{ t('ux1OpenWorkspaceBtn') }}</button>
-      </template>
-      <button v-else-if="!layoutState.isCompact && activeDrawer === 'chat' && !settingsOpen" type="button" class="page-name page-name-trigger" :aria-expanded="workspacePanelsOpen" :title="t('ux1OpenWorkspaceBtn')" @click="toggleWorkspacePanels">
-        <span class="page-name-trigger-row"><span class="page-name-main">{{ currentConversation }}</span><svg class="page-name-chevron" :class="{ open: workspacePanelsOpen }" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg></span>
-      </button>
-      <span v-else class="page-name">
-        {{
-          settingsOpen || activeDrawer === 'settings'
-            ? t(settingsView === 'provider' ? 'directModelProvider' : settingsTab === 'connection' ? 'deviceAndConnection' : 'settings')
-            : activeDrawer === 'schedule'
-              ? t('scheduleViewTitle')
-              : activeDrawer === 'inbox'
-                ? t('inboxTitle')
-              : activeDrawer === 'work'
-                ? t('workViewTitle')
-                : activeDrawer === 'knowledge'
-                  ? t('knowledgeViewTitle')
-                  : currentConversation
-        }}
+      <span v-if="showRemoteSessionConfigBtn" class="page-name page-name-stacked">
+        <span class="page-name-main">{{ remoteSessionTitleOverride || remoteConversation.session.title }}</span>
+        <small v-if="remoteSessionSubtitle" class="page-name-sub">{{ remoteSessionSubtitle }}</small>
       </span>
+      <span v-else class="page-name">{{ topbarTitle }}</span>
       <button
         type="button"
         class="device-indicator"
@@ -305,6 +300,9 @@ onUnmounted(() => {
           <template v-else><circle cx="12" cy="12" r="8" /><path d="M8 12h8M12 8v8" /></template>
         </svg>
         <span class="device-dot" aria-hidden="true"></span>
+      </button>
+      <button v-if="showRemoteSessionConfigBtn" type="button" class="icon-button topbar-session-config" :aria-expanded="remoteSessionConfigOpen" :aria-label="t('sessionConfigTitle')" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
+        <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>
       </button>
       <details class="conversation-menu" @toggle="$event.currentTarget.open && (loadModelHub(), jarvisHome?.refreshJarvisState(sessionId))" @keydown.esc="$event.currentTarget.open=false; $event.currentTarget.querySelector('summary').focus()" @focusout="$event.relatedTarget && !$event.currentTarget.contains($event.relatedTarget) && ($event.currentTarget.open=false)">
         <summary :aria-label="t('conversationMenu')"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg></summary>
@@ -345,35 +343,25 @@ onUnmounted(() => {
     </header>
 
     <div v-if="!securityLock.isBlocked.value" class="app-body-container">
-      <!-- Desktop Left Rail (Screen Desktop A/B) -->
+      <!-- Desktop Left Rail (5 Isomorphic Destinations) -->
       <nav v-if="!layoutState.isCompact" class="desktop-rail" role="navigation" aria-label="Desktop Rail">
-        <button type="button" class="rail-item" :class="{ on: activeDrawer === 'chat' && !settingsOpen }" :title="t('navChat')" @click="switchPrimaryDrawer('chat')">
-          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-          <span>{{ t('navChat') }}</span>
-        </button>
-        <button type="button" class="rail-item" :class="{ on: activeDrawer === 'work' && !settingsOpen }" :title="t('navWork')" @click="switchPrimaryDrawer('work')">
-          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>
-          <span>{{ t('navWork') }}</span>
-        </button>
-        <button type="button" class="rail-item" :class="{ on: activeDrawer === 'schedule' && !settingsOpen }" :title="t('navSchedule')" @click="switchPrimaryDrawer('schedule')">
-          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></svg>
-          <span>{{ t('navSchedule') }}</span>
-        </button>
-        <button type="button" class="rail-item" :class="{ on: activeDrawer === 'inbox' && !settingsOpen }" :title="t('inboxTitle')" @click="switchPrimaryDrawer('inbox')">
-          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></svg>
-          <span v-if="(inbox?.unsortedCount?.value || inbox?.unsortedCount || 0) > 0" class="dot-badge">{{ inbox?.unsortedCount?.value ?? inbox?.unsortedCount ?? 0 }}</span>
-          <span>{{ t('inboxTitle') }}</span>
-        </button>
-        <button type="button" class="rail-item" :class="{ on: activeDrawer === 'knowledge' && !settingsOpen }" :title="t('navKnowledge')" @click="switchPrimaryDrawer('knowledge')">
-          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98" /></svg>
-          <span>{{ t('navKnowledge') }}</span>
-        </button>
-        <span class="rail-spacer"></span>
-        <button type="button" class="rail-item" :class="{ on: settingsOpen || activeDrawer === 'settings' }" :title="t('navSettings')" @click="switchPrimaryDrawer('settings')">
-          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
-          <span>{{ t('navSettings') }}</span>
-        </button>
+        <template v-for="dest in PRIMARY_DESTINATIONS" :key="dest.id">
+          <span v-if="dest.id === 'settings'" class="rail-spacer"></span>
+          <button
+            type="button"
+            class="rail-item"
+            :data-dest="dest.id"
+            :class="{ on: dest.id === 'settings' ? (settingsOpen || activeDrawer === 'settings') : (activeDrawer === dest.id && !settingsOpen) }"
+            :title="t(dest.navLabelKey)"
+            @click="switchPrimaryDrawer(dest.id)"
+          >
+            <PrimaryNavIcon :id="dest.id" class="rail-icon" />
+            <span v-if="dest.id === 'inbox' && inboxBadgeCount > 0" class="dot-badge">{{ inboxBadgeCount }}</span>
+            <span>{{ t(dest.navLabelKey) }}</span>
+          </button>
+        </template>
       </nav>
+      <NavigationDrawer v-if="!layoutState.isCompact && showDesktopWorkspacePanels && !securityLock.isBlocked.value" :docked="true" />
 
       <!-- Main Content Views -->
       <div class="app-content-area">
@@ -401,37 +389,6 @@ onUnmounted(() => {
           @save-ticket="handleSaveTicket"
           @delete-ticket="handleDeleteTicket"
           @recognize-ticket-file="handleRecognizeTicketFile"
-        />
-
-        <WorkView
-          v-if="activeDrawer === 'work'"
-          :readiness="readiness"
-          :catalog="catalog"
-          :schedules="personalOps.schedules"
-          :active-session-id="sessionId"
-          :active-main-role="activeMainRole"
-          :online-state="onlineState"
-          :remote-nodes="modelHub.state.remote_nodes || []"
-          :paired-online="deviceOnline"
-          :move-conversation="moveLocalConversation"
-          @open-conversation="handleWorkOpenConversation"
-          @move-conversation="({ conversationId, projectId }) => moveLocalConversation(conversationId, projectId)"
-          @create-project="handleWorkCreateProject"
-          @create-conversation="handleWorkCreateConversation"
-          @open-settings-tab="handleWorkOpenSettingsTab"
-          @create-project-todo="handleCreateProjectTodo"
-          @toggle-todo-status="handleUpdateScheduleStatus"
-          @start-todo-session="handleStartTodoSession"
-          @online-update-origin="handleOnlineUpdateOrigin"
-          @online-save-node="handleOnlineSaveNode"
-          @online-begin-pairing="handleOnlineBeginPairing"
-          @online-exchange-pairing="handleOnlineExchangePairing"
-          @online-refresh="handleOnlineRefresh"
-          @online-select-project="handleOnlineSelectProject"
-          @online-load-more-messages="handleOnlineLoadMoreMessages"
-          @online-submit-operation="handleOnlineSubmitOperation"
-          @online-disconnect="handleOnlineDisconnect"
-          @online-revoke="handleOnlineRevoke"
         />
 
         <InboxView v-if="activeDrawer === 'inbox'" />
@@ -464,31 +421,34 @@ onUnmounted(() => {
 
     <QuickNoteOverlay v-if="!securityLock.isBlocked.value" />
     <DesktopWelcomeOverlay v-if="!securityLock.isBlocked.value" />
-    <SessionSwitcherPopover v-if="showDesktopWorkspacePanels && !securityLock.isBlocked.value" />
+    <div v-if="projectDetailOpen && !securityLock.isBlocked.value" class="project-detail-overlay" role="dialog" :aria-label="t('manageProjects')" @click.self="closeProjectDetail">
+      <div class="project-detail-modal">
+        <header class="project-detail-header">
+          <h2>{{ t('manageProjects') }}</h2>
+          <button type="button" class="icon-button" :aria-label="t('closeProjectDetail')" @click="closeProjectDetail">×</button>
+        </header>
+        <div class="project-detail-body">
+          <WorkView :project-filter-id="projectDetailModalId || ''" :readiness="readiness" :catalog="catalog" :schedules="personalOps.schedules" :active-session-id="sessionId" :active-main-role="activeMainRole" :online-state="onlineState" :remote-nodes="modelHub.state.remote_nodes || []" :paired-online="deviceOnline" :move-conversation="moveLocalConversation" @open-conversation="id => { closeProjectDetail(); handleWorkOpenConversation(id); }" @move-conversation="({ conversationId, projectId }) => moveLocalConversation(conversationId, projectId)" @create-project="handleWorkCreateProject" @create-conversation="pid => { closeProjectDetail(); handleWorkCreateConversation(pid); }" @open-settings-tab="tab => { closeProjectDetail(); handleWorkOpenSettingsTab(tab); }" @create-project-todo="handleCreateProjectTodo" @toggle-todo-status="handleUpdateScheduleStatus" @start-todo-session="payload => { closeProjectDetail(); handleStartTodoSession(payload); }" @online-update-origin="handleOnlineUpdateOrigin" @online-save-node="handleOnlineSaveNode" @online-begin-pairing="handleOnlineBeginPairing" @online-exchange-pairing="handleOnlineExchangePairing" @online-refresh="handleOnlineRefresh" @online-select-project="handleOnlineSelectProject" @online-load-more-messages="handleOnlineLoadMoreMessages" @online-submit-operation="handleOnlineSubmitOperation" @online-disconnect="handleOnlineDisconnect" @online-revoke="handleOnlineRevoke" />
+        </div>
+      </div>
+    </div>
     <SidebarCreateForm v-if="!securityLock.isBlocked.value" />
 
-    <!-- Mobile Bottom 5-Tab Navigation Bar: 对话 | 今天 | 收集箱 | 知识 | 设置 -->
+    <!-- Mobile Bottom 5-Tab Navigation Bar: 对话 | 今天 | 收集箱 | 知识 | 我的 -->
     <nav v-if="!securityLock.isBlocked.value" class="bottom-nav" role="navigation">
-      <button type="button" class="bottom-nav-item" :class="{ active: activeDrawer === 'chat' && !settingsOpen }" @click="switchPrimaryDrawer('chat')">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-        <span>{{ t('navChat') }}</span>
-      </button>
-      <button type="button" class="bottom-nav-item" :class="{ active: activeDrawer === 'schedule' && !settingsOpen }" @click="switchPrimaryDrawer('schedule')">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></svg>
-        <span>{{ t('navSchedule') }}</span>
-      </button>
-      <button type="button" class="bottom-nav-item" :class="{ active: activeDrawer === 'inbox' && !settingsOpen }" @click="switchPrimaryDrawer('inbox')">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></svg>
-        <span v-if="(inbox?.unsortedCount?.value || inbox?.unsortedCount || 0) > 0" class="nav-badge" :aria-label="t('inboxUnsortedBadge', {count: (inbox?.unsortedCount?.value ?? inbox?.unsortedCount ?? 0)})">{{ inbox?.unsortedCount?.value ?? inbox?.unsortedCount ?? 0 }}</span>
-        <span>{{ t('inboxTitle') }}</span>
-      </button>
-      <button type="button" class="bottom-nav-item" :class="{ active: activeDrawer === 'knowledge' && !settingsOpen }" @click="switchPrimaryDrawer('knowledge')">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98" /></svg>
-        <span>{{ t('navKnowledge') }}</span>
-      </button>
-      <button type="button" class="bottom-nav-item" :aria-label="t('settings')" :class="{ active: settingsOpen || activeDrawer === 'settings' }" @click="switchPrimaryDrawer('settings')">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
-        <span>{{ t('navSettings') }}</span>
+      <button
+        v-for="dest in PRIMARY_DESTINATIONS"
+        :key="dest.id"
+        type="button"
+        class="bottom-nav-item"
+        :data-dest="dest.id"
+        :aria-label="dest.id === 'settings' ? t('settings') : undefined"
+        :class="{ active: dest.id === 'settings' ? (settingsOpen || activeDrawer === 'settings') : (activeDrawer === dest.id && !settingsOpen) }"
+        @click="switchPrimaryDrawer(dest.id)"
+      >
+        <PrimaryNavIcon :id="dest.id" />
+        <span v-if="dest.id === 'inbox' && inboxBadgeCount > 0" class="nav-badge" :aria-label="t('inboxUnsortedBadge', { count: inboxBadgeCount })">{{ inboxBadgeCount }}</span>
+        <span>{{ t(dest.navLabelKey) }}</span>
       </button>
     </nav>
     <MobileSecurityGate :security-lock="securityLock" />

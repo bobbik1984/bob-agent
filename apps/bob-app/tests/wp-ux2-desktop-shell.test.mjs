@@ -22,8 +22,8 @@ const welcomeVue = readFileSync(
   new URL('../src/components/DesktopWelcomeOverlay.vue', import.meta.url),
   'utf8',
 );
-const switcherVue = readFileSync(
-  new URL('../src/components/SessionSwitcherPopover.vue', import.meta.url),
+const navDrawerVue = readFileSync(
+  new URL('../src/components/NavigationDrawer.vue', import.meta.url),
   'utf8',
 );
 const workViewVue = readFileSync(
@@ -167,7 +167,7 @@ test('Tauri frameless config, permissions, Vue SFCs, CSS tokens, zero emoji, and
   for (const [name, src] of [
     ['DesktopWindowControls.vue', controlsVue],
     ['DesktopWelcomeOverlay.vue', welcomeVue],
-    ['SessionSwitcherPopover.vue', switcherVue],
+    ['NavigationDrawer.vue', navDrawerVue],
     ['WorkView.vue', workViewVue],
     ['App.vue', appVue],
   ]) {
@@ -186,9 +186,11 @@ test('Tauri frameless config, permissions, Vue SFCs, CSS tokens, zero emoji, and
   assert.equal(appVue.includes('OnboardingWizard'), false);
   assert.equal(appVue.includes('fetchOnboardingStatus'), false);
   assert.equal(appVue.includes('DesktopRightSidebar'), false);
-  assert.ok(appVue.includes('SessionSwitcherPopover'));
+  assert.equal(appVue.includes('SessionSwitcherPopover'), false);
+  assert.equal(appVue.includes('topbar-orb-home'), false);
+  assert.equal(appVue.includes("switchPrimaryDrawer('work')"), false);
   assert.ok(appVue.includes('NavigationDrawer'));
-  assert.ok(appVue.includes("switchPrimaryDrawer('work')"));
+  assert.ok(appVue.includes('PRIMARY_DESTINATIONS'));
   assert.ok(kernelBridgeSource.includes("call('app_conversation_move'"));
   assert.ok(workViewVue.includes("'move-conversation'"));
   // Codex P1-1 / P2-3: Pointer-events drag keeps Tauri native OS dragDropEnabled intact without HTML5 draggable
@@ -196,21 +198,15 @@ test('Tauri frameless config, permissions, Vue SFCs, CSS tokens, zero emoji, and
   assert.ok(workViewVue.includes('startPointerDrag'));
   assert.ok(workViewVue.includes('data-drop-target'));
   assert.ok(workViewVue.includes('ux2WorkMoveFailed'));
-  // Codex P1-2: SessionSwitcherPopover retains remote node directory & local rename/delete
-  assert.ok(switcherVue.includes('ConversationDirectory'));
-  assert.ok(switcherVue.includes('renameLocalConversation'));
-  assert.ok(switcherVue.includes('deleteLocalConversation'));
-  assert.ok(appVue.includes('topbar-orb-home'));
-  assert.ok(appVue.includes('<JarvisOrb'));
-  assert.ok(appVue.includes('@click="openAssistant"'));
-  assert.ok(switcherVue.indexOf('ux2-switcher-main') >= 0);
-  assert.ok(switcherVue.indexOf('ux2-switcher-main') < switcherVue.indexOf(`v-if="panelTab === 'quick'"`));
+  assert.ok(navDrawerVue.includes('ConversationDirectory'));
+  assert.ok(navDrawerVue.includes('renameLocalConversation'));
+  assert.ok(navDrawerVue.includes('deleteLocalConversation'));
   const useChatSessionSource = readFileSync(new URL('../src/composables/useChatSession.mjs', import.meta.url), 'utf8');
   const switchDrawerBlock = useChatSessionSource.slice(
     useChatSessionSource.indexOf('async function switchPrimaryDrawer'),
     useChatSessionSource.indexOf('function toggleSettingsHome'),
   );
-  assert.ok(switchDrawerBlock.includes('await openAssistant()'));
+  assert.equal(switchDrawerBlock.includes('await openAssistant()'), false);
   // Codex P1-3: Welcome overlay checks save confirmation before dismissing
   const modelHubSource = readFileSync(new URL('../src/composables/useModelHub.mjs', import.meta.url), 'utf8');
   assert.ok(modelHubSource.includes('KEY_SAVE_UNCONFIRMED'));

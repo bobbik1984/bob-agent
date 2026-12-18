@@ -232,7 +232,7 @@ export async function httpInvoke(command, args = {}) {
   if (!isBobNodeRuntime()) {
     throw new Error('NATIVE_HOST_REQUIRED');
   }
-  // Never invoke raw browser window.prompt password dialogs; rely strictly on token headers or OnboardingWizard.
+  // Never invoke raw browser window.prompt password dialogs; rely strictly on token headers or the onboarding flow.
   const headers = buildAuthHeaders({
     'Content-Type': 'application/json',
     Accept: 'application/json',
@@ -287,52 +287,57 @@ export async function streamJarvisTurn(payload, onEvent, options = {}) {
     throw new Error(String(code));
   }
 
-  const reader = response.body ? response.body.getReader() : null;
-  if (!reader) {
-    return { ok: true };
-  }
-
+  if (!response.body) throw new Error('STREAM_INTERRUPTED');
+  const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
-  let lastDone = null;
+  let terminalResult = null;
 
   function processBlock(block) {
-    const lines = block.split(/\r?\n/);
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith('data:')) {
-        const jsonStr = trimmed.slice(5).trim();
-        if (!jsonStr) continue;
-        try {
-          const evt = JSON.parse(jsonStr);
-          onEvent?.(evt);
-          if (evt.type === 'done' || evt.event === 'done') {
-            lastDone = evt;
-          }
-        } catch {}
-      }
+    const data = block.split(/\r?\n/).filter(line => line.startsWith('data:'));
+    if (!data.length) return;
+    const jsonStr = data.map(line => line.slice(5).trimStart()).join('\n');
+    let evt;
+    try {
+      evt = JSON.parse(jsonStr);
+    } catch {
+      throw new Error('STREAM_PROTOCOL_ERROR');
+    }
+    if (!evt || typeof evt !== 'object' || Array.isArray(evt)) {
+      throw new Error('STREAM_PROTOCOL_ERROR');
+    }
+    onEvent?.(evt);
+    const kinds = [evt.type, evt.event];
+    if (kinds.includes('error')) {
+      throw new Error(String(evt.error || evt.code || evt.message || 'STREAM_ERROR'));
+    }
+    if (kinds.includes('done')) {
+      terminalResult = evt;
+    } else if (kinds.includes('cancelled')) {
+      terminalResult = { ok: true, cancelled: true, event: evt };
+    } else if (kinds.some(kind => ['approval_request', 'approval_required', 'suspended'].includes(kind))) {
+      terminalResult ??= { ok: true, suspended: true, event: evt };
     }
   }
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      buffer += decoder.decode();
-      if (buffer.trim()) {
-        processBlock(buffer);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      let boundary;
+      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+        processBlock(buffer.slice(0, boundary.index));
+        buffer = buffer.slice(boundary.index + boundary[0].length);
       }
-      break;
+      if (done) break;
     }
-    buffer += decoder.decode(value, { stream: true });
-    let boundaryMatch;
-    while ((boundaryMatch = buffer.match(/\r?\n\r?\n/)) !== null) {
-      const idx = boundaryMatch.index;
-      const matchLen = boundaryMatch[0].length;
-      const block = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + matchLen);
-      processBlock(block);
-    }
+    if (buffer.trim()) processBlock(buffer);
+    if (!terminalResult) throw new Error('STREAM_INTERRUPTED');
+    return terminalResult;
+  } catch (error) {
+    void reader.cancel?.().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock?.();
   }
-
-  return lastDone || { ok: true };
 }

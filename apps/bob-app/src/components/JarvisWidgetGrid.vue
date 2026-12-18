@@ -494,7 +494,7 @@ function handleReviewPending() {
             <button
               type="button"
               class="widget-action-link"
-              @click="switchPrimaryDrawer && switchPrimaryDrawer('work')"
+              @click="shell.openProjectDirectory()"
             >
               {{ t('jarvisWidgetNodesOpen') }}
             </button>

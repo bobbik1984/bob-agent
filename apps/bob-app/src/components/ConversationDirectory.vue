@@ -1,163 +1,19 @@
 <script setup>
-import {computed,ref,watch,onUnmounted} from 'vue';
-import {isRecentProject} from '../recent-projects.mjs';
+import { ref } from 'vue';
 import HarnessIcon from './HarnessIcon.vue';
 import {useI18n} from 'vue-i18n';
-import {readingCache,readingKey,singleFlight} from '../reading-cache.mjs';
-import {kernelBridge} from '../native-bridge.mjs';
-import {nodeLabel as label,directoryGroups,extractFilterOptions,groupIconKind,countRyWorkSessions,TEST_ARCHIVE_PROJECT_ID} from '../conversation-directory.mjs';
-import {checkPath,pathState} from '../path-health.mjs';
-import {deviceGroups,deviceFilterKeys} from '../device-paths.mjs';
-const recentClock=ref(Date.now());
-const recentTimer=setInterval(()=>{recentClock.value=Date.now()},10000);
-onUnmounted(()=>clearInterval(recentTimer));
+import { useConversationDirectory } from '../composables/useConversationDirectory.mjs';
+import { nodeLabel as label, directoryStamp as stamp, groupIconKind, TEST_ARCHIVE_PROJECT_ID } from '../conversation-directory.mjs';
 const props=defineProps({nodes:Array,catalog:Object,search:String,mode:String,syncRevision:Number,creationRevision:Number,deleteLocal:Function,renameLocal:Function});
-const emit=defineEmits(['select-local','select-remote','create-in-project']);
+const emit=defineEmits(['select-local','select-remote','create-in-project','open-project-detail']);
 const {t}=useI18n();
-const remote=ref([]), failures=ref([]), loading=ref(false), settledCount=ref(0), totalCount=ref(0), rodIndex=ref(0);let generation=0, rodTimer=null;
-const rodFrames=['|','/','─','\\'];
-const rodFrame=computed(()=>rodFrames[rodIndex.value%rodFrames.length]);
-watch(loading,val=>{if(typeof setInterval!=='function')return;if(val&&!rodTimer){rodTimer=setInterval(()=>{rodIndex.value=(rodIndex.value+1)%rodFrames.length;},120);}else if(!val&&rodTimer){clearInterval(rodTimer);rodTimer=null;}},{immediate:true});
-const associations=ref({links:[]}), associationError=ref(''), linking=ref(false), linksAvailable=ref(false);
-const pinnedUids=ref((()=>{try{return typeof localStorage!=='undefined'?JSON.parse(localStorage.getItem('bob-pinned-sessions')||'[]'):[]}catch{return []}})());
-function isPinned(uid){return pinnedUids.value.includes(uid);}
-function togglePin(uid){const next=isPinned(uid)?pinnedUids.value.filter(x=>x!==uid):[uid,...pinnedUids.value];pinnedUids.value=next;try{if(typeof localStorage!=='undefined')localStorage.setItem('bob-pinned-sessions',JSON.stringify(next));}catch{}}
-const savedFilters=(()=>{try{return typeof localStorage!=='undefined'?JSON.parse(localStorage.getItem('bob-directory-filters')||'{}'):{}}catch{return {}}})();
-const filterOpen=ref(Boolean(savedFilters.filterOpen));
-const selectedNodes=ref(Array.isArray(savedFilters.selectedNodes)?savedFilters.selectedNodes:[]);
-const selectedHarnesses=ref(Array.isArray(savedFilters.selectedHarnesses)?savedFilters.selectedHarnesses:[]);
-const selectedTopic=ref(typeof savedFilters.selectedTopic==='string'?savedFilters.selectedTopic:'all');
-const sortBy=ref(typeof savedFilters.sortBy==='string'?savedFilters.sortBy:'time_desc');
-const showRyWorkSessions=ref(Boolean(savedFilters.showRyWorkSessions));
-function saveFilters(){try{if(typeof localStorage!=='undefined')localStorage.setItem('bob-directory-filters',JSON.stringify({filterOpen:filterOpen.value,selectedNodes:selectedNodes.value,selectedHarnesses:selectedHarnesses.value,selectedTopic:selectedTopic.value,sortBy:sortBy.value,showRyWorkSessions:showRyWorkSessions.value}));}catch{}}
-watch([filterOpen,selectedNodes,selectedHarnesses,selectedTopic,sortBy,showRyWorkSessions],saveFilters,{deep:true});
-function toggleNodeFilter(key){selectedNodes.value=selectedNodes.value.includes(key)?selectedNodes.value.filter(x=>x!==key):[...selectedNodes.value,key];}
-function toggleHarnessFilter(key){selectedHarnesses.value=selectedHarnesses.value.includes(key)?selectedHarnesses.value.filter(x=>x!==key):[...selectedHarnesses.value,key];}
-function resetFilters(){selectedNodes.value=[];selectedHarnesses.value=[];selectedTopic.value='all';sortBy.value='time_desc';showRyWorkSessions.value=false;}
-const hasConnectedNodes=computed(()=>Array.isArray(props.nodes)&&props.nodes.some(n=>n&&n.enabled!==false));
-const effectiveSortBy=computed(()=>!hasConnectedNodes.value&&sortBy.value==='node_asc'?'time_desc':sortBy.value);
-const activeFilterCount=computed(()=>((hasConnectedNodes.value&&selectedNodes.value.length>0)?1:0)+(selectedHarnesses.value.length>0?1:0)+(selectedTopic.value&&selectedTopic.value!=='all'?1:0)+(effectiveSortBy.value&&effectiveSortBy.value!=='time_desc'?1:0)+(showRyWorkSessions.value?1:0));
-const cachedNodes=new Map();
-const harness=s=>s.harness||(s.source_kind==='claude_native'?'claude':'dsh');
-const association=s=>associations.value.links.find(l=>l.connection_id===s.node?.id&&l.harness===harness(s)&&l.session_id===s.id);
-let linkRead = 0;
-let linksFlight;
-function loadLinks() {
- if (linksFlight) return linksFlight;
- const read = ++linkRead;
- linksFlight = Promise.resolve().then(() => kernelBridge.projectLinks()).then(next => {
-  if (read !== linkRead || linking.value) return;
-  if (JSON.stringify(next) !== JSON.stringify(associations.value)) associations.value = next;
-  linksAvailable.value = next.writable !== false;
- }).catch(() => { /* Keep the last good view when the refresh fails. */ }).finally(() => {
-  if (read === linkRead) linksFlight = undefined;
- });
- return linksFlight;
-}
-async function setProject(s,event){linkRead++;linksFlight=undefined;linking.value=true;associationError.value='';try{
- associations.value=await kernelBridge.projectLinkSet({connectionId:s.node.id,harness:harness(s),sessionId:s.id,projectId:event.target.value||null,expectedVersion:association(s)?.version||0});
- }catch{associationError.value=t('projectLinkConflict');linking.value=false;await loadLinks();}finally{linking.value=false;}}
-const remoteTitles=ref({});
-let titleRead = 0;
-function loadRemoteTitles() {
- if (typeof kernelBridge.remoteSessionTitles !== 'function') return Promise.resolve();
- const read = ++titleRead;
- return Promise.resolve().then(() => kernelBridge.remoteSessionTitles()).then(next => {
-  if (read !== titleRead) return;
-  const map = next?.titles && typeof next.titles === 'object' ? next.titles : {};
-  if (JSON.stringify(map) !== JSON.stringify(remoteTitles.value)) remoteTitles.value = map;
- }).catch(() => {});
-}
-function onRemoteTitleChanged(event) {
- const detail = event?.detail;
- if (!detail?.connectionId || !detail?.sessionId) return;
- const key = `${detail.connectionId}::${detail.sessionId}`;
- const next = { ...remoteTitles.value };
- const clean = String(detail.title || '').trim();
- if (clean) next[key] = clean;
- else delete next[key];
- remoteTitles.value = next;
-}
-if (typeof window !== 'undefined') window.addEventListener('bob:remote-title-changed', onRemoteTitleChanged);
-watch([()=>props.catalog,()=>props.syncRevision],()=>{loadLinks();void loadRemoteTitles();});
-const listKey=n=>readingKey(n.id,'directory',n.baseUrl||n.url||'');
-const display=nodes=>{const labels=new Map(deviceGroups(nodes).map(g=>[g.id,g.label]));const seenUids=new Set();const next=[];for(const n of nodes){for(const s of (cachedNodes.get(listKey(n))||[])){const uid=`${n.id}:${s.id}`;if(seenUids.has(uid))continue;seenUids.add(uid);next.push({...s,node:{...n,label:labels.get(n.deviceId||n.id)},remote:true,directoryStale:s.directoryStale||pathState(n)!=='readable',uid});}}if(JSON.stringify(next)!==JSON.stringify(remote.value))remote.value=next;};
-async function refresh(){const g=++generation;loading.value=true;const nodes=(props.nodes||[]).filter(n=>n.enabled!==false);
- totalCount.value=nodes.length;settledCount.value=0;
- failures.value=failures.value.filter(f=>nodes.some(n=>n.id===f.id&&(n.baseUrl||n.url)===f.url));
- const linksReady = loadLinks();
- void loadRemoteTitles();
- await Promise.all(nodes.map(async n=>{const k=listKey(n);if(!cachedNodes.has(k)){const rows=await readingCache.get(k);if(Array.isArray(rows))cachedNodes.set(k,rows)}}));
- await linksReady;
- if(g!==generation)return;display(nodes);
- if(!nodes.length){loading.value=false;return;}
- const failedMap=new Map(failures.value.map(f=>[f.id,f]));
- const syncFailures=()=>{failures.value=nodes.map(n=>failedMap.get(n.id)).filter(Boolean);};
- await Promise.all(nodes.map(async n=>{
-  const k=listKey(n), revision=readingCache.revision();
-  try{
-   const rows=await singleFlight(k,()=>checkPath(n,kernelBridge));
-   if(!Array.isArray(rows))throw Error('DSH_INVALID_LIST');
-   if(g!==generation)return;
-   cachedNodes.set(k,rows);
-   failedMap.delete(n.id);
-   syncFailures();
-   display(nodes);
-   await readingCache.put(k,rows,undefined,revision);
-  }catch{
-   if(g!==generation)return;
-   failedMap.set(n.id,{id:n.id,name:label(n),url:n.baseUrl||n.url,cached:Boolean(cachedNodes.get(k)?.length)});
-   syncFailures();
-   display(nodes);
-  }finally{
-   if(g===generation)settledCount.value+=1;
-  }
- }));
- if(g!==generation)return;loading.value=false;}
-watch(()=>JSON.stringify((props.nodes||[]).map(n=>[n.id,n.deviceId,n.enabled,n.baseUrl])),()=>{selectedNodes.value=deviceFilterKeys(selectedNodes.value,props.nodes||[]);return refresh()},{immediate:true});
-watch(()=>props.creationRevision,()=>refresh());
-onUnmounted(()=>{if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);if(typeof window!=='undefined')window.removeEventListener('bob:remote-title-changed',onRemoteTitleChanged);generation++});
-const activeCatalogProjects=computed(()=>{
- const imported=new Set(props.catalog?.imported_project_ids||[]);
- return (props.catalog?.projects||[]).filter(p=>p?.id&&p.status!=='archived'&&p.id!=='proj-default'&&!p.id.startsWith('__bob_')&&p.source_kind!=='legacy_import'&&!imported.has(p.id));
-});
-const selectableProjectValue=s=>{const pid=association(s)?.project_id||s.project_id||'';if(pid===TEST_ARCHIVE_PROJECT_ID)return TEST_ARCHIVE_PROJECT_ID;return activeCatalogProjects.value.some(p=>p.id===pid)?pid:'';};
-const stamp=s=>{const raw=s.updated_at;const n=Number(raw);return Number.isFinite(n)?(n<1e12?n*1000:n):(Date.parse(raw)||0)};
-const rows=computed(()=>{
- const projects=props.catalog?.projects||[], imported=new Set(props.catalog?.imported_project_ids||[]);
- const activeProjMap=new Map(activeCatalogProjects.value.map(p=>[p.id,p]));
- const isLegacyConv=s=>{const rawP=projects.find(p=>p.id===s.project_id);return /^(conv-task[_-]|conv-direct-task:)/.test(String(s.id||''))||imported.has(s.project_id)||rawP?.source_kind==='legacy_import';};
- const isTestBucket=title=>/(test|tmp|scratch|probe|测试|探针|临时|实验|冒烟|验收)/i.test(String(title||''));
- const defaultSid=props.catalog?.default_session_id;
- const local=(props.catalog?.conversations||[]).filter(s=>!s.id.startsWith('assistant:')&&(!defaultSid||s.id!==defaultSid||s.message_count>0)).map(s=>{const p=activeProjMap.get(s.project_id);const isTestArch=s.project_id===TEST_ARCHIVE_PROJECT_ID||isTestBucket(projects.find(x=>x.id===s.project_id)?.title);return {...s,title:s.id.startsWith('assistant:')?t('defaultAssistant'):s.title,uid:s.id,project:isTestArch?t('testAndScratchSessions'):p?.title,project_id:isTestArch?TEST_ARCHIVE_PROJECT_ID:(p?s.project_id:null),project_owner:(p||isTestArch)?associations.value.owner_instance:undefined,legacy:isLegacyConv(s),device:(props.catalog?.device_groups||[]).find(g=>g.conversations?.some(c=>c.id===s.id))?.label||t('sidebarLocal')}});
- const q=(props.search||'').trim().toLocaleLowerCase();
- const linkedRemote=remote.value.map(s=>{const customTitle=String(remoteTitles.value[`${s.node.id}::${s.id}`]||'').trim();const withTitle=customTitle?{...s,rawTitle:s.rawTitle||s.title,title:customTitle,customTitle}:s;const a=association(s);if(!a?.project_id)return withTitle;if(a.project_id===TEST_ARCHIVE_PROJECT_ID||isTestBucket(a.project_title))return {...withTitle,project_id:TEST_ARCHIVE_PROJECT_ID,project:t('testAndScratchSessions'),project_owner:a.owner_instance};const matched=activeProjMap.get(a.project_id);if(matched)return {...withTitle,project_id:matched.id,project:matched.title,project_owner:a.owner_instance};return withTitle;});
- return [...local,...linkedRemote].filter(s=>!q||[s.title,s.rawTitle,s.project,s.workspace,s.toolLabel,s.harness,s.remote?label(s.node):s.device].join(' ').toLocaleLowerCase().includes(q)).sort((a,b)=>stamp(b)-stamp(a)||a.uid.localeCompare(b.uid));});
-const ryWorkCount=computed(()=>countRyWorkSessions(rows.value,pinnedUids.value));
-const filterOptions=computed(()=>extractFilterOptions(rows.value,{projects:activeCatalogProjects.value,ownerInstance:associations.value?.owner_instance||'local',showRyWorkSessions:showRyWorkSessions.value}));
-const groups=computed(()=>{
- const groups=directoryGroups(rows.value,props.mode,pinnedUids.value,{selectedNodes:hasConnectedNodes.value?selectedNodes.value:[],selectedHarnesses:selectedHarnesses.value,selectedTopic:selectedTopic.value,sortBy:effectiveSortBy.value,projects:activeCatalogProjects.value,ownerInstance:associations.value?.owner_instance||'local',showRyWorkSessions:showRyWorkSessions.value});
- if(props.mode!=='project')return groups;
- const projectIds=new Set();
- for(const group of groups){
-  const member=group.items[0];
-  if(!group.isTestGroup&&!group.isUnassignedGroup&&!group.isUngroupedGroup&&member?.project_owner&&member?.project_id&&member.project_id!==TEST_ARCHIVE_PROJECT_ID){
-   group.projectId=member.project_id;
-   projectIds.add(group.projectId);
-  }
- }
- const query=(props.search||'').trim().toLocaleLowerCase();
- if(!activeFilterCount.value){
-  for(const project of activeCatalogProjects.value){
-   if(isRecentProject(project.id,Math.max(recentClock.value,Date.now()))&&!projectIds.has(project.id)&&!rows.value.some(row=>row.project_id===project.id)
-       && project.title.toLocaleLowerCase().includes(query)){
-    groups.push({key:'empty-project:'+project.id,name:project.title,fullName:project.title,items:[],projectId:project.id});
-   }
-  }
- }
- return groups;
-});
-const legacy=computed(()=>rows.value.filter(s=>s.legacy));
+const {
+  filterOpen, selectedNodes, selectedHarnesses, selectedTopic, sortBy, showRyWorkSessions,
+  toggleNodeFilter, toggleHarnessFilter, resetFilters, hasConnectedNodes, activeFilterCount,
+  filterOptions, refresh, failures, loading, settledCount, totalCount, rodFrame, ryWorkCount,
+  associationError, linksAvailable, linking, setProject, selectableProjectValue, activeCatalogProjects,
+  isPinned, togglePin, groups, legacy, renameRemote,
+} = useConversationDirectory(props);
 const deleteDialog = ref(null);
 const deleting = ref(null);
 const deleteBusy = ref(false);
@@ -185,22 +41,7 @@ async function submitRename() {
   renameError.value = false;
   try {
     if (renaming.value.remote) {
-      const cid = renaming.value.node?.id || '';
-      const sid = renaming.value.id || '';
-      const res = await kernelBridge.setRemoteSessionTitle(cid, sid, clean);
-      if (res?.titles && typeof res.titles === 'object') {
-        remoteTitles.value = res.titles;
-      }
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('bob:remote-title-changed', { detail: { connectionId: cid, sessionId: sid, title: clean } }));
-      }
-      try {
-        if (typeof localStorage !== 'undefined' && cid && sid) {
-          const storageKey = `bob.sessionTitle:${cid}:${sid}`;
-          if (clean) localStorage.setItem(storageKey, clean);
-          else localStorage.removeItem(storageKey);
-        }
-      } catch {}
+      await renameRemote(renaming.value, clean);
     } else {
       await props.renameLocal(renaming.value.id, clean);
     }
@@ -239,6 +80,7 @@ const toolLabel=s=>s.remote?(s.toolLabel||s.tool_label||(s.harness==='claude'||s
 </script>
 <template>
  <section class="directory" :aria-label="t('conversations')">
+  <button v-if="activeCatalogProjects.length" type="button" class="project-create-session" @click="emit('open-project-detail', null)">{{ t('manageProjects') }}</button>
   <div class="directory-status">
    <div class="directory-filter-bar">
     <button type="button" class="directory-filter-toggle" :class="{active:filterOpen||activeFilterCount>0}" :aria-expanded="filterOpen" @click="filterOpen=!filterOpen">
@@ -311,7 +153,8 @@ const toolLabel=s=>s.remote?(s.toolLabel||s.tool_label||(s.harness==='claude'||s
     <select v-if="s.remote && linksAvailable" class="project-link-select" :aria-label="t('projectLinkLabel')" :disabled="linking" :value="selectableProjectValue(s)" @change="setProject(s,$event)"><option value="">{{t('projectLinkNone')}}</option><option :value="TEST_ARCHIVE_PROJECT_ID">{{t('testAndScratchSessions')}}</option><option v-for="p in activeCatalogProjects" :key="p.id" :value="p.id">{{p.title}}</option></select></div>
     </div>
    </details>
-   <details v-else-if="group.name" :open="!!search || mode==='device' || mode==='smart' || activeFilterCount>0"><summary :title="group.fullName"><span class="directory-heading"><svg v-if="groupIconKind(group, mode)==='project'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg><svg v-else-if="groupIconKind(group, mode)==='phone'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg><svg v-else-if="groupIconKind(group, mode)==='cloud'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 19h11a4.5 4.5 0 0 0 .7-8.95A5.5 5.5 0 0 0 7.4 8.5 4 4 0 0 0 6.5 19Z"/></svg><svg v-else aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>{{group.name}}</span><small>{{group.items.length}}</small></span></summary>
+   <details v-else-if="group.name" :open="!!search || mode==='device' || mode==='smart' || activeFilterCount>0"><summary :title="group.fullName"><span class="directory-heading"><svg v-if="groupIconKind(group, mode)==='project'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg><svg v-else-if="groupIconKind(group, mode)==='phone'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg><svg v-else-if="groupIconKind(group, mode)==='cloud'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 19h11a4.5 4.5 0 0 0 .7-8.95A5.5 5.5 0 0 0 7.4 8.5 4 4 0 0 0 6.5 19Z"/></svg><svg v-else aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>{{group.name}}</span><small>{{group.items.length}}</small>
+     <button v-if="group.projectId" type="button" class="project-create-session" @click.stop.prevent="emit('open-project-detail', group.projectId)">{{ t('projectDetail') }}</button></span></summary>
     <div class="directory-children">
     <button v-if="group.projectId" type="button" class="project-create-session" @click="emit('create-in-project',group.projectId)">+ {{t('newConversation')}}</button>
     <div v-for="s in group.items" :key="s.uid" class="directory-item-wrap"><div class="directory-row-bar"><button class="directory-row" @click="select(s)"><span>{{s.title}}</span><small><template v-if="s.remote || hasConnectedNodes"><span class="node-tag-pill">{{s.remote?label(s.node):s.device}}</span><span v-if="s.remote && (props.nodes||[]).filter(n=>(n.deviceId||n.id)===(s.node.deviceId||s.node.id)).length>1"> · {{s.node.baseUrl||s.node.url}}</span><template v-if="toolLabel(s)"> · <HarnessIcon :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" /></template> · </template>{{date(s)}}<template v-if="s.directoryStale"></template></small></button><button v-if="canRename(s)" type="button" class="directory-rename-btn" :title="t('renameSessionAction')" :aria-label="t('renameSessionLabel', { title: s.title })" @click.stop="confirmRename(s)"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button type="button" class="directory-pin-btn" :class="{pinned:isPinned(s.uid)}" :aria-label="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" :title="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" @click.stop="togglePin(s.uid)"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" :fill="isPinned(s.uid)?'currentColor':'none'" stroke="currentColor" stroke-width="1.8"/></svg></button>

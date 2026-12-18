@@ -1,3 +1,4 @@
+import { normalizePrimaryDrawer } from '../navigation-ia.mjs';
 import {markRecentProject} from '../recent-projects.mjs';
 import { computed, nextTick, ref, watch } from 'vue';
 import { isBobNodeRuntime } from '../http-bridge.mjs';
@@ -78,10 +79,20 @@ const sidebarGroupMode = ref('project');
 const sidebarSearch = ref('');
 const remoteConversation = ref(null);
 const resumeTarget = ref(null);
-const workspacePanelsOpen = ref(false);
+const workspacePanelsOpen = ref(loadWorkspacePanelsPref());
+function setWorkspacePanelsOpen(open) {
+  const next = Boolean(open);
+  if (workspacePanelsOpen.value === next) return;
+  workspacePanelsOpen.value = next;
+  saveWorkspacePanelsPref(next);
+}
 function toggleWorkspacePanels() {
-  workspacePanelsOpen.value = !workspacePanelsOpen.value;
-  saveWorkspacePanelsPref(workspacePanelsOpen.value);
+  if (settingsOpen.value || activeDrawer.value !== 'chat') {
+    void switchPrimaryDrawer('chat');
+    setWorkspacePanelsOpen(true);
+    return;
+  }
+  setWorkspacePanelsOpen(!workspacePanelsOpen.value);
 }
 async function resumeLastWorkSession() {
   const target = resumeTarget.value;
@@ -120,8 +131,6 @@ async function selectRemoteConversation(target) {
   activeDrawer.value = 'chat';
   settingsOpen.value = false;
   navigationOpen.value = false;
-  workspacePanelsOpen.value = false;
-  saveWorkspacePanelsPref(false);
   void flushCurrentViewState();
 }
 
@@ -466,7 +475,7 @@ const connectionKey = computed(() =>
             : 'loading',
 );
 
-const activeDrawer = ref('chat'); // 'chat' | 'schedule' | 'work' | 'knowledge' | 'settings'
+const activeDrawer = ref('chat');
 const previousNonSettingsDrawer = ref('chat');
 const settingsOpen = ref(false);
 const immersive = ref(false);
@@ -511,28 +520,36 @@ function projectConversations(projectId) {
   return (recentFirst(catalog.value?.conversations || [])).filter(c => c.project_id === projectId && (matchesSidebar(c) || matchesSidebar((catalog.value?.projects || []).find(p => p.id === projectId) || {})));
 }
 
+const projectDetailModalId = ref(null);
+const projectDetailOpen = computed(() => projectDetailModalId.value !== null);
+function openProjectDetail(projectId) {
+  navigationOpen.value = false;
+  projectDetailModalId.value = projectId || '';
+  void ctx.loadPersonalOps();
+  void ctx.loadModelHub();
+}
+function closeProjectDetail() {
+  projectDetailModalId.value = null;
+}
+function openProjectDirectory() {
+  void switchPrimaryDrawer('chat');
+  sidebarGroupMode.value = 'project';
+  if (layoutState.value.isCompact) navigationOpen.value = true;
+  else setWorkspacePanelsOpen(true);
+}
+
 async function switchPrimaryDrawer(drawer) {
+  if (drawer === 'work') return openProjectDirectory();
+  drawer = normalizePrimaryDrawer(drawer);
   navigationOpen.value = false;
   if (drawer === 'settings') {
     toggleSettingsHome();
     return;
   }
-  const alreadyInChat = activeDrawer.value === 'chat' && !settingsOpen.value;
-  if (
-    drawer === 'chat' &&
-    alreadyInChat &&
-    (remoteConversation.value ||
-      (sessionId.value &&
-        assistantConversationId.value &&
-        sessionId.value !== assistantConversationId.value))
-  ) {
-    await openAssistant();
-    return;
-  }
   previousNonSettingsDrawer.value = drawer;
   activeDrawer.value = drawer;
   settingsOpen.value = false;
-  if (drawer === 'schedule' || drawer === 'knowledge' || drawer === 'work' || drawer === 'inbox') {
+  if (drawer === 'schedule' || drawer === 'knowledge' || drawer === 'inbox') {
     if (available && kernelBridge.syncHome) {
       void kernelBridge.syncHome().then(async status => {
         if (status !== 'sync_checked' || disposed) return;
@@ -548,9 +565,6 @@ async function switchPrimaryDrawer(drawer) {
     if (drawer === 'inbox' && ctx.inbox?.loadInbox) {
       await ctx.inbox.loadInbox();
       void ctx.inbox.loadTriageDraft?.(false);
-    }
-    if (drawer === 'work') {
-      await ctx.loadModelHub();
     }
   }
 }
@@ -1285,6 +1299,7 @@ async function flushCurrentViewState() {
 }
 
 async function openAssistant() {
+  projectDetailModalId.value = null;
   navigationOpen.value = false;
   settingsOpen.value = false;
   activeDrawer.value = 'chat';
@@ -1302,6 +1317,7 @@ async function openAssistant() {
 }
 
 async function selectConversation(targetId, { replacingDeleted = false } = {}) {
+  projectDetailModalId.value = null;
   const keepRemote = replacingDeleted && remoteConversation.value;
   if (!keepRemote) {
     remoteConversation.value = null;
@@ -1309,8 +1325,6 @@ async function selectConversation(targetId, { replacingDeleted = false } = {}) {
     activeDrawer.value = 'chat';
     settingsOpen.value = false;
     navigationOpen.value = false;
-    workspacePanelsOpen.value = false;
-    saveWorkspacePanelsPref(false);
   }
   if (!targetId) return;
   if (targetId === sessionId.value) {
@@ -2297,6 +2311,8 @@ const statusKeys = {
     dismissResumeTarget,
     workspacePanelsOpen,
     toggleWorkspacePanels,
+    setWorkspacePanelsOpen, openProjectDirectory,
+    projectDetailModalId, projectDetailOpen, openProjectDetail, closeProjectDetail,
     setComposerDraft,
     captureQuickTodoFromComposer,
     undoQuickTodoFromComposer,

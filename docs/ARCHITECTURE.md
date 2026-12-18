@@ -1,5 +1,9 @@
 # Bob — Architecture
 
+## 客户端导航边界（BOB-D-023）
+
+navigation-ia.mjs 定义唯一五栏与旧 work 兼容映射。布局只决定 NavigationDrawer 是否停靠，不参与 useConversationDirectory 的加载、缓存、筛选或历史隔离。项目详情是 WorkView 弹层状态，不是路由；设置只嵌入其配置部分。主入口 main.js 的模块可达性、导航与目录一致性由 ia-and-orphan-gate.test.mjs 强制检查。
+
 > 本文记录已接受的架构边界与不变量；目标架构图不代表全部跨端/真机/扩展能力已全部验收。当前实现基于单一纯 Rust 内核与共享前端工作区（`bob-kernel` / `bob-transport` / `bob-runtime` / `bob-browser` / `bob-node` + Vue 3 UI，覆盖 Tauri Desktop / Android 与 Web/PWA 形态）；真实验证范围与待补缺口见 [CURRENT_STAGE](CURRENT_STAGE.md)，代码落点见 [COMPONENT_MAP](COMPONENT_MAP.md)，决策理由见 [DECISIONS](DECISIONS.md)。
 
 ## 1 已接受的不变量

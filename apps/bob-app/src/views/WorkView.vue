@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n';
 
 const props = defineProps({
   settingsOnly: {type:Boolean, default:false},
+  projectFilterId: { type: String, default: '' },
   readiness: {
     type: Object,
     default: null,
@@ -197,7 +198,7 @@ const conversations = computed(() => props.catalog?.conversations || []);
 const deviceGroups = computed(() => (props.catalog?.device_groups || []).map(g => ({ ...g, conversations: g.conversations.filter(c => !importedIds.value.has(c.project_id)) })).filter(g => g.conversations.length));
 
 const searchQuery = ref('');
-const expandedProjects = reactive({});
+const expandedProjects = reactive(props.projectFilterId ? { [props.projectFilterId]: true } : {});
 const unassignedExpanded = ref(true);
 const draggingConvId = ref(null);
 const dragOverTargetId = ref(null);
@@ -254,6 +255,10 @@ const sortedFilteredProjects = computed(() => {
     return matchProj || matchConv;
   });
   return [...list].sort((a, b) => {
+    if (props.projectFilterId && a.id !== b.id) {
+      if (a.id === props.projectFilterId) return -1;
+      if (b.id === props.projectFilterId) return 1;
+    }
     const aActive = projectConversations(a.id).length + pendingTodoCount(a.id);
     const bActive = projectConversations(b.id).length + pendingTodoCount(b.id);
     if ((aActive > 0) !== (bActive > 0)) return bActive > 0 ? 1 : -1;

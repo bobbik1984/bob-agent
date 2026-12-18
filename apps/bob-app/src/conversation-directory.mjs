@@ -5,6 +5,84 @@ export function workspaceName(path) {
   return parts.at(-1) || path;
 }
 
+export function activeProjects(catalog) {
+ const imported=new Set(catalog?.imported_project_ids||[]);
+ return (catalog?.projects||[]).filter(p=>p?.id&&p.status!=='archived'&&p.id!=='proj-default'&&!p.id.startsWith('__bob_')&&p.source_kind!=='legacy_import'&&!imported.has(p.id));
+}
+
+export function directoryAssociation(links, session) {
+  const harness = session.harness || (session.source_kind === 'claude_native' ? 'claude' : 'dsh');
+  return links.find(link => link.connection_id === session.node?.id &&
+    link.harness === harness && link.session_id === session.id);
+}
+
+export const directoryStamp=s=>{const raw=s.updated_at;const n=Number(raw);return Number.isFinite(n)?(n<1e12?n*1000:n):(Date.parse(raw)||0)};
+
+export function projectDirectorySnapshot({
+  catalog = {}, remote = [], remoteTitles = {}, associations = { links: [] },
+  search = '', mode = 'project', pinnedUids = [], filters = {}, recentIds = [],
+  translate = key => key,
+} = {}) {
+  const projects = catalog?.projects || [];
+  const imported = new Set(catalog?.imported_project_ids || []);
+  const available = activeProjects(catalog);
+  const byId = new Map(available.map(project => [project.id, project]));
+  const ownerInstance = associations.owner_instance || 'local';
+  const isLegacyConv = session => /^(conv-task[_-]|conv-direct-task:)/.test(session.id) ||
+    imported.has(session.project_id) || projects.some(project =>
+      project.id === session.project_id && project.source_kind === 'legacy_import');
+  const isTestBucket = title => /(test|tmp|scratch|probe|测试|探针|临时|实验|冒烟|验收)/i.test(title || '');
+  const local = (catalog?.conversations || []).filter(session =>
+    !session.id.startsWith('assistant:') &&
+    (session.id !== catalog.default_session_id || session.message_count > 0)
+  ).map(session => {
+    const project = byId.get(session.project_id);
+    const archived = session.project_id === TEST_ARCHIVE_PROJECT_ID ||
+      isTestBucket(projects.find(item => item.id === session.project_id)?.title);
+    const device = catalog.device_groups?.find(group => group.conversations?.some(item => item.id === session.id));
+    return { ...session, uid: session.id, legacy: isLegacyConv(session),
+      project: archived ? translate('testAndScratchSessions') : project?.title,
+      project_id: archived ? TEST_ARCHIVE_PROJECT_ID : project?.id ?? null,
+      project_owner: project || archived ? ownerInstance : undefined,
+      device: device?.label || translate('sidebarLocal') };
+  });
+  const linkedRemote = remote.map(session => {
+    const customTitle = String(remoteTitles[session.node.id + '::' + session.id] || '').trim();
+    const row = { ...session, remote: true, uid: session.node.id + ':' + session.id };
+    if (customTitle) Object.assign(row, { rawTitle: session.rawTitle || session.title, title: customTitle, customTitle });
+    const link = directoryAssociation(associations.links, session);
+    const project = byId.get(link?.project_id);
+    const archived = link?.project_id === TEST_ARCHIVE_PROJECT_ID || isTestBucket(link?.project_title || project?.title);
+    if (!archived && !project) return row;
+    return { ...row, project_id: archived ? TEST_ARCHIVE_PROJECT_ID : project.id,
+      project: archived ? translate('testAndScratchSessions') : project.title,
+      project_owner: link.owner_instance || ownerInstance };
+  });
+  const query = (search || '').trim().toLocaleLowerCase();
+  const rows = [...local, ...linkedRemote].filter(row => !query || [row.title, row.rawTitle, row.project,
+    row.workspace, row.toolLabel, row.harness, row.remote ? nodeLabel(row.node) : row.device]
+    .join(' ').toLocaleLowerCase().includes(query))
+    .sort((left, right) => directoryStamp(right) - directoryStamp(left) || left.uid.localeCompare(right.uid));
+  const options = { ...filters, projects: available, ownerInstance };
+  const groups = directoryGroups(rows, mode, pinnedUids, options);
+  if (mode === 'project') {
+    for (const group of groups) {
+      const member = group.items[0];
+      if (!group.isTestGroup && !group.isUnassignedGroup && !group.isUngroupedGroup &&
+          member?.project_owner && byId.has(member.project_id)) group.projectId = member.project_id;
+    }
+    for (const project of available) {
+      if (recentIds.includes(project.id) && !rows.some(row => row.project_id === project.id) &&
+          project.title.toLocaleLowerCase().includes(query)) {
+        groups.push({ key: 'empty-project:' + project.id, name: project.title, fullName: project.title,
+          items: [], projectId: project.id });
+      }
+    }
+  }
+  return { rows, groups, legacy: rows.filter(row => row.legacy),
+    filterOptions: extractFilterOptions(rows, options), ryWorkCount: countRyWorkSessions(rows, pinnedUids) };
+}
+
 export const REMOTE_NODE_PREFIX = 'node:';
 export const TEST_ARCHIVE_PROJECT_ID = '__bob_test_archive__';
 

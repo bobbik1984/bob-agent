@@ -1603,5 +1603,8 @@
   "ux2SwitcherTabDirectory": "全部与节点",
   "ux2SwitcherActionError": "操作未能完成，请稍后重试。",
   "ux2BrowseRemoteSessions": "查看 {count} 个远端节点会话...",
-  "ux2WorkMoveFailed": "移动会话归属失败，已恢复原项目。"
+  "ux2WorkMoveFailed": "移动会话归属失败，已恢复原项目。",
+  "manageProjects": "管理项目",
+  "projectDetail": "详情",
+  "closeProjectDetail": "关闭项目详情"
 }

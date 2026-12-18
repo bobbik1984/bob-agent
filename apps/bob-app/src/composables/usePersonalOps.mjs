@@ -185,7 +185,7 @@ async function handleStartTodoSession({ projectId, todo }) {
   if (!todo) return;
   const targetProjectId = projectId || todo.project_id;
   if (!targetProjectId) {
-    activeDrawer.value = 'work';
+    ctx.openProjectDirectory();
     return;
   }
   const existingConv = (catalog.value?.conversations || []).find(
@@ -526,7 +526,7 @@ async function handleUpdateDecision(payload) {
 
 async function promoteConversationToWork() {
   if (!available) {
-    activeDrawer.value = 'work';
+    ctx.openProjectDirectory();
     return;
   }
   personalFault.value = null;
@@ -543,7 +543,7 @@ async function promoteConversationToWork() {
       if (snap) applyCatalogPreferences(snap);
     }
     await reload();
-    activeDrawer.value = 'work';
+    ctx.openProjectDetail(pid);
   } catch (err) {
     personalFault.value = String(err?.message || err || 'PROJECT_CREATE_FAILED');
   }

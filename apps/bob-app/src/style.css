@@ -90,52 +90,20 @@
   color-scheme: dark;
 }
 
-.page-name-trigger {
+.page-name-stacked {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
   justify-content: center;
   gap: 0.05rem;
   min-width: 0;
-  min-height: 0;
-  padding: 0.15rem 0.35rem;
-  margin-left: -0.35rem;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 0.12s ease;
-}
-.page-name-trigger:hover {
-  background: var(--bg-secondary);
-}
-.page-name-trigger-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  max-width: 100%;
-  min-width: 0;
+  line-height: 1.2;
 }
 .page-name-main {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.page-name-chevron {
-  width: 0.9rem;
-  height: 0.9rem;
-  flex-shrink: 0;
-  fill: none;
-  stroke: var(--text-secondary);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  transition: transform 0.15s ease;
-}
-.page-name-chevron.open {
-  transform: rotate(180deg);
+  max-width: 100%;
 }
 .page-name-sub {
   font-size: var(--text-2xs);
@@ -146,6 +114,50 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.topbar-session-config[aria-expanded="true"] {
+  color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+.project-detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: var(--bg-backdrop, color-mix(in srgb, var(--bg-root) 65%, transparent));
+  backdrop-filter: blur(4px);
+}
+.project-detail-modal {
+  width: min(56rem, 100%);
+  max-height: min(86vh, 52rem);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+.project-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.project-detail-header h2 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.project-detail-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 @media (max-width: 768px) {
@@ -273,9 +285,6 @@ body,
 }
 
 .layout-desktop-wide .bottom-nav {
-  display: none !important;
-}
-.layout-desktop-wide .topbar-nav-toggle {
   display: none !important;
 }
 
@@ -2017,33 +2026,6 @@ textarea {
 }
 .mini-ghost-btn:hover:not(:disabled) {
   background: var(--bg-tertiary);
-}
-.topbar-orb-home {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.35rem;
-  height: 2.35rem;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-card);
-  background: transparent;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 0.15s ease, transform 0.12s ease;
-}
-.app-shell:not(.is-mobile) .topbar-orb-home {
-  width: 3rem;
-}
-.topbar-orb-home:hover {
-  background: var(--bg-secondary);
-}
-.topbar-orb-home:active {
-  transform: scale(0.94);
-}
-.topbar-orb-home:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 2px;
 }
 
 /* ScheduleView specifics */
@@ -4681,123 +4663,6 @@ dialog::backdrop {
 .dsh-sessions.embedded .dsh-new-msg-bar {
   max-width: 46rem !important;
   margin: 0 auto !important;
-}
-
-/* 3. Desktop Right Context Sidebar (Concept Section 03 Desktop A) */
-.desktop-right-sidebar {
-  width: 19.5rem; /* 312px */
-  flex: 0 0 19.5rem;
-  border-left: 1px solid var(--line);
-  background: var(--bg-secondary);
-  padding: 0.85rem 0.75rem;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-  z-index: 5;
-}
-
-.desktop-context-card.card {
-  margin: 0;
-  background: var(--bg-primary);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card); /* 8px crisp half-radius */
-  padding: 0.75rem;
-  box-shadow: none;
-  transition: border-color 0.15s ease;
-}
-
-.desktop-context-card.card:hover {
-  border-color: var(--accent-primary);
-}
-
-.desktop-context-card .panel-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: var(--text-sm);
-  font-weight: 700;
-  margin-bottom: 0.5rem;
-  color: var(--text-primary);
-}
-
-.desktop-context-card .panel-title small {
-  font-weight: 500;
-  color: var(--text-secondary);
-  font-size: var(--text-xs);
-}
-
-.desktop-context-card .mini-row {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-  font-size: var(--text-xs);
-  padding: 0.35rem 0;
-  border-top: 1px solid var(--line);
-  cursor: pointer;
-  transition: background-color 0.12s ease;
-}
-
-.desktop-context-card .mini-row:first-of-type {
-  border-top: 0;
-}
-
-.desktop-context-card .mini-row .t {
-  color: var(--text-secondary);
-  width: 2.5rem;
-  flex: none;
-  font-variant-numeric: tabular-nums;
-  font-size: var(--text-2xs);
-}
-
-.desktop-context-card .mini-row .x {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text-primary);
-}
-
-.desktop-context-card .mini-icon {
-  width: 0.85rem;
-  height: 0.85rem;
-  flex-shrink: 0;
-}
-
-.desktop-context-card .inbox-shortcut-hint {
-  margin-top: 0.4rem;
-  font-size: var(--text-2xs);
-  color: var(--text-tertiary);
-  cursor: pointer;
-}
-
-.desktop-context-card .inbox-shortcut-hint .kbd {
-  padding: 0.1rem 0.3rem;
-  background: var(--bg-secondary);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xs);
-  font-family: inherit;
-  font-size: var(--text-2xs);
-}
-
-.desktop-context-card .chip {
-  padding: 0.1rem 0.35rem;
-  border-radius: var(--radius-xs);
-  font-size: 10px;
-  font-weight: 600;
-  flex: none;
-}
-.desktop-context-card .chip.orange { background: rgba(234, 88, 12, 0.12); color: #ea580c; }
-.desktop-context-card .chip.blue { background: var(--accent-soft); color: var(--accent-primary); }
-.desktop-context-card .chip.gray { background: var(--bg-secondary); color: var(--text-secondary); }
-.desktop-context-card .chip.red { background: rgba(239, 68, 68, 0.12); color: var(--color-error); }
-
-@media (max-width: 1080px) {
-  .desktop-right-sidebar {
-    display: none !important;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -163,39 +163,123 @@ fn set_secure_file_permissions(path: &Path, is_dir: bool) -> Result<(), &'static
     Ok(())
 }
 
+fn replace_file_atomically(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(tmp)?.sync_all()?;
+    std::fs::rename(tmp, dest)
+}
+
+fn write_vault_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.write(true).create_new(true).open(path)?;
+    set_secure_file_permissions(path, false).map_err(std::io::Error::other)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn publish_vault_file(dest: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = dest.with_added_extension("tmp");
+    if tmp.try_exists()? {
+        std::fs::remove_file(&tmp)?;
+    }
+    let result = write_vault_file(&tmp, bytes).and_then(|()| replace_file_atomically(&tmp, dest));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+fn generation_sequence(name: &str) -> Option<u64> {
+    let (sequence, nonce) = name.strip_prefix("gen-")?.split_once('-')?;
+    if sequence.len() < 6 || nonce.is_empty() || !nonce.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    sequence.parse().ok()
+}
+
 pub struct FileVaultSecretStore {
     vault_dir: PathBuf,
+    active_dir: PathBuf,
     master_key: [u8; 32],
 }
 
 impl FileVaultSecretStore {
+    fn lock_vault(root: &Path) -> Result<std::fs::File, &'static str> {
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(root.join(".vault_lock")).map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
+        file.lock().map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
+        Ok(file)
+    }
+
+    fn resolve_active(root: &Path) -> Result<PathBuf, &'static str> {
+        let mut has_pointer = false;
+        for pointer in [".vault_active_gen", ".vault_prev_gen"] {
+            let path = root.join(pointer);
+            if !path.try_exists().map_err(|_| "SECRET_STORE_UNAVAILABLE")? {
+                continue;
+            }
+            has_pointer = true;
+            let Ok(raw) = std::fs::read_to_string(path) else { continue };
+            let name = raw.trim();
+            let dir = if name == "." && pointer == ".vault_prev_gen" {
+                root.to_owned()
+            } else if generation_sequence(name).is_some() {
+                root.join(name)
+            } else {
+                continue;
+            };
+            if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                && dir.join(".vault_seed").symlink_metadata().is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+            {
+                return Ok(dir);
+            }
+        }
+        if has_pointer {
+            return Err("SECRET_SEED_CORRUPT");
+        }
+        Ok(root.to_owned())
+    }
+
+    fn lock_current(&self) -> Result<std::fs::File, &'static str> {
+        let lock = Self::lock_vault(&self.vault_dir)?;
+        if Self::resolve_active(&self.vault_dir)? != self.active_dir {
+            return Err("SECRET_STORE_STALE");
+        }
+        Ok(lock)
+    }
+
     pub fn open(data_dir: &Path) -> Result<Self, &'static str> {
         let vault_dir = data_dir.join("vault");
         std::fs::create_dir_all(&vault_dir).map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
         set_secure_file_permissions(&vault_dir, true)?;
-        let seed_path = vault_dir.join(".vault_seed");
-        let bak_seed_path = vault_dir.join(".vault_seed.bak");
-        if !seed_path.is_file() && bak_seed_path.is_file() {
-            std::fs::rename(&bak_seed_path, &seed_path).map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
-        }
-        let seed = if let Ok(bytes) = std::fs::read(&seed_path) {
-            if bytes.is_empty() {
-                return Err("SECRET_SEED_CORRUPT");
+        let _lock = Self::lock_vault(&vault_dir)?;
+        let _ = std::fs::remove_file(vault_dir.join(".vault_active_gen.tmp"));
+        let active_dir = Self::resolve_active(&vault_dir)?;
+        let seed_path = active_dir.join(".vault_seed");
+        let backup = vault_dir.join(".vault_seed.bak");
+        if active_dir == vault_dir && !seed_path.try_exists().map_err(|_| "SECRET_STORE_UNAVAILABLE")? {
+            if backup.is_file() {
+                std::fs::rename(backup, &seed_path).map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
+            } else {
+                for entry in std::fs::read_dir(&vault_dir).map_err(|_| "SECRET_STORE_UNAVAILABLE")? {
+                    let entry = entry.map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
+                    if entry.file_name().to_string_lossy().starts_with("gen-") || entry.path().extension().is_some_and(|ext| ext == "bin") {
+                        return Err("SECRET_SEED_CORRUPT");
+                    }
+                }
+                publish_vault_file(&seed_path, &generate_entropy_seed("master-seed"))
+                    .map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
             }
-            bytes
-        } else {
-            let generated = generate_entropy_seed("master-seed");
-            let tmp_seed = vault_dir.join(".vault_seed.tmp");
-            std::fs::write(&tmp_seed, &generated).map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
-            set_secure_file_permissions(&tmp_seed, false)?;
-            std::fs::rename(&tmp_seed, &seed_path).map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
-            generated
-        };
-        let master_key = derive_master_key(&seed);
-        Ok(Self {
-            vault_dir,
-            master_key,
-        })
+        }
+        let seed = std::fs::read(seed_path).map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
+        if seed.is_empty() {
+            return Err("SECRET_SEED_CORRUPT");
+        }
+        Ok(Self { vault_dir, active_dir, master_key: derive_master_key(&seed) })
     }
 
     fn slot_path(&self, slot: &str) -> PathBuf {
@@ -209,7 +293,7 @@ impl FileVaultSecretStore {
                 }
             })
             .collect();
-        self.vault_dir.join(format!("{safe}.bin"))
+        self.active_dir.join(format!("{safe}.bin"))
     }
 
     fn legacy_xor_transform(master_key: &[u8; 32], input: &[u8], slot: &str) -> Vec<u8> {
@@ -315,8 +399,18 @@ impl FileVaultSecretStore {
     /// Atomically rotate `.vault_seed` and re-encrypt all existing slots without losing any key.
     /// If any slot is corrupt before rotation, aborts cleanly without modifying the vault.
     pub fn rotate_master_seed(&mut self) -> Result<usize, &'static str> {
-        let mut decrypted_slots: Vec<(String, PathBuf, String)> = Vec::new();
-        for entry in std::fs::read_dir(&self.vault_dir).map_err(|_| "SECRET_STORE_UNAVAILABLE")? {
+        self.rotate_master_seed_with_hook(#[cfg(test)] None)
+    }
+
+    fn rotate_master_seed_with_hook(
+        &mut self,
+        #[cfg(test)] before_verify: Option<fn(&Path) -> Result<(), &'static str>>,
+    ) -> Result<usize, &'static str> {
+        const WRITE: &str = "VAULT_ROTATION_WRITE_FAILED";
+        const VERIFY: &str = "VAULT_ROTATION_VERIFICATION_FAILED";
+        let _lock = self.lock_current()?;
+        let mut decrypted_slots = Vec::new();
+        for entry in std::fs::read_dir(&self.active_dir).map_err(|_| "SECRET_STORE_UNAVAILABLE")? {
             let entry = entry.map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("bin") {
@@ -330,40 +424,73 @@ impl FileVaultSecretStore {
             let raw = std::fs::read(&path).map_err(|_| "VAULT_ROTATION_ABORTED_CORRUPT_SLOT")?;
             let plain = Self::decode_slot_bytes(&self.master_key, &stem, &raw)
                 .map_err(|_| "VAULT_ROTATION_ABORTED_CORRUPT_SLOT")?;
-            decrypted_slots.push((stem, path, plain));
+            decrypted_slots.push((stem, plain));
         }
 
-        let seed_path = self.vault_dir.join(".vault_seed");
-        let bak_seed_path = self.vault_dir.join(".vault_seed.bak");
-        std::fs::copy(&seed_path, &bak_seed_path).map_err(|_| "VAULT_ROTATION_BACKUP_FAILED")?;
-
-        let new_seed = generate_entropy_seed("rotated-master-seed");
-        let new_master_key = derive_master_key(&new_seed);
-
-        for (slot, path, plain) in &decrypted_slots {
-            let bak_slot = path.with_extension("bin.bak");
-            let _ = std::fs::copy(path, &bak_slot);
-            let encoded = Self::encode_v2_slot(&new_master_key, slot, plain.as_bytes());
-            let tmp_slot = path.with_extension("bin.tmp");
-            if std::fs::write(&tmp_slot, &encoded).is_err()
-                || set_secure_file_permissions(&tmp_slot, false).is_err()
-                || std::fs::rename(&tmp_slot, path).is_err()
-            {
-                let _ = std::fs::copy(&bak_seed_path, &seed_path);
-                return Err("VAULT_ROTATION_WRITE_FAILED");
+        let mut generations = Vec::new();
+        let mut sequence = 0;
+        for entry in std::fs::read_dir(&self.vault_dir).map_err(|_| WRITE)? {
+            let entry = entry.map_err(|_| WRITE)?;
+            if let Some(number) = generation_sequence(&entry.file_name().to_string_lossy()) {
+                sequence = sequence.max(number);
+                if entry.file_type().map_err(|_| WRITE)?.is_dir() {
+                    generations.push(entry.path());
+                }
             }
         }
-
-        let tmp_seed = self.vault_dir.join(".vault_seed.tmp");
-        std::fs::write(&tmp_seed, &new_seed).map_err(|_| "VAULT_ROTATION_WRITE_FAILED")?;
-        set_secure_file_permissions(&tmp_seed, false)?;
-        std::fs::rename(&tmp_seed, &seed_path).map_err(|_| "VAULT_ROTATION_WRITE_FAILED")?;
-        self.master_key = new_master_key;
-
-        for (_, path, _) in &decrypted_slots {
-            let _ = std::fs::remove_file(path.with_extension("bin.bak"));
+        let sequence = sequence.checked_add(1).ok_or(WRITE)?;
+        let nonce = generate_entropy_seed("generation");
+        let name = format!("gen-{sequence:06}-{}", String::from_utf8_lossy(&nonce[3..19]));
+        let next_dir = self.vault_dir.join(&name);
+        std::fs::create_dir(&next_dir).map_err(|_| WRITE)?;
+        let staged = (|| {
+            set_secure_file_permissions(&next_dir, true).map_err(|_| WRITE)?;
+            let seed = generate_entropy_seed("rotated-master-seed");
+            let key = derive_master_key(&seed);
+            let seed_path = next_dir.join(".vault_seed");
+            write_vault_file(&seed_path, &seed).map_err(|_| WRITE)?;
+            for (slot, plain) in &decrypted_slots {
+                let encoded = Self::encode_v2_slot(&key, slot, plain.as_bytes());
+                write_vault_file(&next_dir.join(format!("{slot}.bin")), &encoded).map_err(|_| WRITE)?;
+            }
+            #[cfg(test)]
+            if let Some(hook) = before_verify {
+                hook(&next_dir)?;
+            }
+            let verified = derive_master_key(&std::fs::read(seed_path).map_err(|_| VERIFY)?);
+            if verified != key {
+                return Err(VERIFY);
+            }
+            for (slot, plain) in &decrypted_slots {
+                let raw = std::fs::read(next_dir.join(format!("{slot}.bin"))).map_err(|_| VERIFY)?;
+                if !raw.starts_with(b"v2:") || Self::decode_slot_bytes(&verified, slot, &raw).as_ref() != Ok(plain) {
+                    return Err(VERIFY);
+                }
+            }
+            #[cfg(unix)]
+            std::fs::File::open(&next_dir).and_then(|dir| dir.sync_all()).map_err(|_| WRITE)?;
+            let previous = if self.active_dir == self.vault_dir {
+                "."
+            } else {
+                self.active_dir.file_name().and_then(|name| name.to_str()).ok_or(WRITE)?
+            };
+            publish_vault_file(&self.vault_dir.join(".vault_prev_gen"), previous.as_bytes()).map_err(|_| WRITE)?;
+            publish_vault_file(&self.vault_dir.join(".vault_active_gen"), name.as_bytes()).map_err(|_| WRITE)?;
+            Ok(key)
+        })();
+        self.master_key = staged.inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&next_dir);
+        })?;
+        let previous = std::mem::replace(&mut self.active_dir, next_dir);
+        #[cfg(unix)]
+        if std::fs::File::open(&self.vault_dir).and_then(|dir| dir.sync_all()).is_err() {
+            return Ok(decrypted_slots.len());
         }
-        let _ = std::fs::remove_file(&bak_seed_path);
+        for dir in generations {
+            if dir != previous {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
         Ok(decrypted_slots.len())
     }
 }
@@ -386,14 +513,12 @@ impl SecretStore for FileVaultSecretStore {
             .and_then(|s| s.to_str())
             .unwrap_or(slot);
         let encoded = Self::encode_v2_slot(&self.master_key, safe_slot, trimmed.as_bytes());
-        let tmp_path = path.with_extension("bin.tmp");
-        std::fs::write(&tmp_path, encoded).map_err(|_| "SECRET_SAVE_FAILED")?;
-        set_secure_file_permissions(&tmp_path, false)?;
-        std::fs::rename(&tmp_path, &path).map_err(|_| "SECRET_SAVE_FAILED")?;
-        Ok(())
+        let _lock = self.lock_current()?;
+        publish_vault_file(&path, &encoded).map_err(|_| "SECRET_SAVE_FAILED")
     }
 
     fn clear(&self, slot: &str) -> Result<(), &'static str> {
+        let _lock = self.lock_current()?;
         let path = self.slot_path(slot);
         match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -1149,10 +1274,10 @@ impl ModelHubRuntime {
         let token=if std::env::var("BOB_DSH_CREDENTIAL_CONNECTION").ok().as_deref()==Some(id){
             let source=std::env::var_os("BOB_DSH_CREDENTIAL_SOURCE").ok_or("SECRET_STORE_UNAVAILABLE")?;
             let vault_dir=PathBuf::from(source).join("vault");
-            let seed=std::fs::read(vault_dir.join(".vault_seed")).map_err(|_|"SECRET_STORE_UNAVAILABLE")?;
-            let mut hasher=Sha256::new();hasher.update(seed);hasher.update(b"bob-runtime-file-vault-v1");
-            let master_key:[u8;32]=hasher.finalize().into();
-            FileVaultSecretStore{vault_dir,master_key}.get(&remote_node_token_slot(id)).ok()
+            let active_dir = FileVaultSecretStore::resolve_active(&vault_dir)?;
+            let seed = std::fs::read(active_dir.join(".vault_seed")).map_err(|_| "SECRET_STORE_UNAVAILABLE")?;
+            let master_key = derive_master_key(&seed);
+            FileVaultSecretStore { vault_dir, active_dir, master_key }.get(&remote_node_token_slot(id)).ok()
         }else{self.secrets.get(&remote_node_token_slot(id)).ok()};
         let log_source=node["logPath"].as_str().map(PathBuf::from).or_else(||std::env::var_os("BOB_DSH_LOG_PATH").map(PathBuf::from));
         if token.is_none() && log_source.is_none() && dsh_transport::load_cached_cookie(&self.data_dir, url).is_none() {
@@ -3037,6 +3162,57 @@ fn extract_reply_text(protocol: &str, raw_json: &str) -> Result<String, &'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotate_master_seed_uses_versioned_generation_and_preserves_recovery_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = FileVaultSecretStore::open(temp.path()).unwrap();
+        let root = store.vault_dir.clone();
+        store.set("first", "old").unwrap();
+        store.set("first", "alpha").unwrap();
+        store.set("second", "beta").unwrap();
+        let flat_seed = std::fs::read(root.join(".vault_seed")).unwrap();
+        assert_eq!(store.rotate_master_seed(), Ok(2));
+        let first = store.active_dir.clone();
+        assert_eq!(store.rotate_master_seed(), Ok(2));
+        let second = store.active_dir.clone();
+        assert!(first.is_dir());
+        assert_eq!(store.rotate_master_seed(), Ok(2));
+        assert!(!first.exists());
+        assert!(second.is_dir());
+        assert_eq!(std::fs::read(root.join(".vault_seed")).unwrap(), flat_seed);
+        let reopened = FileVaultSecretStore::open(temp.path()).unwrap();
+        assert_eq!(reopened.active_dir, store.active_dir);
+        assert_eq!(reopened.get("first").unwrap(), "alpha");
+        assert_eq!(reopened.get("second").unwrap(), "beta");
+        std::fs::write(store.active_dir.join(".vault_seed"), []).unwrap();
+        let recovered = FileVaultSecretStore::open(temp.path()).unwrap();
+        assert_eq!(recovered.active_dir, second);
+        assert_eq!(recovered.get("second").unwrap(), "beta");
+        std::fs::write(root.join(".vault_prev_gen"), "../outside").unwrap();
+        assert!(FileVaultSecretStore::open(temp.path()).is_err());
+    }
+
+    #[test]
+    fn rotate_master_seed_aborts_cleanly_on_fault_before_pointer_swap() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = FileVaultSecretStore::open(temp.path()).unwrap();
+        store.set("first", "alpha").unwrap();
+        store.set("second", "beta").unwrap();
+        let result = store.rotate_master_seed_with_hook(Some(|dir| {
+            std::fs::write(dir.join("second.bin"), b"v2:broken").unwrap();
+            Ok(())
+        }));
+        assert_eq!(result, Err("VAULT_ROTATION_VERIFICATION_FAILED"));
+        assert!(!store.vault_dir.join(".vault_active_gen").exists());
+        assert!(!std::fs::read_dir(&store.vault_dir).unwrap().any(|entry| {
+            entry.unwrap().file_name().to_string_lossy().starts_with("gen-")
+        }));
+        let reopened = FileVaultSecretStore::open(temp.path()).unwrap();
+        assert_eq!(reopened.master_key, store.master_key);
+        assert_eq!(reopened.get("first").unwrap(), "alpha");
+        assert_eq!(reopened.get("second").unwrap(), "beta");
+    }
 
     #[test]
     fn subscription_quotas_do_not_fabricate_data() {

@@ -153,5 +153,7 @@ test('orchestration i18n keys exist symmetrically and ActionCard supports orches
   assert.ok(cardVue.includes('orch-followup-input'));
   assert.ok(cardVue.includes('orch-artifacts'));
   const dirVue = fs.readFileSync(path.join(appRoot, 'src/components/ConversationDirectory.vue'), 'utf8');
-  assert.ok(dirVue.includes('seenUids'), 'ConversationDirectory must deduplicate remote sessions by uid');
+  const dirComposable = fs.readFileSync(path.join(appRoot, 'src/composables/useConversationDirectory.mjs'), 'utf8');
+  assert.ok(dirVue.includes('useConversationDirectory'), 'ConversationDirectory must use useConversationDirectory');
+  assert.ok(dirComposable.includes('seenUids'), 'useConversationDirectory must deduplicate remote sessions by uid');
 });

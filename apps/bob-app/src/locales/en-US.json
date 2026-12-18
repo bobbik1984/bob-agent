@@ -1603,5 +1603,8 @@
   "ux2SwitcherTabDirectory": "Nodes",
   "ux2SwitcherActionError": "Action failed; please try again.",
   "ux2BrowseRemoteSessions": "Browse sessions on {count} remote node(s)...",
-  "ux2WorkMoveFailed": "Could not move session; restored original project."
+  "ux2WorkMoveFailed": "Could not move session; restored original project.",
+  "manageProjects": "Manage Projects",
+  "projectDetail": "Details",
+  "closeProjectDetail": "Close project details"
 }

@@ -2,13 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
-import {deviceGroups} from '../src/device-paths.mjs';
-import {createReadingCache,readingKey,singleFlight} from '../src/reading-cache.mjs';
-const source=readFileSync(new URL('../src/components/ConversationDirectory.vue',import.meta.url),'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*;\r?\n/gm,'');
+import { deviceGroups, deviceFilterKeys } from '../src/device-paths.mjs';
+import { createReadingCache, readingKey, singleFlight } from '../src/reading-cache.mjs';
+import {
+  activeProjects,
+  directoryAssociation,
+  projectDirectorySnapshot,
+  TEST_ARCHIVE_PROJECT_ID,
+} from '../src/conversation-directory.mjs';
+import { isRecentProject } from '../src/recent-projects.mjs';
+const rawSource = readFileSync(new URL('../src/composables/useConversationDirectory.mjs', import.meta.url), 'utf8')
+  .replace(/^import[\s\S]*?from\s+['"][^'"]+['"];\r?\n/gm, '')
+  .replace('export function useConversationDirectory(props)', 'function useConversationDirectory(props)');
+const source = rawSource + ';const { refresh, remote, failures, loading, settledCount, totalCount } = useConversationDirectory(defineProps());';
 test('real directory component shows persisted list while refreshing and preserves it on failure',async()=>{
  const cache=createReadingCache({storage:null}),node={id:'node',baseUrl:'https://example.invalid',enabled:true};
  await cache.put(readingKey(node.id,'directory',node.baseUrl),[{id:'old',title:'cached',updated_at:1}]);
- let resolve,reject,resolveLinks;let firstLinks=true;const ctx={setInterval:()=>0,clearInterval:()=>{},deviceGroups,pathState:()=>'unverified',checkPath:(n,bridge)=>bridge.dshList(n.id),readingCache:cache,readingKey,singleFlight,defineProps:()=>({nodes:[node],catalog:{},search:'',mode:'project'}),defineEmits:()=>()=>{},useI18n:()=>({t:x=>x}),ref:value=>({value}),watch:()=>{},onUnmounted:()=>{},computed:fn=>({get value(){return fn()}}),label:n=>n.id,directoryGroups:()=>[],kernelBridge:{projectLinks:()=>{if(!firstLinks)return Promise.resolve({links:[]});firstLinks=false;return new Promise(r=>{resolveLinks=r})},dshList:()=>new Promise((r,j)=>{resolve=r;reject=j})}};
+ let resolve,reject,resolveLinks;let firstLinks=true;const ctx={setInterval:()=>0,clearInterval:()=>{},deviceGroups,deviceFilterKeys,activeProjects,directoryAssociation,projectDirectorySnapshot,TEST_ARCHIVE_PROJECT_ID,isRecentProject,pathState:()=>'unverified',checkPath:(n,bridge)=>bridge.dshList(n.id),readingCache:cache,readingKey,singleFlight,defineProps:()=>({nodes:[node],catalog:{},search:'',mode:'project'}),defineEmits:()=>()=>{},useI18n:()=>({t:x=>x}),ref:value=>({value}),watch:()=>{},onUnmounted:()=>{},computed:fn=>({get value(){return fn()}}),label:n=>n.id,directoryGroups:()=>[],kernelBridge:{projectLinks:()=>{if(!firstLinks)return Promise.resolve({links:[]});firstLinks=false;return new Promise(r=>{resolveLinks=r})},dshList:()=>new Promise((r,j)=>{resolve=r;reject=j})}};
  vm.createContext(ctx);vm.runInContext(source+';globalThis.actions={refresh,remote,failures,loading};',ctx);
  const pending=ctx.actions.refresh();await new Promise(r=>setImmediate(r));assert.equal(ctx.actions.remote.value.length,0);
  resolveLinks({links:[]});await new Promise(r=>setImmediate(r));
@@ -27,7 +37,8 @@ test('progressive directory refresh renders fast node immediately without waitin
  const slowNode={id:'slow',baseUrl:'https://slow.example.invalid',enabled:true};
  const resolvers=new Map(), rejectors=new Map(), readable=new Set();
  const ctx={
-  setInterval:()=>0,clearInterval:()=>{},deviceGroups,
+  setInterval:()=>0,clearInterval:()=>{},deviceGroups,deviceFilterKeys,
+  activeProjects,directoryAssociation,projectDirectorySnapshot,TEST_ARCHIVE_PROJECT_ID,isRecentProject,
   pathState:n=>readable.has(n.id)?'readable':'unverified',
   checkPath:async(n,bridge)=>{const rows=await bridge.dshList(n.id);readable.add(n.id);return rows;},
   readingCache:cache,readingKey,singleFlight,

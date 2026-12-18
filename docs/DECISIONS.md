@@ -374,3 +374,12 @@
 - **2026-12-16 · 设计采纳。** 依据 Bob 三层蓝图的两轮评审与用户确认。工程分工采用内核、应用、扩展，保留 BOB-D-015 的用户层级。沿用 BOB-D-014 的单一入口体验，文件收件不沿用文字 Spark 存储与默认分拣链路。
 - **选择理由。** 通用收集内容可能进入模型、知识检索和设备同步。故拒绝直接复用该数据路径，也不以单一地域等级推断授权。收件来源和物理副本分别建模，以免去重吞掉来源。全文检索不足以覆盖中文组合查询。
 - **大文件取舍。** 外部原件复制和核验优先。受管同卷大包提供显式无覆盖移动，减少双份空间开销。接受移动不能自行产生历史副本的限制。具体边界见[架构](ARCHITECTURE.md#file-intake)与[文件契约](wiki/file-intake.md)。
+
+## BOB-D-023 — Target IA 收敛：两端五栏同构、统一目录投影与反回退门禁
+
+- **2026-12-18 · 审计采纳。** 桌面左轨与移动底栏固定为 chat 对话、schedule 今天、inbox 收集箱、knowledge 知识、settings 设置/我的。取消独立工作（work）栏与 SessionSwitcherPopover 悬浮切换器，避免同一会话存在多套入口和筛选结果。
+- 项目组负责新建与详情入口；项目拖拽改绑、待办统计与在线工作详情归入限定范围的 WorkView 弹层，不再占一级导航。
+- 桌面可折叠常驻左栏 NavigationDrawer（:docked="true"）和移动滑出抽屉（:docked="false"）共用 useConversationDirectory()；isLegacyConv 历史默认折叠，isTestBucket 测试桶隔离。
+- 顶栏左侧 topbar-nav-toggle 只切换目录，中间只读会话名或页名，去掉 Agent ∨ 和重复的会话列表按钮；右侧依次为远端会话专属配置、设备状态和更多菜单。
+- JarvisOrb 仅用于主助理欢迎区及状态/审批指示；移除 .topbar-orb-home，明确经目录置顶行「Agent · 主对话」返回，不靠重复点击对话栏。
+- 强制执行 tests/ia-and-orphan-gate.test.mjs：两端导航同序、目录投影相同、从 src/main.js 出发的静态及动态导入图中零孤儿。

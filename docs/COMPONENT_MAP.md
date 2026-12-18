@@ -30,7 +30,7 @@
 | 纯 Rust CDP 浏览器引擎 | `crates/bob-browser/src/*`、`crates/bob-node/src/browser_ws.rs` | 精简 AXTree 穿透 iframe/Shadow DOM、密码/验证码零入模拦截、`/api/ws/browser-takeover` 双向 WebSocket 与 CSWSH `Origin` 防护 |
 | 网关、开箱、推送、额度与多参谋长总线 | `crates/bob-node/src/{jarvis.rs, onboarding.rs, push_channels.rs, quota_sync.rs, chief_service.rs, bot_access.rs, todo_service.rs, project_service.rs}` | `/api/jarvis/v1/stream` 逐字 SSE、CSPRNG 6 位开箱配对、VAPID Web Push / 微信桥、周额度自动打点、`/api/bot/v1/mcp` 无状态多参谋长平权派单与待办 CAS |
 | 原生多 Harness 探测、权限预设与策略 | `crates/bob-runtime/src/{harness_auth.rs, agy_directory.rs, agy_index_probe.py, tool_inventory.rs, tool_policy.rs}` | 五动作统一探测与持久接口、L3 会话 `read_only` / `workspace_auto` / `full_auto` + 灾难命令硬拦截、跨节点工具启停策略与 `bob-node qr` 紧凑二维码 |
-| 客户端安全锁与 Jarvis / 收集箱 UI | `apps/bob-app/src/components/{JarvisOrb.vue, ActionCard.vue, JarvisWidgetGrid.vue, FeatureWidgetFrame.vue, FeatureTrialBanner.vue, VirtualBrowserModal.vue, SiteSessionVault.vue, ArtifactRevisionReview.vue, OnboardingWizard.vue, MobileSecurityGate.vue}`、`apps/bob-app/src/views/InboxView.vue`、`apps/bob-app/src-tauri/src/security_lock.rs` | 流体水滴球、结构化审批卡、小组件网格、3 分钟沙箱试用、虚拟浏览器接管、`V1→V2` 批注对照、开箱向导、Android 可选生物安全锁、收集箱手动建项与推送通知（[approval-notifications.mjs](../apps/bob-app/src/approval-notifications.mjs)） |
+| 客户端安全锁与 Jarvis / 收集箱 UI | `apps/bob-app/src/components/{JarvisOrb.vue, ActionCard.vue, JarvisWidgetGrid.vue, FeatureWidgetFrame.vue, FeatureTrialBanner.vue, VirtualBrowserModal.vue, SiteSessionVault.vue, ArtifactRevisionReview.vue, MobileSecurityGate.vue}`、`apps/bob-app/src/views/InboxView.vue`、`apps/bob-app/src-tauri/src/security_lock.rs` | 流体水滴球、结构化审批卡、小组件网格、3 分钟沙箱试用、虚拟浏览器接管、`V1→V2` 批注对照、Android 可选生物安全锁、收集箱手动建项与推送通知（[approval-notifications.mjs](../apps/bob-app/src/approval-notifications.mjs)） |
 | 单 VPS 部署模板 | `deploy/{Dockerfile, docker-compose.yml, Caddyfile.example}`、`scripts/deploy-vps-oneclick.sh` | 含 `fonts-noto-cjk` 与 Chromium 容器模板（`WP-E3` 将升级为多架构预编译镜像与交互式向导） |
 
 ## 2 旧 App（`bob-agent/`，Tauri v2 + Vue 3，0.9.30）
@@ -198,12 +198,12 @@ F2/F5：`crates/bob-runtime/src/dsh_session.rs`负责原生身份/历史投影�
 - `apps/bob-app/src/composables/usePersonalOps.mjs` · `useChatSession.mjs` · `useModelHub.mjs`：主助理一键恢复（`resumeLastWorkSession`）、`captureQuickTodoFromComposer` / `undoQuickTodoFromComposer`（显式前缀无条件消费 + `draftMutationEpoch` 草稿竞态与防复活持久化）及 `send({ directText })` 起步提示隔离。
 - `apps/bob-app/src/App.vue` · `components/PrimaryChatPane.vue`：主助理桌面工作区侧栏默认折叠与顶栏切换、恢复横幅、底部「记待办」按钮（带附件禁用）与即时撤销回执、静默待办统计及起步芯片。
 
-### WP-UX2 无边框桌面外壳、悬浮会话切换与单列项目工作区
+### WP-UX2 无边框桌面外壳、统一目录与项目弹层（BOB-D-023）
 
 - `apps/bob-app/src-tauri/tauri.conf.json` · `capabilities/default.json` · `src/lib.rs`：启用桌面 `decorations: false` + `shadow: true`（保留默认原生 `dragDropEnabled`）及窗口控制权限，新增 `app_conversation_move` Tauri 命令。
 - `crates/bob-kernel/src/catalog.rs` · `crates/bob-node/src/lib.rs`：新增 `move_conversation_to_project` 与 RPC `"app_conversation_move"`，事务内更新会话所属项目并拒绝对 `assistant:*` 或非法目标 ID 操作。
 - `apps/bob-app/src/desktop-window-controls.mjs` · `components/DesktopWindowControls.vue` · `components/DesktopWelcomeOverlay.vue`：桌面端自绘三键与顶栏拖拽（模块级引用计数维护 `is-desktop-frameless`）及严格核验保存确认的 2 步桌面欢迎流。
-- `apps/bob-app/src/components/SessionSwitcherPopover.vue` · `views/WorkView.vue`：顶栏标题触发的悬浮会话切换器（含快速列表重命名/删除及内嵌 `ConversationDirectory` 远端节点发现），以及单列手风琴展开 + Pointer Events 跨项目拖拽/一键改绑工作区。
+- `apps/bob-app/src/navigation-ia.mjs` → `App.vue` 双端五栏；`components/NavigationDrawer.vue` → `ConversationDirectory.vue` → `composables/useConversationDirectory.mjs` 与 `conversation-directory.mjs` 共用目录投影。`views/WorkView.vue` 提供项目详情、指针拖拽/下拉改绑及设置嵌入。门禁：`apps/bob-app/tests/ia-and-orphan-gate.test.mjs`。
 
 <a id="file-intake-map"></a>
 

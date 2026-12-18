@@ -11,7 +11,7 @@
 |---|---|---|
 | **BP0–BP3 / S0–S4 统一内核与常开节点** | `bob-kernel` + `bob-transport` + `bob-runtime` + `bob-node` 单一 Rust 内核；SQLite 迁移 `0001`–`0014`、Outbox 懒式发送/对账、Web 与 Tauri 桌面/Android 共用前端；常开 `bob-online` 服务部署及只读幂等导入 | [S0–S4 验证报告](evidence/2026-10-31-s0-s4-bob-online-verification.md)；跨公网真机重连与旧系统 BP5 退役仍待确认 |
 | **BOB-D-015（`WP-J1`～`WP-J6`）Jarvis 主助理与自扩展** | `BobNativeHarness` SSE 流式 ReAct + `$10`/月上限 + `BobToolBus`；水滴 `<JarvisOrb />` + `<JarvisWidgetGrid />`；无 Node 3 分钟试用沙箱小组件（5 版回退）；Routine/待批草稿/五阶段做梦/晨报/VAPID Web Push；`bob-browser` CDP `<VirtualBrowserModal />`；PC 获准目录工具与 `V1→V2` `<ArtifactRevisionReview />` | [WP-J1～WP-J6 验证回执](evidence/2026-11-11-wp-j1-j6-jarvis-convergence-verification.md)；常驻节点真实办公站点接管与真机终验并入 `WP-E1` |
-| **WP-E1 本地底座（`WP-E1.1`～`E1.6`）** | `Resident Clerk + Async Worker` 快慢双模分流 + `StepLedger`；10 家模型预设对齐；CSPRNG 6 位初始配对码 + `<OnboardingWizard />`（已有网关外部认证节点保留原密码直登）；UTC+8 ISO 日期解析与防三年偏移门禁；同会话有界续聊、CAS `schedule_update`、失败幂等回告与个人事务自动刷新 | [WP-E1 验证回执](evidence/2026-11-14-wp-e1-systemic-evolution-verification.md)、[主助理连续性证据](evidence/2026-11-17-main-agent-continuity.md)；浏览器视觉细节与真机 APK 用户验收待执行 |
+| **WP-E1 本地底座（`WP-E1.1`～`E1.6`）** | `Resident Clerk + Async Worker` 快慢双模分流 + `StepLedger`；10 家模型预设对齐；CSPRNG 6 位初始配对码（已有网关外部认证节点保留原密码直登）；UTC+8 ISO 日期解析与防三年偏移门禁；同会话有界续聊、CAS `schedule_update`、失败幂等回告与个人事务自动刷新 | [WP-E1 验证回执](evidence/2026-11-14-wp-e1-systemic-evolution-verification.md)、[主助理连续性证据](evidence/2026-11-17-main-agent-continuity.md)；浏览器视觉细节与真机 APK 用户验收待执行 |
 | **WP-E1-M 长期记忆与多问题覆盖** | 近期 24 条消息窗口、带来源/作用域（`conversation`/`project`/`global`）持久记忆、CAS 纠正与事务内遗忘边界、16 条新消息阶段摘要游标、相关历史自动召回、逐问题持久化清单与受限补核对、审批期间遗忘失效；258 项回归与 Gemini/DeepSeek 真实对话验证通过 | [长期连续性证据](evidence/2026-11-17-assistant-memory.md)；本轮未打包 APK，浏览器/手机用户终验、离线副本同步、专门编辑 UI 与逐行增量索引待补 |
 | **BOB-D-017（`WP-C1`）去 `X1C` 远程底座与多参谋长总线** | `~/work` 七分区与 `chief_briefing.py` 跨节点脱敏态势聚合（无 `X1C` 在线依赖）；`chief_service.rs` 扩展 `bob_briefing` / `bob_order_submit` / `bob_orders` 并入 Jarvis `pending_approval` 统一审批；`bob-node qr` 紧凑终端二维码、Android 可选生物安全锁、独立语义日期待办、日历三天视图/拖动改期、L3 工人会话默认 `full_auto` + 灾难命令硬拦截 | 已合入主干并通过后端单测与线上回读；手机端待办/日历与外部消费端全流程复验待补 |
 | **正式项目 SSOT 与 `/opt/*` 后台隔离（`7978e2e`）** | `project_registry.rs` 对接 `project_registry.yaml` SSOT（区分 `bob-agent` 与独立原型库 `bob-bot`）；禁止 AI 自动创建非正式桶；收集箱下拉过滤 `proj-default` 与非正式项目并新增「+ 手动输入新项目...」；过滤 `/opt/*` 非 Bob 启动后台进程（`bob_project: false`，如 `Quant Bot`）；测试会话归入 `__bob_test_archive__`，探索/历史导入默认折叠 | 189 项 `bob-runtime`、6 项 `agy_index_probe`、270 项前端单测全绿并已发布；手机端零对话/归档同步待随下次发包复验 |
@@ -85,9 +85,10 @@
 ## 3. 后续系统性进化波次（`WP-UX1` → `BOB-D-016`：`WP-E2` → `WP-E3` → `WP-E4`）
 
 0. **`WP-UX1` · 主 Agent 首屏极简入口与自然语言直录待办**（**已完成离线代码实现与 326 项前端测试，待实机交互试用**：[离线验收证据](evidence/2026-12-17-wp-ux1-assistant-home-entry.md)）：
-   - 将打开 Bob 后的默认首屏收拢为直接面向主助理的自然语言交互入口（靠近极简助手直达体验），桌面端主助理默认折叠左右工作区边栏（可按需顶栏切换，切换至工程/远端会话自动展开），支持一句自然语言/想法即时落盘为待办及一键撤销。
+   - 将打开 Bob 后的默认首屏收拢为直接面向主助理的自然语言交互入口（靠近极简助手直达体验），桌面端主助理默认折叠左侧目录（顶栏可切换），支持一句自然语言/想法即时落盘为待办及一键撤销。
    - 不与 `WP-U1` 私有文件数据库自动耦合；独立完成 Codex 只读审查闭环，桌面/移动端 WebView 点击体感待与 `WP-U1` 合并试用。
-   - **延伸 `WP-UX2` · 无边框桌面外壳、悬浮会话切换与单列可拖拽项目工作区**（**已完成离线实现、Rust/Node 测试及 Codex 审查闭环**：[离线验收证据](evidence/2026-12-17-wp-ux2-desktop-shell-and-projects.md)）：桌面无边框一体化顶栏 + 2 步桌面欢迎流、顶栏标题悬浮 `<SessionSwitcherPopover />`（含重命名/删除与远端节点发现）、单列手风琴 `WorkView` 与跨项目指针拖拽/下拉改绑（`move_conversation_to_project`）。
+   - **WP-UX2**：[历史离线证据](evidence/2026-12-17-wp-ux2-desktop-shell-and-projects.md)。保留无边框窗口、两步欢迎流和项目拖拽改绑，导航由 BOB-D-023 取代。
+   - **Wave 1B/1C（BOB-D-023，2026-12-18）**：双端五栏、统一目录、只读标题与项目详情弹层；清理孤儿模块。验收：`ia-and-orphan-gate.test.mjs` 校验导航、混合目录隔离及入口可达性，另跑前端回归和构建；不含部署、真机或用户验收。
 1. **`WP-E2` 白领办公文档深度处理与高频 IM 触达**（依赖 `WP-E1` 稳定）：
    - `crates/bob-runtime/src/doc_tools.rs`：纯 Rust 解析 **`.pdf` / `.xlsx` / `.docx` / `.csv`** 并生成格式化 `.xlsx` / `.md` / HTML 报告（零外部 Office/Python/Node 依赖），结果入 `ArtifactVersion` 直通 `<ArtifactRevisionReview />` 做 `V1→V2` 批注修订。
    - `crates/bob-node/src/channels/`：基于 `Source / Trigger / Thread / Outbox` 幂等模型落地标准化 **`ChannelAdapter`**（飞书 / Telegram / 官方微信桥增强），IM 内严禁明文收发网站密码或验证码。

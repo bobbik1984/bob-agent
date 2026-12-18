@@ -827,6 +827,31 @@ fn update_or_save_assistant_reply(
 // HTTP SSE Stream Handler
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
+struct StreamState {
+    stream_broken: bool,
+    terminal_emitted: bool,
+    approval_sent: bool,
+}
+
+impl StreamState {
+    fn write_event(&mut self, stream: &mut impl Write, wire: &Value) {
+        if self.stream_broken || self.terminal_emitted {
+            return;
+        }
+        let payload = format!("data: {wire}\n\n");
+        if stream.write_all(payload.as_bytes()).and_then(|()| stream.flush()).is_err() {
+            self.stream_broken = true;
+            return;
+        }
+        match wire["type"].as_str() {
+            Some("approval_required" | "approval_request") => self.approval_sent = true,
+            Some("done" | "error" | "cancelled" | "suspended") => self.terminal_emitted = true,
+            _ => (),
+        }
+    }
+}
+
 pub fn handle_http_stream(
     mut stream: TcpStream,
     state: &Arc<Mutex<NodeContext>>,
@@ -836,15 +861,10 @@ pub fn handle_http_stream(
     if stream.write_all(sse_headers.as_bytes()).is_err() {
         return;
     }
-    let _ = stream.flush();
-
-    let write_event = |stream: &mut TcpStream, val: &Value| -> bool {
-        let payload = format!("data: {}\n\n", serde_json::to_string(val).unwrap_or_default());
-        if stream.write_all(payload.as_bytes()).is_err() {
-            return false;
-        }
-        stream.flush().is_ok()
-    };
+    if stream.flush().is_err() {
+        return;
+    }
+    let mut events = StreamState::default();
 
     let args = parsed_body.get("args").unwrap_or(parsed_body);
     let at = now_millis();
@@ -859,7 +879,7 @@ pub fn handle_http_stream(
                 },
                 None,
             );
-            let _ = write_event(&mut stream, &err_wire);
+            events.write_event(&mut stream, &err_wire);
             return;
         }
     };
@@ -873,7 +893,7 @@ pub fn handle_http_stream(
                 },
                 None,
             );
-            let _ = write_event(&mut stream, &err_wire);
+            events.write_event(&mut stream, &err_wire);
             return;
         }
     }
@@ -889,7 +909,7 @@ pub fn handle_http_stream(
                     },
                     None,
                 );
-                let _ = write_event(&mut stream, &err_wire);
+                events.write_event(&mut stream, &err_wire);
                 return;
             }
         };
@@ -903,7 +923,7 @@ pub fn handle_http_stream(
                     },
                     None,
                 );
-                let _ = write_event(&mut stream, &err_wire);
+                events.write_event(&mut stream, &err_wire);
                 return;
             }
         };
@@ -948,7 +968,7 @@ pub fn handle_http_stream(
 
     if let Some((task_id, queued_count, ack_text)) = active_worker {
         let reply_message_id = format!("direct-reply:{execution_id}");
-        let _ = write_event(
+        events.write_event(
             &mut stream,
             &event_to_wire_json(
                 &JarvisStreamEvent::Mood {
@@ -957,7 +977,7 @@ pub fn handle_http_stream(
                 Some(&reply_message_id),
             ),
         );
-        let _ = write_event(
+        events.write_event(
             &mut stream,
             &event_to_wire_json(
                 &JarvisStreamEvent::TextDelta {
@@ -966,7 +986,7 @@ pub fn handle_http_stream(
                 Some(&reply_message_id),
             ),
         );
-        let _ = write_event(
+        events.write_event(
             &mut stream,
             &event_to_wire_json(
                 &JarvisStreamEvent::FollowupBatched {
@@ -976,7 +996,7 @@ pub fn handle_http_stream(
                 Some(&reply_message_id),
             ),
         );
-        let _ = write_event(
+        events.write_event(
             &mut stream,
             &event_to_wire_json(
                 &JarvisStreamEvent::Mood {
@@ -985,7 +1005,7 @@ pub fn handle_http_stream(
                 Some(&reply_message_id),
             ),
         );
-        let _ = write_event(
+        events.write_event(
             &mut stream,
             &event_to_wire_json(
                 &JarvisStreamEvent::Done {
@@ -1015,7 +1035,7 @@ pub fn handle_http_stream(
                     },
                     None,
                 );
-                let _ = write_event(&mut stream, &err_wire);
+                events.write_event(&mut stream, &err_wire);
                 return;
             }
         };
@@ -1030,7 +1050,7 @@ pub fn handle_http_stream(
                     },
                     None,
                 );
-                let _ = write_event(&mut stream, &err_wire);
+                events.write_event(&mut stream, &err_wire);
                 if let Ok(mut guard) = state.lock() {
                     let _ = guard.app.finish_direct_execution(
                         &execution_id,
@@ -1054,7 +1074,7 @@ pub fn handle_http_stream(
                     },
                     None,
                 );
-                let _ = write_event(&mut stream, &err_wire);
+                events.write_event(&mut stream, &err_wire);
                 if let Ok(mut guard) = state.lock() {
                     let _ = guard.app.finish_direct_execution(
                         &execution_id,
@@ -1075,6 +1095,7 @@ pub fn handle_http_stream(
     let mut captured_usage = TurnUsageSummary::default();
     let mut dispatched_workers: Vec<DispatchedWorkerSpec> = Vec::new();
     let mut deferred_done_wire: Option<Value> = None;
+    let mut error_code = None;
     let mut last_approval_wire: Option<Value> = None;
 
     let run_res = harness.run_turn_for_request(&conv_id, &user_text, Some(&req_id), &mut |evt| {
@@ -1105,8 +1126,12 @@ pub fn handle_http_stream(
             deferred_done_wire = Some(event_to_wire_json(&evt, Some(&reply_msg_clone)));
             return;
         }
+        if let JarvisStreamEvent::Error { code, .. } = evt {
+            error_code = Some(code);
+            return;
+        }
         let wire = event_to_wire_json(&evt, Some(&reply_msg_clone));
-        let _ = write_event(&mut stream, &wire);
+        events.write_event(&mut stream, &wire);
     });
 
     let model_id = harness.profile.model_id.clone();
@@ -1114,7 +1139,7 @@ pub fn handle_http_stream(
     drop(harness);
     let _ = std::fs::remove_dir_all(&dummy_dir);
 
-    if let Some(suspended) = suspended {
+    if let Some(suspended) = suspended.filter(|_| run_res.is_ok()) {
         let mut st = load_suspended_turns(&data_dir);
         st.turns.insert(
             suspended.approval_id.clone(),
@@ -1144,6 +1169,9 @@ pub fn handle_http_stream(
                 now_millis(),
             );
         }
+        if !events.approval_sent {
+            events.write_event(&mut stream, &json!({"type": "suspended", "request_id": req_id}));
+        }
         return;
     }
 
@@ -1154,6 +1182,16 @@ pub fn handle_http_stream(
             } else {
                 captured_full_text
             };
+            let done_wire = deferred_done_wire.unwrap_or_else(|| {
+                event_to_wire_json(
+                    &JarvisStreamEvent::Done {
+                        conversation_id: conv_id.clone(),
+                        full_text: text_to_save.clone(),
+                        usage: captured_usage.clone(),
+                    },
+                    Some(&reply_message_id),
+                )
+            });
             if let Ok(mut guard) = state.lock() {
                 let _ = guard.app.finish_direct_execution(
                     &execution_id,
@@ -1179,11 +1217,14 @@ pub fn handle_http_stream(
                     );
                 }
             }
-            if let Some(done_wire) = deferred_done_wire {
-                let _ = write_event(&mut stream, &done_wire);
-            }
+            events.write_event(&mut stream, &done_wire);
         }
         Err(e) => {
+            let mut wire = json!({"type": "error", "error": e, "message": e, "request_id": req_id});
+            if let Some(code) = error_code {
+                wire["code"] = json!(code);
+            }
+            events.write_event(&mut stream, &wire);
             if let Ok(mut guard) = state.lock() {
                 let _ = guard.app.finish_direct_execution(
                     &execution_id,
@@ -2465,6 +2506,24 @@ mod tests {
     use bob_runtime::SecretStore;
     use std::io::{BufRead, BufReader, Read};
     use std::net::{SocketAddr, TcpListener};
+
+    #[test]
+    fn jarvis_stream_tracks_approval_terminal_and_broken_writes() {
+        for terminal in ["done", "error", "suspended"] {
+            let mut events = StreamState::default();
+            let mut output = Vec::new();
+            events.write_event(&mut output, &json!({"type": "approval_required"}));
+            assert!(events.approval_sent && !events.terminal_emitted);
+            events.write_event(&mut output, &json!({"type": terminal}));
+            assert!(events.terminal_emitted);
+            let length = output.len();
+            events.write_event(&mut output, &json!({"type": "done"}));
+            assert_eq!(output.len(), length);
+        }
+        let mut events = StreamState::default();
+        events.write_event(&mut &mut [][..], &json!({"type": "done"}));
+        assert!(events.stream_broken && !events.terminal_emitted);
+    }
 
     fn drain_http_request(stream: &mut TcpStream) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
