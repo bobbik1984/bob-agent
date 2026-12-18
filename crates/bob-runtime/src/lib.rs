@@ -583,12 +583,19 @@ impl ModelHubRuntime {
             return false;
         };
         let mut registry = self.load_or_init_registry();
-        let hub = self.load_hub_state();
-        let preserved = collect_preserved_model_ids(&hub);
-        if apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved) {
-            return self.save_registry(&registry).is_ok();
+        let mut hub = self.load_hub_state();
+        let hub_changed = migrate_retired_alias_active_roles(&mut hub, &catalog);
+        if hub_changed {
+            let _ = self.save_hub_state(&hub);
         }
-        false
+        let preserved = collect_preserved_model_ids(&hub);
+        let reg_changed = if apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved)
+        {
+            self.save_registry(&registry).is_ok()
+        } else {
+            false
+        };
+        reg_changed || hub_changed
     }
 
     pub fn load_hub_state(&self) -> Value {
@@ -1619,8 +1626,13 @@ impl ModelHubRuntime {
 
         let mut any_updated = false;
         let mut hub_updated = false;
-        let preserved_ids = collect_preserved_model_ids(&hub);
         let catalog_opt = fetch_curated_catalog();
+        if let Some(ref catalog) = catalog_opt {
+            if migrate_retired_alias_active_roles(&mut hub, catalog) {
+                hub_updated = true;
+            }
+        }
+        let preserved_ids = collect_preserved_model_ids(&hub);
         if let Some(ref catalog) = catalog_opt {
             if apply_curated_catalog_to_registry(&mut registry, catalog, &preserved_ids) {
                 any_updated = true;
@@ -2278,6 +2290,51 @@ pub fn normalize_model_id_for_provider(reg_pid: &str, mid: &str) -> String {
     }
 }
 
+pub fn migrate_retired_alias_active_roles(hub: &mut Value, catalog: &Value) -> bool {
+    let Some(roles_obj) = hub.get_mut("activeRoles").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut updates: Vec<(String, String)> = Vec::new();
+    for (role, val) in roles_obj.iter() {
+        let Some(spec) = val.as_str().map(str::trim) else {
+            continue;
+        };
+        let Some((pid_raw, mid_raw)) = spec.split_once("::") else {
+            continue;
+        };
+        let reg_pid = pid_raw.trim();
+        let raw_mid = mid_raw.trim();
+        let lower_raw = raw_mid.to_ascii_lowercase();
+        let is_retired_alias = lower_raw.ends_with("-latest")
+            || lower_raw.starts_with("models/")
+            || lower_raw == "deepseek-v4.1-flash-1017";
+        if !is_retired_alias {
+            continue;
+        }
+        let Some(cat_pid) = registry_to_catalog_provider_id(reg_pid) else {
+            continue;
+        };
+        let clean_mid = normalize_model_id_for_provider(reg_pid, raw_mid);
+        let Some(newer) = catalog_replaces_target(catalog, cat_pid, &clean_mid) else {
+            continue;
+        };
+        let curated_ids = curated_model_ids_for_provider(catalog, reg_pid);
+        if curated_ids.iter().any(|id| id == &newer) {
+            let next_spec = format!("{reg_pid}::{newer}");
+            if next_spec != spec {
+                updates.push((role.clone(), next_spec));
+            }
+        }
+    }
+    if updates.is_empty() {
+        return false;
+    }
+    for (role, next_spec) in updates {
+        roles_obj.insert(role, json!(next_spec));
+    }
+    true
+}
+
 pub fn collect_preserved_model_ids(hub: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(roles) = hub.get("activeRoles").and_then(Value::as_object) {
@@ -2533,7 +2590,7 @@ fn project_knowledge_feed_to_catalog(feed: &Value) -> Option<Value> {
 
         let mut selected_ids: Vec<(String, &'static str)> = Vec::new();
         if let Some(curated) = pobj.get("curated_active").and_then(Value::as_object) {
-            for tier_key in ["pro", "flash"] {
+            for tier_key in ["flagship", "pro", "flash"] {
                 if let Some(mid) = curated.get(tier_key).and_then(Value::as_str).map(str::trim) {
                     if !mid.is_empty() && !selected_ids.iter().any(|(id, _)| id == mid) {
                         selected_ids.push((mid.to_owned(), tier_key));
@@ -2544,7 +2601,7 @@ fn project_knowledge_feed_to_catalog(feed: &Value) -> Option<Value> {
         if selected_ids.is_empty() {
             if let Some(m_map) = models_obj {
                 for (mid, minfo) in m_map {
-                    if selected_ids.len() >= 2 {
+                    if selected_ids.len() >= 3 {
                         break;
                     }
                     let status = minfo.get("status").and_then(Value::as_str).unwrap_or("");
@@ -3757,6 +3814,110 @@ mod tests {
         assert!(!cleared.contains_key("node-x1t::sess-1"));
         assert!(read_remote_session_titles(dir.path()).is_empty());
         assert!(set_remote_session_title(dir.path(), "", "sess-1", "Bad").is_err());
+    }
+
+    #[test]
+    fn sync_registry_migrates_retired_latest_active_role_and_feed_keeps_flagship() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let feed = json!({
+            "_last_global_verified": "2026-12-18",
+            "google": {
+                "display_name": "Google Gemini",
+                "api_base_openai_compat": "https://generativelanguage.googleapis.com/v1beta/openai",
+                "curated_active": {
+                    "flagship": "gemini-4-carbon",
+                    "pro": "gemini-4-neon",
+                    "flash": "gemini-4-hydrogen"
+                },
+                "models": {
+                    "gemini-4-carbon": { "display_name": "Gemini 4 Carbon", "tier": "flagship", "input_price_usd_per_1m": 4.0, "output_price_usd_per_1m": 20.0 },
+                    "gemini-4-neon": { "display_name": "Gemini 4 Neon", "tier": "pro", "input_price_usd_per_1m": 3.0, "output_price_usd_per_1m": 15.0 },
+                    "gemini-4-hydrogen": { "display_name": "Gemini 4 Hydrogen", "tier": "flash", "input_price_usd_per_1m": 1.5, "output_price_usd_per_1m": 7.5 },
+                    "gemini-flash-latest": { "status": "deprecated", "replaced_by": "gemini-4-hydrogen" }
+                }
+            }
+        });
+        let catalog = project_knowledge_feed_to_catalog(&feed).expect("catalog projected");
+        let google_ids: Vec<&str> = catalog["providers"]["google"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(google_ids, vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = catalog.to_string();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ModelHubRuntime::with_file_vault(dir.path().to_path_buf()).unwrap();
+        runtime
+            .save_hub_state(&json!({
+                "activeRoles": {
+                    "main": "gemini::gemini-4-neon",
+                    "flash": "gemini::gemini-flash-latest"
+                },
+                "providerVariants": {},
+                "customModels": [],
+                "remoteNodes": [],
+                "credentialTimestamps": {},
+                "updatedAt": 1
+            }))
+            .unwrap();
+        runtime
+            .save_registry(&json!({
+                "$schema_version": 4,
+                "providers": [{
+                    "id": "gemini",
+                    "name": "Google Gemini",
+                    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "models": [
+                        { "id": "gemini-4-neon", "name": "Gemini 4 Neon", "visible": true },
+                        { "id": "gemini-flash-latest", "name": "gemini-flash-latest", "discovered": true, "visible": true }
+                    ]
+                }]
+            }))
+            .unwrap();
+
+        let prev_env = std::env::var("BOB_MODEL_CATALOG_URL").ok();
+        std::env::set_var("BOB_MODEL_CATALOG_URL", format!("http://{addr}/catalog"));
+        let updated = runtime.sync_registry_from_curated_catalog();
+        if let Some(prev) = prev_env {
+            std::env::set_var("BOB_MODEL_CATALOG_URL", prev);
+        } else {
+            std::env::remove_var("BOB_MODEL_CATALOG_URL");
+        }
+        let _ = handle.join();
+
+        assert!(updated);
+        let saved_hub = runtime.load_hub_state();
+        assert_eq!(saved_hub["activeRoles"]["flash"], "gemini::gemini-4-hydrogen");
+        let saved_reg: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("model_providers.json")).unwrap(),
+        )
+        .unwrap();
+        let gem_ids: Vec<&str> = saved_reg["providers"][0]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert_eq!(gem_ids, vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]);
     }
 }
 
