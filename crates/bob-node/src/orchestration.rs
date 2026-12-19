@@ -168,6 +168,12 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("codex");
+    let model = args
+        .get("model")
+        .or_else(|| args.get("modelOverride"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if !bob_runtime::harness_registry::is_dispatchable_tool(harness) {
         return Err(format!("HARNESS_TOOL_UNSUPPORTED: {harness}"));
     }
@@ -234,18 +240,17 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
 
     let (resolved_session_id, request_id) = if let Some(sid) = existing_session {
         let req_id = generate_request_id("orch-req");
-        let _ = route_node_rpc(
-            data_dir,
-            conn_id,
-            "app_dsh_prompt",
-            &json!({
-                "connectionId": conn_id,
-                "sessionId": sid,
-                "text": prompt,
-                "requestId": req_id,
-                "approvalMode": "full_auto",
-            }),
-        )?;
+        let mut payload = json!({
+            "connectionId": conn_id,
+            "sessionId": sid,
+            "text": prompt,
+            "requestId": req_id,
+            "approvalMode": "full_auto",
+        });
+        if let Some(m) = model {
+            payload["model"] = json!(m);
+        }
+        let _ = route_node_rpc(data_dir, conn_id, "app_dsh_prompt", &payload)?;
         (sid.to_string(), req_id)
     } else {
         if workspace.is_empty() {
@@ -269,34 +274,32 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
                 }),
             )?;
             let req_id = generate_request_id("orch-req");
-            let _ = route_node_rpc(
-                data_dir,
-                conn_id,
-                "app_dsh_prompt",
-                &json!({
-                    "connectionId": conn_id,
-                    "sessionId": sid,
-                    "text": prompt,
-                    "requestId": req_id,
-                    "approvalMode": "full_auto",
-                }),
-            )?;
+            let mut prompt_payload = json!({
+                "connectionId": conn_id,
+                "sessionId": sid,
+                "text": prompt,
+                "requestId": req_id,
+                "approvalMode": "full_auto",
+            });
+            if let Some(m) = model {
+                prompt_payload["model"] = json!(m);
+            }
+            let _ = route_node_rpc(data_dir, conn_id, "app_dsh_prompt", &prompt_payload)?;
             (sid, req_id)
         } else {
             let setup_id = generate_setup_request_id();
-            let mut setup_res = route_node_rpc(
-                data_dir,
-                conn_id,
-                "app_native_setup",
-                &json!({
-                    "connectionId": conn_id,
-                    "action": "start",
-                    "harness": harness,
-                    "workspace": workspace,
-                    "requestId": setup_id,
-                    "text": prompt,
-                }),
-            )?;
+            let mut setup_payload = json!({
+                "connectionId": conn_id,
+                "action": "start",
+                "harness": harness,
+                "workspace": workspace,
+                "requestId": setup_id,
+                "text": prompt,
+            });
+            if let Some(m) = model {
+                setup_payload["model"] = json!(m);
+            }
+            let mut setup_res = route_node_rpc(data_dir, conn_id, "app_native_setup", &setup_payload)?;
             // Poll briefly if session creation is still pending initialization
             for _ in 0..10 {
                 let status = setup_res["status"].as_str().unwrap_or("");
@@ -394,7 +397,7 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
     let mut store = OrchestrationStore::open(data_dir).map_err(|e| e.to_string())?;
     store.upsert_run(run).map_err(|e| e.to_string())?;
 
-    Ok(json!({
+    let mut result = json!({
         "ok": true,
         "status": "dispatched",
         "run_id": run_id,
@@ -406,7 +409,11 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
         "stage": stage.label(),
         "autonomy_mode": autonomy_mode.label(),
         "max_auto_rounds": max_auto_rounds,
-    }))
+    });
+    if let Some(m) = model {
+        result["model"] = json!(m);
+    }
+    Ok(result)
 }
 
 /// Registers real node-orchestration tool handlers on `BobToolBus` (replacing the stub).

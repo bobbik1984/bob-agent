@@ -727,6 +727,7 @@ impl BobToolBus {
                         "connection_id": { "type": "string", "description": "Target connection or cluster node ID (from platform_overview, or 'local')" },
                         "session_id": { "type": "string", "description": "Existing session ID to continue. Omit or leave empty to start a brand-new session in `workspace` with `harness`." },
                         "harness": { "type": "string", "enum": crate::harness_registry::DISPATCHABLE_TOOL_IDS, "description": "Target coding harness when creating a new session (default: codex). Must be installed and enabled in tool_policy on the target node." },
+                        "model": { "type": "string", "description": "Optional target model ID supported by the chosen harness (e.g. 'claude-opus-5-5-high' or 'gemini-4-neon-high' for agy; 'gpt-6.3-astra' for codex)." },
                         "workspace": { "type": "string", "description": "Exact authorized absolute workspace directory on the target node (call node_bootstrap_workspace first for brand-new projects)" },
                         "prompt": { "type": "string", "description": "Prompt instructions to execute on remote node" },
                         "title": { "type": "string", "description": "Short task title for orchestration tracking" },
@@ -1425,8 +1426,10 @@ impl BobToolBus {
                 let projects: Vec<Value> = catalog.projects.iter().map(|p| json!({"id":p.id,"title":p.title})).collect();
                 let mut nodes = Vec::new();
                 let mut compute_nodes = Vec::new();
+                let mut subscription_quotas = json!({});
                 if let Some(dir) = &self.data_dir {
                     compute_nodes = crate::orchestrator::discover_compute_nodes(dir);
+                    subscription_quotas = crate::subscription_quota::read(dir);
                     if let Ok(raw) = std::fs::read(dir.join("model_hub_state.json")) {
                         let hub: Value = serde_json::from_slice(&raw).map_err(|_| "PLATFORM_CONFIG_INVALID")?;
                         if let Some(configured) = hub["remoteNodes"].as_array() {
@@ -1441,6 +1444,8 @@ impl BobToolBus {
                     }
                 }
                 Ok(ToolBusOutcome::Executed { output: json!({"projects":projects,"configured_nodes":nodes,"compute_nodes":compute_nodes,
+                    "subscription_quotas":subscription_quotas,
+                    "quota_routing_policy":"Prefer included subscription CLIs (agy for Antigravity Claude/Gemini; codex for GPT/Astra) on online nodes with available quota over pay-as-you-go external APIs (e.g. OpenRouter). Never read .env secrets or silently spend PAYG balance without explicit user approval.",
                     "calendar":"Shared personal events and independent/project todos, read with schedule_list; edit existing IDs with schedule_update.",
                     "execution":"Node tool policy is necessary but not sufficient: installation, authentication and workspace grants must also be verified. Readable history is not execution permission."}), card:None })
             }
@@ -3447,6 +3452,35 @@ mod tests {
             bus.approve_once(&approval_id, &mut app).unwrap_err(),
             "APPROVAL_NOT_PENDING"
         );
+    }
+
+    #[test]
+    fn test_platform_overview_exposes_subscription_quotas_and_dispatch_model_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = create_test_app(dir.path());
+        let mut bus = BobToolBus::with_approval_store(dir.path()).unwrap();
+
+        let dispatch_spec = bus.get_spec("dispatch_to_node_session").unwrap();
+        assert!(
+            dispatch_spec
+                .input_schema
+                .pointer("/properties/model")
+                .is_some(),
+            "dispatch_to_node_session schema must expose optional model property"
+        );
+
+        let outcome = bus
+            .execute("platform_overview", &json!({}), ToolExecutionMode::Interactive, &mut app)
+            .unwrap();
+        match outcome {
+            ToolBusOutcome::Executed { output, .. } => {
+                assert!(output.get("subscription_quotas").is_some());
+                let policy = output["quota_routing_policy"].as_str().unwrap_or("");
+                assert!(policy.contains("subscription"), "missing subscription policy: {policy}");
+                assert!(policy.contains("OpenRouter"), "missing OpenRouter guard: {policy}");
+            }
+            _ => panic!("Expected Executed outcome for platform_overview"),
+        }
     }
 
     #[test]
