@@ -246,9 +246,73 @@ watch(() => selected.value?.id, () => {
 });
 const safeInject = (key, fallback) => (typeof inject === 'function' ? inject(key, fallback) : fallback);
 const sessionConfigOpen = safeInject('remoteSessionConfigOpen', ref(false));
+const bobAppShell = safeInject('bobAppShell', null);
 const remoteSessionTitleOverride = safeInject('remoteSessionTitleOverride', ref(''));
 const remoteSessionSubtitle = safeInject('remoteSessionSubtitle', ref(''));
 const customSessionTitle = ref('');
+const bloatDismissedSession = ref('');
+const sessionLogSizeLabel = computed(() => {
+  const bytes = Number(history.value?.file_size_bytes || 0);
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+});
+const showSessionBloatBanner = computed(() =>
+  Boolean(
+    selected.value &&
+    (history.value?.bloat_warning || history.value?.history_windowed) &&
+    sessionLogSizeLabel.value &&
+    bloatDismissedSession.value !== currentSessionKey()
+  ),
+);
+function dismissSessionBloatBanner() {
+  bloatDismissedSession.value = currentSessionKey();
+}
+function triggerSessionHandoff() {
+  if (!selected.value || typeof bobAppShell?.startHandoffConversation !== 'function') return;
+  const rawTitle = String(customSessionTitle.value || selected.value?.title || '').trim();
+  const ws = String(history.value?.workspace || selected.value?.workspace || '').trim();
+  const msgs = Array.isArray(history.value?.messages) ? history.value.messages : [];
+  const recentUsers = msgs.filter(m => m && m.role === 'user' && String(m.text || '').trim()).slice(-3);
+  const lastAssistant = [...msgs].reverse().find(m => m && m.role === 'assistant' && String(m.text || '').trim());
+  const clip = (s, n) => {
+    const txt = String(s || '').replace(/\s+/g, ' ').trim();
+    return txt.length > n ? `${txt.slice(0, n)}...` : txt;
+  };
+  const lines = [
+    `请续接上一个阶段会话（旧会话日志已达 ${sessionLogSizeLabel.value || '较大体积'}，已切换至干净新会话）。`,
+    ws ? `工作区：\`${ws}\`` : '',
+    rawTitle ? `原会话：${rawTitle}` : '',
+    '请先查阅仓库中的 `CURRENT_STAGE.md` / `HANDOFF.md` / `DECISIONS.md` 与最新 `git status` / `git log -5`，不要重复读取大段历史日志。',
+  ];
+  if (recentUsers.length) {
+    lines.push('最近用户关注点：');
+    recentUsers.forEach(m => lines.push(`- ${clip(m.text, 220)}`));
+  }
+  if (lastAssistant) {
+    lines.push(`上一阶段最新回复摘要：${clip(lastAssistant.text, 360)}`);
+  }
+  lines.push('确认现状后，请先简述当前进度与下一步计划，再继续推进。');
+  const prompt = lines.filter(Boolean).join('\n');
+  const links = bobAppShell?.projectAssociations?.value?.links || [];
+  const sid = String(selected.value?.id || '');
+  const harness = sessionHarnessKind.value || 'codex';
+  const matchedLink = links.find(l => l && l.connection_id === connection.value && l.session_id === sid);
+  const projectId = selected.value?.project_id || matchedLink?.project_id || null;
+  const suffix = t('sessionHandoffTitleSuffix');
+  const nextTitle = rawTitle ? `${rawTitle.replace(new RegExp(`\\s*·\\s*${suffix}$`), '')} · ${suffix}` : suffix;
+  bobAppShell.startHandoffConversation({
+    nodeId: connection.value || '',
+    harness,
+    workspace: ws,
+    projectId,
+    title: nextTitle,
+    prompt,
+    model: selectedModel.value || observedSessionModel.value || '',
+    effort: selectedEffort.value || observedSessionEffort.value || '',
+  });
+}
 
 function sessionTitleStorageKey() {
   const cid = connection.value || '';
@@ -1624,6 +1688,13 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
    </div>
    <div class="dsh-tools"><button v-if="!target" :disabled="sending" @click="back">{{ t('dshBack') }}</button><h4 v-if="!target"><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ selected.title }}</h4><small v-else><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ target.node.label || target.node.name }} · {{ agentLabel }}</small><span v-if="isExternalHolderBusy" class="dsh-holder-pill" role="status"><span>{{ t(holderBusyBadgeKey, {pid: activeTerminalHolder?.pid || '?'}) }}</span><button type="button" class="dsh-holder-takeover-btn" @click="takeoverPrompt = activeTerminalHolder">{{ t('claudeTakeoverBtn') }}</button></span><span v-if="isBobBackgroundIdleHeld" class="dsh-bob-holder-pill" role="status"><span>{{ t('bobHolderActiveBadge') }}</span><button type="button" class="dsh-bob-release-btn" :disabled="releasingHolder" @click="handoffToTerminal">{{ t('bobHolderReleaseBtn') }}</button></span><button v-if="supportsTerminalHandoff" type="button" class="dsh-terminal-cmd-btn" :class="{active: handoffCardOpen}" @click="handoffCardOpen = !handoffCardOpen">{{ t('terminalHandoffBtn') }}</button><button type="button" class="dsh-search-toggle-btn" :class="{active:inSessionSearchOpen}" :title="t('dshSearchInSession')" :aria-label="t('dshSearchInSession')" @click="toggleInSessionSearch"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button><button v-if="sessionVisualAssets.length" type="button" class="dsh-visual-reel-toggle-btn" :class="{active: visualReelOpen}" :title="t('visualAssetsCount', {count: sessionVisualAssets.length})" :aria-label="t('visualAssets')" @click="visualReelOpen = !visualReelOpen"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>{{ sessionVisualAssets.length }}</span></button>
     <span v-if="syncStatus==='offline_cached' && syncStatusLabel" class="dsh-sync-pill" :class="{active:syncStatus==='checking'||syncStatus==='syncing'}" role="status" aria-live="polite"><span v-if="syncStatus==='checking'||syncStatus==='syncing'" class="terminal-rod" aria-hidden="true">[{{ rodFrame }}]</span><span>{{ syncStatusLabel }}</span><span v-if="syncStatus==='checking'||syncStatus==='syncing'" class="terminal-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></span></div>
+   <div v-if="showSessionBloatBanner" class="dsh-bloat-banner" role="status" aria-live="polite">
+    <span class="dsh-bloat-text">{{ t('sessionBloatNotice', { size: sessionLogSizeLabel }) }}</span>
+    <div class="dsh-bloat-actions">
+     <button v-if="bobAppShell?.startHandoffConversation" type="button" class="dsh-bloat-handoff-btn" @click="triggerSessionHandoff">{{ t('sessionBloatHandoffBtn') }}</button>
+     <button type="button" class="dsh-bloat-dismiss-btn" :aria-label="t('sessionBloatDismiss')" @click="dismissSessionBloatBanner">×</button>
+    </div>
+   </div>
    <div v-if="visualReelOpen && sessionVisualAssets.length" class="dsh-visual-reel-strip" role="region" :aria-label="t('visualAssets')">
      <div class="visual-reel-header">
        <span class="visual-reel-title"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>{{ t('visualAssetsCount', {count: sessionVisualAssets.length}) }}</span>
@@ -1993,6 +2064,11 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
 .dsh-effort-pill{padding:4px 10px;min-height:1.7rem;border-radius:var(--radius-pill);border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-primary);font-size:var(--text-2xs);cursor:pointer}
 .dsh-effort-pill.selected{border-color:var(--accent-primary);background:color-mix(in srgb, var(--accent-primary) 14%, transparent);color:var(--accent-primary);font-weight:600}
 .dsh-offline-strip{width:min(100%, 46rem);margin:0 auto;padding:4px 10px;border-radius:var(--radius-sm);background:var(--bg-secondary);border:1px solid var(--border-color);color:var(--warning-text);font-size:var(--text-2xs);display:flex;align-items:center;justify-content:space-between;box-sizing:border-box}
+.dsh-bloat-banner{width:min(100%, 46rem);margin:4px auto 0;padding:6px 10px;border-radius:var(--radius-sm);background:color-mix(in srgb, var(--color-warning) 10%, var(--bg-secondary));border:1px solid color-mix(in srgb, var(--color-warning) 35%, var(--border-color));color:var(--text-primary);font-size:var(--text-2xs);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;box-sizing:border-box}
+.dsh-bloat-text{flex:1;min-width:12rem;line-height:1.4;color:var(--text-secondary)}
+.dsh-bloat-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+.dsh-bloat-handoff-btn{min-height:1.65rem;padding:2px 9px;border-radius:var(--radius-sm);border:1px solid var(--accent-primary);background:color-mix(in srgb, var(--accent-primary) 12%, var(--bg-primary));color:var(--accent-primary);font-size:var(--text-2xs);font-weight:600;cursor:pointer;white-space:nowrap}
+.dsh-bloat-dismiss-btn{border:0;background:transparent;color:var(--text-tertiary);font-size:var(--text-sm);line-height:1;padding:0 4px;min-height:0;cursor:pointer}
 
 .composer-attachments{display:flex;flex-wrap:wrap;gap:6px}
 .composer-attachment-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 8px;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-primary);font-size:var(--text-xs);color:var(--text-primary)}

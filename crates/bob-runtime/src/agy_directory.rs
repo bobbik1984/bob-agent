@@ -535,12 +535,20 @@ pub fn read_page(data: &Path, connection: &str, session_id: &str, after: Option<
     let workspace=raw["workspace"].as_str().unwrap_or("");
     let active_model=raw.get("active_model").and_then(Value::as_str);
     let active_reasoning_effort=raw.get("active_reasoning_effort").and_then(Value::as_str);
+    let file_size_bytes=raw.get("file_size_bytes").and_then(Value::as_u64).unwrap_or(0);
+    let history_windowed=raw.get("history_windowed").and_then(Value::as_bool).unwrap_or(false);
+    let compaction_count=raw.get("compaction_count").and_then(Value::as_u64).unwrap_or(0);
+    let bloat_warning=raw.get("bloat_warning").and_then(Value::as_bool).unwrap_or(false);
     let page=json!({
         "address": { "connection_id": connection, "session_id": session_id },
         "harness": harness,
         "workspace": workspace,
         "active_model": active_model,
         "active_reasoning_effort": active_reasoning_effort,
+        "file_size_bytes": file_size_bytes,
+        "history_windowed": history_windowed,
+        "compaction_count": compaction_count,
+        "bloat_warning": bloat_warning,
         "cursor": cursor,
         "before": if msgs.is_empty() { 0 } else { 1 },
         "has_more": false,
@@ -1259,6 +1267,133 @@ mod native_grant_tests {
         assert!(joined.contains("tail_user_marker"), "missing tail user msg: {joined}");
         assert!(joined.contains("tail_assistant_marker"), "missing tail assistant msg: {joined}");
     }
+
+    #[test]
+    fn codex_session_page_parses_thread_settings_applied_and_bloat_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_dir = dir.path().join("codex");
+        let sess_dir = codex_dir.join("sessions").join("2026").join("12").join("19");
+        let ws_dir = dir.path().join("sea2_ws");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let sid = "01a1a242-5eae-7df1-b0e6-4ccf81051b4f";
+        let rollout = sess_dir.join(format!("rollout-2026-12-19T10-00-00-{sid}.jsonl"));
+        let mut lines = vec![
+            json!({"timestamp":"2026-12-19T10:00:00Z","type":"session_meta","payload":{"id":sid,"cwd":ws_dir}}),
+            json!({"timestamp":"2026-12-19T10:00:05Z","type":"response_item","payload":{"role":"user","content":[{"type":"text","text":"hello"}]}}),
+        ];
+        for _ in 0..5 {
+            lines.push(json!({"timestamp":"2026-12-19T10:01:00Z","type":"compacted","payload":{"type":"additional_tools"}}));
+        }
+        lines.push(json!({
+            "timestamp":"2026-12-19T10:02:00Z",
+            "type":"event_msg",
+            "payload":{"type":"thread_settings_applied","thread_id":sid,"thread_settings":{"model":"gpt-6.3-astra","reasoning_effort":"medium"}}
+        }));
+        std::fs::write(
+            &rollout,
+            lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
+        )
+        .unwrap();
+        let probe = format!(
+            "{}\nimport sys, json\nprint(json.dumps(read_session_page(json.loads(sys.argv[1]), 'codex:{sid}')))",
+            include_str!("agy_index_probe.py").replace("if __name__ == '__main__':", "if False:")
+        );
+        let cfg = json!({ "mode": "page", "sessionId": format!("codex:{sid}"), "codexDataDir": codex_dir }).to_string();
+        let out = run_local_python(&cfg, 15, &probe).unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["active_model"], "gpt-6.3-astra");
+        assert_eq!(parsed["active_reasoning_effort"], "medium");
+        assert_eq!(parsed["compaction_count"], 5);
+        assert_eq!(parsed["history_windowed"], false);
+        assert_eq!(parsed["bloat_warning"], true);
+        assert!(parsed["file_size_bytes"].as_u64().unwrap() > 100);
+    }
+
+    #[test]
+    fn prune_cold_sessions_archives_cold_large_logs_and_deletes_old_scratch() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_dir = dir.path().join("codex");
+        let sess_dir = codex_dir.join("sessions").join("2026").join("10").join("01");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let cold_path = sess_dir.join("rollout-2026-10-01-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl");
+        let scratch_path = sess_dir.join("rollout-2026-12-01-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.jsonl");
+        let recent_path = sess_dir.join("rollout-2026-12-19-cccccccc-cccc-cccc-cccc-cccccccccccc.jsonl");
+
+        let cold_line = format!(
+            "{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","cwd":"/home/user/proj"}}),
+            json!({"type":"response_item","payload":{"role":"assistant","content":[{"type":"text","text":"cold_marker"}]}})
+        );
+        std::fs::write(&cold_path, &cold_line).unwrap();
+        std::fs::write(
+            &scratch_path,
+            format!("{}\n", json!({"type":"session_meta","payload":{"id":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","cwd":"/home/user/scripts/intake_runs/20261201_abc"}})),
+        )
+        .unwrap();
+        std::fs::write(&recent_path, &cold_line).unwrap();
+
+        let py = format!(
+            "{}\nimport os, sys, json, time, gzip\ncfg = json.loads(sys.argv[1])\nnow = time.time()\nos.utime(cfg['coldPath'], (now - 40*86400, now - 40*86400))\nos.utime(cfg['scratchPath'], (now - 10*86400, now - 10*86400))\nres = prune_cold_sessions(cfg)\nprint(json.dumps(res))\n",
+            include_str!("agy_index_probe.py").replace("if __name__ == '__main__':", "if False:")
+        );
+        let cfg = json!({
+            "codexDataDir": codex_dir,
+            "claudeDataDir": dir.path().join("claude"),
+            "scratchMaxAgeDays": 7,
+            "coldAgeDays": 30,
+            "coldMinBytes": 100,
+            "staleAgeDays": 90,
+            "staleMinBytes": 50,
+            "dryRun": false,
+            "coldPath": cold_path,
+            "scratchPath": scratch_path,
+        })
+        .to_string();
+        let out = run_local_python(&cfg, 15, &py).unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["archived_count"], 1, "expected 1 cold archive, got {parsed}");
+        assert_eq!(parsed["deleted_scratch_count"], 1, "expected 1 scratch delete, got {parsed}");
+        assert!(!cold_path.exists(), "raw cold file should be removed after gzip");
+        assert!(!scratch_path.exists(), "old scratch file should be deleted");
+        assert!(recent_path.exists(), "recent file must be preserved");
+        let gz_path = codex_dir
+            .join("sessions_archive")
+            .join("2026")
+            .join("10")
+            .join("01")
+            .join("rollout-2026-10-01-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.jsonl.gz");
+        assert!(gz_path.is_file(), "gzip archive should exist at {gz_path:?}");
+    }
+}
+
+pub fn prune_local_cold_sessions(data: &Path) -> Result<Value, &'static str> {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from);
+    let local_grant = grants(data).ok().and_then(|all| all.into_iter().find(|g| g.connection_id == "local"));
+    let codex_dir = local_grant
+        .as_ref()
+        .and_then(|g| g.codex_data_dir.clone())
+        .or_else(|| home.as_ref().map(|h| h.join(".codex").to_string_lossy().to_string()));
+    let claude_dir = local_grant
+        .as_ref()
+        .and_then(|g| g.claude_data_dir.clone())
+        .or_else(|| home.as_ref().map(|h| h.join(".claude").to_string_lossy().to_string()));
+    let arg_str = serde_json::to_string(&json!({
+        "mode": "prune_cold_sessions",
+        "codexDataDir": codex_dir,
+        "claudeDataDir": claude_dir,
+        "scratchMaxAgeDays": 7,
+        "coldAgeDays": 30,
+        "coldMinBytes": 20 * 1024 * 1024,
+        "staleAgeDays": 90,
+        "staleMinBytes": 5 * 1024 * 1024,
+        "dryRun": false,
+    }))
+    .map_err(|_| "AGY_CONFIG_INVALID")?;
+    let bytes = run_local_probe(&arg_str, 120)?;
+    serde_json::from_slice(&bytes).map_err(|_| "AGY_INDEX_READ_FAILED")
 }
 
 pub fn cancel_disabled_tool(data:&Path,tool:&str)->Result<Value,&'static str>{

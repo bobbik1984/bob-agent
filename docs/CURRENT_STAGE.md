@@ -89,6 +89,7 @@
    - 不与 `WP-U1` 私有文件数据库自动耦合；独立完成 Codex 只读审查闭环，桌面/移动端 WebView 点击体感待与 `WP-U1` 合并试用。
    - **WP-UX2**：[历史离线证据](evidence/2026-12-17-wp-ux2-desktop-shell-and-projects.md)。保留无边框窗口、两步欢迎流和项目拖拽改绑，导航由 BOB-D-023 取代。
    - **Wave 1B/1C（BOB-D-023，2026-12-18）**：双端五栏、统一目录、只读标题与项目详情弹层；清理孤儿模块。验收：`ia-and-orphan-gate.test.mjs` 校验导航、混合目录隔离及入口可达性，另跑前端回归和构建；不含部署、真机或用户验收。
+   - **会话生命周期与定期历史清理（2026-12-19）**：已完成 `read_session_page` 尾窗分片（`64 KB` 头 + `8 MB` 尾）、`thread_settings_applied` 与膨胀元信息透传、前端 `.dsh-bloat-banner` + 一键交接开新会话、自动化临时目录（`/intake_runs/`、`/verification-workspaces/`）屏蔽与 7 天回收，以及 `bob-node` 每 24h 无损 `gzip` 冷日志归档（详见 [架构文档](ARCHITECTURE.md)）。
 1. **`WP-E2` 白领办公文档深度处理与高频 IM 触达**（依赖 `WP-E1` 稳定）：
    - `crates/bob-runtime/src/doc_tools.rs`：纯 Rust 解析 **`.pdf` / `.xlsx` / `.docx` / `.csv`** 并生成格式化 `.xlsx` / `.md` / HTML 报告（零外部 Office/Python/Node 依赖），结果入 `ArtifactVersion` 直通 `<ArtifactRevisionReview />` 做 `V1→V2` 批注修订。
    - `crates/bob-node/src/channels/`：基于 `Source / Trigger / Thread / Outbox` 幂等模型落地标准化 **`ChannelAdapter`**（飞书 / Telegram / 官方微信桥增强），IM 内严禁明文收发网站密码或验证码。

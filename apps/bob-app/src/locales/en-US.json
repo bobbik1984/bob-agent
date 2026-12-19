@@ -1639,5 +1639,9 @@
   "moreMenuTitle": "More",
   "moreMenuSubtitle": "Quick actions & quotas",
   "moreMenuClose": "Close more menu",
-  "sessionModelPickerAria": "Switch session model and reasoning effort"
+  "sessionModelPickerAria": "Switch session model and reasoning effort",
+  "sessionBloatNotice": "Session log reached {size} (tail-windowed); recommend compact handoff to a fresh session",
+  "sessionBloatHandoffBtn": "Handoff to new session",
+  "sessionBloatDismiss": "Dismiss",
+  "sessionHandoffTitleSuffix": "Continuation"
 }

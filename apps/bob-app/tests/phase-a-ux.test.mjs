@@ -595,6 +595,24 @@ test('isTestOrScratchSession filters automated 3D intake_runs paths', async () =
   );
 });
 
+test('DshSessions surfaces bloat warning banner and triggers compact handoff flow', async () => {
+  const { parse, compileScript } = await import('vue/compiler-sfc');
+  const dshVue = readFileSync(new URL('../src/components/DshSessions.vue', import.meta.url), 'utf8');
+  const chatMjs = readFileSync(new URL('../src/composables/useChatSession.mjs', import.meta.url), 'utf8');
+  assert.ok(dshVue.includes('dsh-bloat-banner'), 'renders compact session bloat banner');
+  assert.ok(dshVue.includes('triggerSessionHandoff'), 'defines handoff trigger handler');
+  assert.ok(dshVue.includes('showSessionBloatBanner'), 'guards banner with size/compaction warning');
+  assert.ok(chatMjs.includes('function startHandoffConversation'), 'defines startHandoffConversation helper');
+  assert.ok(chatMjs.includes('preservePrefill'), 'selectCreationDevice preserves handoff prefill fields');
+  const zh = JSON.parse(readFileSync(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'));
+  const en = JSON.parse(readFileSync(new URL('../src/locales/en-US.json', import.meta.url), 'utf8'));
+  for (const k of ['sessionBloatNotice', 'sessionBloatHandoffBtn', 'sessionBloatDismiss', 'sessionHandoffTitleSuffix']) {
+    assert.ok(zh[k] && en[k], `missing handoff locale key ${k}`);
+  }
+  const { descriptor } = parse(dshVue, { filename: 'DshSessions.vue' });
+  compileScript(descriptor, { id: 'DshSessions.vue', inlineTemplate: true });
+});
+
 test('native snapshot refresh replaces growing text even when cursor is unchanged', async () => {
   let text='partial';
   const {a}=mountDsh(new Map(), {dshPage:async(c,s)=>({address:{connection_id:c,session_id:s},cursor:1,before:1,has_more:false,history_snapshot:true,messages:[{sequence:1,role:'assistant',text}]})});

@@ -1639,5 +1639,9 @@
   "moreMenuTitle": "更多",
   "moreMenuSubtitle": "常用入口与订阅额度",
   "moreMenuClose": "关闭更多菜单",
-  "sessionModelPickerAria": "切换当前会话模型与思考强度"
+  "sessionModelPickerAria": "切换当前会话模型与思考强度",
+  "sessionBloatNotice": "会话日志已达 {size}（已自动尾窗读取），建议阶段收口并开新会话",
+  "sessionBloatHandoffBtn": "总结交接并开新会话",
+  "sessionBloatDismiss": "暂不提醒",
+  "sessionHandoffTitleSuffix": "续接"
 }

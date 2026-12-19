@@ -1509,13 +1509,20 @@ function chooseBestWorkspaceForSelection(workspaces) {
   return workspaces[0];
 }
 
-async function selectCreationDevice(deviceId, forceRefresh = false) {
+async function selectCreationDevice(deviceId, forceRefresh = false, options = {}) {
   if (creationBusy.value || remoteCreation.value) return;
+  const preservePrefill = Boolean(options?.preservePrefill);
+  const prefillMode = preservePrefill ? creationMode.value : '';
+  const prefillWs = preservePrefill ? creationWorkspace.value : '';
+  const prefillModel = preservePrefill ? creationModel.value : '';
+  const prefillEffort = preservePrefill ? creationEffort.value : '';
   clearTimeout(inventoryTimer);
   creationDeviceId.value = deviceId;
   creationError.value = '';
-  creationWorkspace.value = '';
-  creationWorkspaces.value = [];
+  if (!preservePrefill) {
+    creationWorkspace.value = '';
+    creationWorkspaces.value = [];
+  }
   nativeSetupReply.value = '';
   if (deviceId === 'none' || deviceId === 'local') {
     creationMode.value = deviceId;
@@ -1557,6 +1564,17 @@ async function selectCreationDevice(deviceId, forceRefresh = false) {
     } else {
       creationMode.value = '';
       creationError.value = cached.refreshing ? '' : 'createNoToolsOnDevice';
+    }
+    if (preservePrefill) {
+      if (prefillMode && (!usableTools.length || usableTools.includes(prefillMode))) creationMode.value = prefillMode;
+      if (prefillWs) {
+        creationWorkspace.value = prefillWs;
+        if (!creationWorkspaces.value.includes(prefillWs)) {
+          creationWorkspaces.value = [prefillWs, ...creationWorkspaces.value];
+        }
+      }
+      if (prefillModel) creationModel.value = prefillModel;
+      if (prefillEffort) creationEffort.value = prefillEffort;
     }
   } catch {
     if (read === workspaceRead) {
@@ -1601,6 +1619,48 @@ function startCreateProject() {
 
 function startCreateConversation(projectId = null) {
   beginCreateItem('conversation', projectId);
+}
+
+function startHandoffConversation({
+  nodeId = '',
+  harness = 'codex',
+  workspace = '',
+  projectId = null,
+  title = '',
+  prompt = '',
+  model = '',
+  effort = '',
+} = {}) {
+  if (creationBusy.value) return;
+  clearTimeout(nativeSetupTimer);
+  clearTimeout(inventoryTimer);
+  workspaceRead++;
+  remoteCreation.value = null;
+  creationError.value = '';
+  creationErrorDetail.value = '';
+  nativeSetupReply.value = '';
+  showUnavailableTools.value = false;
+  navigationOpen.value = false;
+  creatingKind.value = 'conversation';
+  creatingForProjectId.value = projectId ?? null;
+  newItemTitle.value = String(title || '').trim();
+  firstSessionMessage.value = String(prompt || '').trim();
+  creationMode.value = String(harness || 'codex');
+  creationModel.value = String(model || '');
+  creationEffort.value = String(effort || '');
+  creationApprovalMode.value = 'full_auto';
+  const cleanWs = String(workspace || '').trim();
+  creationWorkspace.value = cleanWs;
+  creationWorkspaces.value = cleanWs ? [cleanWs] : [];
+  if (nodeId) {
+    const devKey = nodeCreationKey(nodeId);
+    creationConnectionId.value = String(nodeId);
+    creationDeviceId.value = devKey;
+    void selectCreationDevice(devKey, false, { preservePrefill: true });
+  } else {
+    creationConnectionId.value = '';
+    creationDeviceId.value = 'local';
+  }
 }
 
 function cancelCreateItem() {
@@ -2455,6 +2515,7 @@ const statusKeys = {
     moveLocalConversation,
     startCreateProject,
     startCreateConversation,
+    startHandoffConversation,
     submitCreateItem,
     cancel,
     focusPairedComposer,

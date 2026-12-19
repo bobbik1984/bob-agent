@@ -4927,6 +4927,7 @@ pub fn spawn_node_server(config: BobNodeConfig) -> Result<RunningNodeServer, &'s
     let sched_data_dir = config.data_dir.clone();
     std::thread::spawn(move || {
         let mut tick_count: u64 = 0;
+        let mut last_cold_prune_ms: i64 = 0;
         while !sched_stop.load(Ordering::SeqCst) {
             let now = now_millis();
             if let Ok(mut guard) = sched_ctx.try_lock() {
@@ -4936,6 +4937,25 @@ pub fn spawn_node_server(config: BobNodeConfig) -> Result<RunningNodeServer, &'s
             if tick_count % 60 == 5 {
                 inbox_triage::tick_daily_triage(&sched_ctx, &sched_data_dir, now);
                 let _ = inbox_triage::reconcile_writeback_queue(&sched_data_dir);
+            }
+            // Periodic cold session log hygiene: run ~60s after boot, then every 24h.
+            if (last_cold_prune_ms == 0 && tick_count >= 60)
+                || (last_cold_prune_ms > 0 && now.saturating_sub(last_cold_prune_ms) >= 86_400_000)
+            {
+                last_cold_prune_ms = now;
+                let prune_dir = sched_data_dir.clone();
+                std::thread::spawn(move || {
+                    if let Ok(res) = bob_runtime::agy_directory::prune_local_cold_sessions(&prune_dir) {
+                        let archived = res["archived_count"].as_u64().unwrap_or(0);
+                        let deleted = res["deleted_scratch_count"].as_u64().unwrap_or(0);
+                        if archived > 0 || deleted > 0 {
+                            eprintln!(
+                                "bob-node cold-session prune: archived={archived}, deleted_scratch={deleted}, freed_bytes={}",
+                                res["freed_bytes"].as_u64().unwrap_or(0)
+                            );
+                        }
+                    }
+                });
             }
             tick_count = tick_count.wrapping_add(1);
             for _ in 0..5 {

@@ -875,6 +875,19 @@ def read_session_page(cfg, sid):
     cli_interrupted = False
     active_model = None
     active_reasoning_effort = None
+    file_size_bytes = 0
+    history_windowed = False
+    compaction_count = 0
+    _TAIL_WINDOW_BYTES = 8 * 1024 * 1024
+    def _record_file_stats(fp_path):
+        nonlocal file_size_bytes, history_windowed
+        try:
+            sz = fp_path.stat().st_size
+            file_size_bytes = max(file_size_bytes, int(sz))
+            if sz > _TAIL_WINDOW_BYTES:
+                history_windowed = True
+        except OSError:
+            pass
     push = lambda r, t, ts=0: ev.append((r, t.strip(), ts)) if (t or '').strip() else None
     if sid.startswith('agy:'):
         h, raw, adir = 'agy', sid.split(':', 1)[1], cfg.get('agyDataDir') or ''
@@ -904,6 +917,7 @@ def read_session_page(cfg, sid):
             if not tf.is_file():
                 tf = root / 'brain' / raw / '.system_generated' / 'logs' / 'transcript.jsonl'
             if tf.is_file():
+                _record_file_stats(tf)
                 fb = int(tf.stat().st_mtime * 1000)
                 for _, o in _iter_jsonl_windowed(tf):
                     ts, tp = _ts(o.get('created_at'), fb), o.get('type')
@@ -934,6 +948,7 @@ def read_session_page(cfg, sid):
                 ws = _copilot_workspace_meta(ws_file).get('cwd') or ws
             ev_file = sdir / 'events.jsonl'
             if ev_file.is_file():
+                _record_file_stats(ev_file)
                 fb = int(ev_file.stat().st_mtime * 1000)
                 for _, o in _iter_jsonl_windowed(ev_file):
                     ts, tp = _ts(o.get('timestamp'), fb), o.get('type')
@@ -973,12 +988,15 @@ def read_session_page(cfg, sid):
         h, raw, cdir = 'claude', sid.split(':', 1)[1], cfg.get('claudeDataDir') or ''
         m = list((Path(cdir) / 'projects').glob(f'*/{raw}.jsonl')) if cdir else []
         if m:
+            _record_file_stats(m[0])
             fb = int(m[0].stat().st_mtime * 1000)
             seen_uuids = set()
             skip_ping = False
             for _, o in _iter_jsonl_windowed(m[0]):
                 if o.get('cwd') and (not ws or ws in ('/home/bobbik', '/home/ubuntu')):
                     ws = o['cwd']
+                if o.get('subtype') == 'compact_boundary':
+                    compaction_count += 1
                 u = o.get('uuid')
                 if u:
                     if u in seen_uuids:
@@ -1048,6 +1066,7 @@ def read_session_page(cfg, sid):
         h, raw, pdir = 'pi', sid.split(':', 1)[1], cfg.get('piDataDir') or ''
         m = [p for p in Path(pdir).glob('**/*.jsonl') if raw in p.name] if pdir else []
         if m:
+            _record_file_stats(m[0])
             fb = int(m[0].stat().st_mtime * 1000)
             for _, o in _iter_jsonl_windowed(m[0]):
                 if o.get('type') == 'session':
@@ -1079,12 +1098,28 @@ def read_session_page(cfg, sid):
         m = [p for p in (Path(xdir) / 'sessions').glob('**/*.jsonl') if raw in p.name] if xdir else []
         if m:
             jpath = str(m[0])
+            _record_file_stats(m[0])
             fb = int(m[0].stat().st_mtime * 1000)
             current_turn = None
             tool_calls = {}
             for _, o in _iter_jsonl_windowed(m[0]):
                 ts = _ts(o.get('timestamp'), fb)
                 payload = o.get('payload') or {}
+                if o.get('type') == 'compacted' or (o.get('type') == 'event_msg' and payload.get('type') in ('context_compacted', 'compact_boundary')):
+                    compaction_count += 1
+                if o.get('type') == 'event_msg' and payload.get('type') == 'thread_settings_applied':
+                    ts_obj = payload.get('thread_settings') if isinstance(payload.get('thread_settings'), dict) else {}
+                    m_id = str(ts_obj.get('model') or '').strip()
+                    if m_id:
+                        active_model = m_id
+                    eff = (
+                        ts_obj.get('reasoning_effort')
+                        or ts_obj.get('effort')
+                        or ((ts_obj.get('collaboration_mode') or {}).get('settings') or {}).get('reasoning_effort')
+                    )
+                    eff_s = str(eff or '').strip().lower()
+                    if eff_s:
+                        active_reasoning_effort = eff_s
                 if o.get('type') == 'turn_context' or (o.get('type') == 'event_msg' and payload.get('type') == 'task_started'):
                     if o.get('type') == 'turn_context':
                         m_id = str(payload.get('model') or '').strip()
@@ -1217,8 +1252,11 @@ def read_session_page(cfg, sid):
         active_model = rec_model
     if not active_reasoning_effort and rec_effort:
         active_reasoning_effort = rec_effort
+    bloat_warning = bool(file_size_bytes >= 20 * 1024 * 1024 or compaction_count >= 5)
     out = {'harness': h, 'workspace': ws, 'messages': msgs, 'cli_interrupted': cli_interrupted,
            'active_model': active_model, 'active_reasoning_effort': active_reasoning_effort,
+           'file_size_bytes': file_size_bytes, 'history_windowed': history_windowed,
+           'compaction_count': compaction_count, 'bloat_warning': bloat_warning,
            'request_results': [{'request_id': r['request_id'], 'status': r.get('execution_status', 'completed'), 'error_code':r.get('error_code'), 'observed_at':r.get('ended_at') or r.get('started_at')} for r in recs if r.get('request_id')] + native_results}
     if cfg.get('mode') == 'page':
         holder = None
@@ -4985,6 +5023,162 @@ def observe_external_codex(cfg):
         if pipe:pipe.close()
 
 
+def prune_cold_sessions(cfg):
+    import gzip
+    codex_dir = Path(cfg.get('codexDataDir') or str(Path.home() / '.codex'))
+    claude_dir = Path(cfg.get('claudeDataDir') or str(Path.home() / '.claude'))
+    scratch_max_age_days = float(cfg.get('scratchMaxAgeDays', 7))
+    cold_age_days = float(cfg.get('coldAgeDays', 30))
+    cold_min_bytes = int(cfg.get('coldMinBytes', 20 * 1024 * 1024))
+    stale_age_days = float(cfg.get('staleAgeDays', 90))
+    stale_min_bytes = int(cfg.get('staleMinBytes', 5 * 1024 * 1024))
+    dry_run = bool(cfg.get('dryRun', False))
+    now_s = time.time()
+    archived_count = 0
+    deleted_scratch_count = 0
+    skipped_active = 0
+    freed_bytes = 0
+    archived_files = []
+
+    def _is_busy_holder(h_obj):
+        return bool(isinstance(h_obj, dict) and (h_obj.get('busy') or h_obj.get('held') or h_obj.get('running')))
+
+    def _atomic_gzip_and_remove(src_path, dst_gz):
+        nonlocal freed_bytes
+        dst_gz.parent.mkdir(parents=True, exist_ok=True)
+        tmp_gz = dst_gz.with_suffix(dst_gz.suffix + '.tmp')
+        try:
+            with open(src_path, 'rb') as fin, gzip.open(tmp_gz, 'wb', compresslevel=6) as fout:
+                while True:
+                    chunk = fin.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    fout.write(chunk)
+            with gzip.open(tmp_gz, 'rb') as chk:
+                if not chk.read(1):
+                    raise ValueError('empty gzip output')
+            gz_size = tmp_gz.stat().st_size
+            os.replace(tmp_gz, dst_gz)
+            orig_size = src_path.stat().st_size
+            src_path.unlink()
+            freed_bytes += max(0, orig_size - gz_size)
+            return orig_size, gz_size
+        except Exception:
+            try:
+                if tmp_gz.exists():
+                    tmp_gz.unlink()
+            except OSError:
+                pass
+            raise
+
+    codex_sessions = codex_dir / 'sessions'
+    codex_archive = codex_dir / 'sessions_archive'
+    if codex_sessions.is_dir():
+        for jf in sorted(codex_sessions.rglob('*.jsonl')):
+            try:
+                st = jf.stat()
+            except OSError:
+                continue
+            age_days = (now_s - st.st_mtime) / 86400.0
+            size = st.st_size
+            sid = None
+            cwd = ''
+            try:
+                with jf.open('r', encoding='utf-8', errors='replace') as fh:
+                    for i, ln in enumerate(fh):
+                        if i > 12:
+                            break
+                        if '"session_meta"' not in ln:
+                            continue
+                        obj = _j(ln)
+                        if obj.get('type') == 'session_meta':
+                            p = obj.get('payload') or {}
+                            sid = p.get('id') or p.get('session_id')
+                            cwd = str(p.get('cwd') or '')
+                            break
+            except OSError:
+                continue
+            if not sid:
+                m = re.search(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', jf.name)
+                sid = m.group(1) if m else jf.stem
+            full_sid = f'codex:{sid}'
+            if _is_automated_scratch_cwd(cwd) and age_days >= scratch_max_age_days:
+                if _is_busy_holder(_safe_codex_holder(full_sid, str(jf))) or _is_busy_holder(_inspect_bob_holder(full_sid)):
+                    skipped_active += 1
+                    continue
+                if not dry_run:
+                    try:
+                        jf.unlink()
+                    except OSError:
+                        continue
+                deleted_scratch_count += 1
+                freed_bytes += size
+                if len(archived_files) < 50:
+                    archived_files.append({'kind': 'scratch_deleted', 'path': str(jf), 'bytes': size, 'age_days': round(age_days, 1)})
+                continue
+            should_archive = (age_days >= cold_age_days and size >= cold_min_bytes) or (age_days >= stale_age_days and size >= stale_min_bytes)
+            if not should_archive:
+                continue
+            if _is_busy_holder(_safe_codex_holder(full_sid, str(jf))) or _is_busy_holder(_inspect_bob_holder(full_sid)):
+                skipped_active += 1
+                continue
+            rel = jf.relative_to(codex_sessions)
+            dst_gz = codex_archive / (str(rel) + '.gz')
+            if dry_run:
+                archived_count += 1
+                if len(archived_files) < 50:
+                    archived_files.append({'kind': 'codex_archive', 'path': str(jf), 'dst': str(dst_gz), 'bytes': size, 'age_days': round(age_days, 1)})
+            else:
+                try:
+                    orig_sz, gz_sz = _atomic_gzip_and_remove(jf, dst_gz)
+                    archived_count += 1
+                    if len(archived_files) < 50:
+                        archived_files.append({'kind': 'codex_archive', 'path': str(jf), 'dst': str(dst_gz), 'bytes': orig_sz, 'gz_bytes': gz_sz, 'age_days': round(age_days, 1)})
+                except Exception:
+                    continue
+
+    claude_projects = claude_dir / 'projects'
+    claude_archive = claude_dir / 'projects_archive'
+    if claude_projects.is_dir():
+        for jf in sorted(claude_projects.rglob('*.jsonl')):
+            try:
+                st = jf.stat()
+            except OSError:
+                continue
+            age_days = (now_s - st.st_mtime) / 86400.0
+            size = st.st_size
+            should_archive = (age_days >= cold_age_days and size >= cold_min_bytes) or (age_days >= stale_age_days and size >= stale_min_bytes)
+            if not should_archive:
+                continue
+            full_sid = f'claude-jsonl:{jf.stem}'
+            if _is_busy_holder(_safe_claude_holder(full_sid)) or _is_busy_holder(_inspect_bob_holder(full_sid)):
+                skipped_active += 1
+                continue
+            rel = jf.relative_to(claude_projects)
+            dst_gz = claude_archive / (str(rel) + '.gz')
+            if dry_run:
+                archived_count += 1
+                if len(archived_files) < 50:
+                    archived_files.append({'kind': 'claude_archive', 'path': str(jf), 'dst': str(dst_gz), 'bytes': size, 'age_days': round(age_days, 1)})
+            else:
+                try:
+                    orig_sz, gz_sz = _atomic_gzip_and_remove(jf, dst_gz)
+                    archived_count += 1
+                    if len(archived_files) < 50:
+                        archived_files.append({'kind': 'claude_archive', 'path': str(jf), 'dst': str(dst_gz), 'bytes': orig_sz, 'gz_bytes': gz_sz, 'age_days': round(age_days, 1)})
+                except Exception:
+                    continue
+
+    return {
+        'dry_run': dry_run,
+        'archived_count': archived_count,
+        'deleted_scratch_count': deleted_scratch_count,
+        'skipped_active': skipped_active,
+        'freed_bytes': freed_bytes,
+        'archived_files': archived_files,
+    }
+
+
 if __name__ == '__main__':
     try:
         a1 = sys.argv[1] if len(sys.argv) > 1 else ''
@@ -4993,6 +5187,8 @@ if __name__ == '__main__':
             m = cfg.get('mode', 'list')
             if m == 'page':
                 print(json.dumps(read_session_page(cfg, cfg.get('sessionId', '')), ensure_ascii=False))
+            elif m == 'prune_cold_sessions':
+                print(json.dumps(prune_cold_sessions(cfg), ensure_ascii=False))
             elif m == 'policy_cancel':
                 print(json.dumps(cancel_policy_executions(cfg.get('tool'))))
             elif m == 'setup':

@@ -719,13 +719,13 @@ impl BobToolBus {
             "dispatch_to_node_session".to_string(),
             ToolSpec {
                 name: "dispatch_to_node_session".to_string(),
-                description: "Dispatches a subtask prompt to an existing or newly created remote node coding session (Codex/AGY/Claude/DSH/Pi/Copilot or generic ACP CLI such as Kimi/Qoder/ZCode/WorkBuddy/Goose) tracked by the Orchestration Watcher with DoD and L1/L2 stage-gate controls. Side effect: requires user approval before execution."
+                description: "Dispatches a subtask prompt to an existing or newly created remote node coding session (Codex/AGY/Claude/DSH/Pi/Copilot or generic ACP CLI such as Kimi/Qoder/ZCode/WorkBuddy/Goose) tracked by the Orchestration Watcher with DoD and L1/L2 stage-gate controls. Prefer starting a fresh milestone/feature-scoped session (omit session_id) for new features or when an existing session has bloat_warning=true; persist durable decisions and progress in repo docs (HANDOFF.md / CURRENT_STAGE.md). Side effect: requires user approval before execution."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "connection_id": { "type": "string", "description": "Target connection or cluster node ID (from platform_overview, or 'local')" },
-                        "session_id": { "type": "string", "description": "Existing session ID to continue. Omit or leave empty to start a brand-new session in `workspace` with `harness`." },
+                        "session_id": { "type": "string", "description": "Existing session ID to continue only when directly resuming the same active subtask and not bloated. Omit or leave empty to start a clean milestone/feature-scoped session in `workspace` with `harness`." },
                         "harness": { "type": "string", "enum": crate::harness_registry::DISPATCHABLE_TOOL_IDS, "description": "Target coding harness when creating a new session (default: codex). Must be installed and enabled in tool_policy on the target node." },
                         "model": { "type": "string", "description": "Optional target model ID supported by the chosen harness (e.g. 'claude-opus-5-5-high' or 'gemini-4-neon-high' for agy; 'gpt-6.3-astra' for codex)." },
                         "workspace": { "type": "string", "description": "Exact authorized absolute workspace directory on the target node (call node_bootstrap_workspace first for brand-new projects)" },

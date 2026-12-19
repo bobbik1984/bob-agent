@@ -368,3 +368,23 @@ Codex 官方常驻 app-server 已加载的会话，发送必须优先连接同�
 3. **统一 `delegation_id` 与防撕裂契约（严禁第四套账本）**：`del-...` 只作关联键在读时由叶子记录（`WorkerTaskRecord` / `OrchestrationRun` / `ChiefOrder`）投影总状态；补齐持久化崩坏防清库、`revision` CAS 与 `Dispatching` 意图态。
 4. **主对话不抢占（`P0`）与显式续接**：修复 `jarvis.rs:932` 锁内 IO 与无条件劫持，默认回主对话并取消假报 `Completed`；续接优先显式指向，严禁低置信度推断或短确认词触发高影响操作。
 5. **双轴恢复、动态静默与确定性验收**：基础设施 `attempt` 与业务 `round`（`evaluate_round_outcome`）严格分离；以**最晚安全介入时间**取代“首次失败绝不告警”；未知副作用严格遵循 `Check-Before-Retry` / 至多一次边界；`dod_satisfied = true` 仅允许由绑定 `request_id` 的确定性验证器置位，无法证明者诚实标为 `VerificationUnproven`。
+
+### 会话生命周期、冷热分层与定期历史清理（2026-12-19）
+
+为避免外部 CLI（Codex / Claude Code 等）单文件只追加、内联大工具输出与 base64 图片导致单会话膨胀到 GB 级（实测某 1.13 GB 长期会话中 92.1% 为工具输出、4.6% 为压缩快照、正文仅 0.3%），平台统一实施四层治理：
+
+1. **大对象外置与真相源分离**：
+   - 图片、渲染图、长命令输出与大 diff 应落盘为独立工件/缓存文件，会话正文仅保留路径引用与简短摘要，严禁把大二进制内联进对话上下文。
+   - 长期跨阶段状态由仓库文档（`CURRENT_STAGE.md` / `HANDOFF.md` / `DECISIONS.md`）与 Git 提交承载，而不依赖无限长的历史对话。
+2. **按模块/里程碑切片与一键交接（Session-per-Feature + Handoff）**：
+   - `bob_runtime` `read_session_page` 采集并透传 `file_size_bytes`、`history_windowed`、`compaction_count` 与 `bloat_warning`（`>= 20 MB` 或压缩次数 `>= 5`），兼容 Codex `event_msg:thread_settings_applied` 以准确回显模型与思考强度。
+   - 前端 `DshSessions.vue` 在触发膨胀阈值或尾窗读取时显示轻量提示条 `.dsh-bloat-banner`，支持一键「总结交接并开新会话」（调用 `useChatSession.mjs` `startHandoffConversation`，预填同节点/项目/工作区/工具/模型与精简交接提示词，引导新会话读仓库文档而非全量重读旧日志）。
+   - `dispatch_to_node_session` 工具契约明确要求新功能或存在 `bloat_warning=true` 时优先新开里程碑会话（省略 `session_id`）。
+3. **读侧尾窗分片（毫秒级加载）**：
+   - `_iter_jsonl_windowed` 在文件超过 `8 MB` 时仅读头部 `64 KB`（恢复 `session_meta`/`cwd`）与尾部 `8 MB`（恢复近期轮次与模型设置），覆盖 `agy`、`copilot`、`claude-jsonl`、`pi` 与 `codex`。
+4. **节点自动冷日志归档与临时任务回收**：
+   - 自动化流水线/验证工作区（`/intake_runs/`、`/verification-workspaces/`）在源头使用 `--ephemeral` 并由扫描层/目录层双重屏蔽，禁止污染用户任务列表。
+   - `bob-node` 后台调度线程在启动后约 60s 及每 24h 调用 `prune_local_cold_sessions`（`agy_index_probe.py` `prune_cold_sessions`）：
+     - 超过 **7 天** 的自动化临时目录会话直接清理；
+     - 超过 **30 天且 `>= 20 MB`** 或超过 **90 天且 `>= 5 MB`** 的非活跃/无持有者原始 `.jsonl`，经原子 `gzip` 写入 `sessions_archive/`（Codex）或 `projects_archive/`（Claude）并校验可读性后移除原文件；
+     - 任何活跃或被终端/Bob 持有的会话一律跳过，确保零误伤。
