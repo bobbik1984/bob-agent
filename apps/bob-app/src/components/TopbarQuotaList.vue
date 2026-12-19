@@ -7,26 +7,85 @@ defineProps({
 });
 
 const { t } = useI18n();
+
+function clampPct(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(100, n));
+}
+
+function remainingPct(item) {
+  if (!item?.compact || item.compact.expired) return 0;
+  return clampPct(item.compact.remaining_percent);
+}
+
+function hasTimeMarker(item) {
+  const raw = item?.compact?.timePercent;
+  if (!item?.compact || item.compact.expired || raw === null || raw === undefined || raw === '') {
+    return false;
+  }
+  return Number.isFinite(Number(raw));
+}
+
+function clampedTimePct(item) {
+  return clampPct(item?.compact?.timePercent);
+}
+
+function isQuotaTight(item) {
+  return hasTimeMarker(item) && remainingPct(item) < clampedTimePct(item);
+}
+
+function rowTitle(item) {
+  return [
+    item.label,
+    item.compact?.id,
+    item.compact?.timeText && `${t('quotaResetTime')} ${item.compact.timeText}`,
+    item.source && t('quotaSource', { node: item.source }),
+    item.updated && t('quotaUpdatedAt', { time: item.updated }),
+    item.status === 'stale' && t('quotaStale'),
+    !item.compact && t('quotaAwaitingSource'),
+  ].filter(Boolean).join(' · ');
+}
+
+function meterValueText(item) {
+  if (!item?.compact) return t('quotaAwaitingSource');
+  if (item.compact.expired) return t('quotaWindowExpired');
+  const parts = [`${Math.round(remainingPct(item))}%`];
+  if (item.compact.timeText) parts.push(`${t('quotaResetTime')} ${item.compact.timeText}`);
+  if (item.status === 'stale') parts.push(t('quotaStale'));
+  return parts.join(' · ');
+}
 </script>
 
 <template>
   <div class="quota-sub-section" :aria-label="t('quotaSubscription')">
-    <div v-for="item in items" :key="item.id" class="quota-sub-row"
-      :title="[item.label, item.compact?.id, item.source && t('quotaSource', {node:item.source}), item.updated && t('quotaUpdatedAt', {time:item.updated}), item.status === 'stale' && t('quotaStale'), !item.compact && t('quotaAwaitingSource')].filter(Boolean).join(' · ')">
+    <div v-for="item in items" :key="item.id" class="quota-sub-row" :title="rowTitle(item)">
       <span class="quota-brand-badge"><img :src="item.logo" :alt="item.label" class="quota-brand-logo" /></span>
-      <div class="quota-dual-bars">
-        <div class="quota-bar-line">
-          <div class="quota-bar-track" role="meter" :aria-label="item.label + ' ' + t('quotaSubscription')" :aria-valuenow="item.compact && !item.compact.expired ? item.compact.remaining_percent : undefined" :aria-valuetext="!item.compact ? t('quotaAwaitingSource') : item.compact.expired ? t('quotaWindowExpired') : item.status === 'stale' ? t('quotaStale') : undefined" aria-valuemin="0" aria-valuemax="100">
-            <div class="quota-bar-fill quota-remaining-fill" :style="{'--remaining': item.compact && !item.compact.expired ? item.compact.remaining_percent + '%' : '0%'}"></div>
-          </div>
-          <span class="quota-bar-pct">{{ item.compact && !item.compact.expired ? Math.round(item.compact.remaining_percent) + '%' : '—' }}<span v-if="item.status === 'stale'" :aria-label="t('quotaStale')">*</span></span>
+      <div class="quota-bar-line">
+        <div
+          class="quota-bar-track"
+          role="meter"
+          :aria-label="item.label + ' ' + t('quotaSubscription')"
+          :aria-valuenow="item.compact && !item.compact.expired ? remainingPct(item) : undefined"
+          :aria-valuetext="meterValueText(item)"
+          aria-valuemin="0"
+          aria-valuemax="100"
+        >
+          <div
+            class="quota-bar-fill quota-remaining-fill"
+            :style="{ '--remaining': remainingPct(item) + '%' }"
+          ></div>
+          <span
+            v-if="hasTimeMarker(item)"
+            class="quota-time-marker"
+            :class="{ 'is-tight': isQuotaTight(item) }"
+            :style="{ '--time-pct': clampedTimePct(item) + '%' }"
+            aria-hidden="true"
+          ></span>
         </div>
-        <div class="quota-bar-line">
-          <div class="quota-bar-track" role="meter" :aria-label="item.label + ' ' + t('quotaResetTime')" :aria-valuenow="item.compact?.timePercent ?? undefined" :aria-valuetext="item.compact?.timeText || t('quotaAwaitingSource')" aria-valuemin="0" aria-valuemax="100">
-            <div class="quota-bar-fill quota-time-fill" :style="{width: (item.compact?.timePercent ?? 0) + '%'}"></div>
-          </div>
-          <span class="quota-bar-pct quota-time-text">{{ item.compact?.timeText || '—' }}</span>
-        </div>
+        <span class="quota-bar-pct">
+          {{ item.compact && !item.compact.expired ? Math.round(remainingPct(item)) + '%' : '—' }}<span v-if="item.status === 'stale'" :aria-label="t('quotaStale')">*</span>
+        </span>
       </div>
     </div>
     <div v-if="checkpoint?.configured" class="quota-checkpoint-status" role="status">

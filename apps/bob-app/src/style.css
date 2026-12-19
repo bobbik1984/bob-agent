@@ -3913,21 +3913,25 @@ dialog::backdrop {
 :root {
   --quota-track: color-mix(in srgb, var(--text-primary) 12%, var(--bg-primary));
   --quota-time: color-mix(in srgb, var(--text-primary) 35%, var(--bg-primary));
+  --quota-time-marker: color-mix(in srgb, var(--text-primary) 72%, var(--bg-primary));
 }
 [data-theme='dark'] {
   --quota-track: color-mix(in srgb, var(--text-primary) 15%, var(--bg-primary));
   --quota-time: color-mix(in srgb, var(--text-primary) 45%, var(--bg-primary));
+  --quota-time-marker: color-mix(in srgb, var(--text-primary) 82%, var(--bg-primary));
 }
 .quota-sub-section { background:transparent; border:0; padding:6px 0; gap:0; }
-.quota-sub-row { align-items:center; padding:13px 4px; gap:12px; }
+.quota-sub-row { align-items:center; padding:8px 4px; gap:10px; }
 .quota-brand-badge { width:22px; height:22px; padding:0; border:0; background:transparent; }
 .quota-dual-bars { gap:4px; }
-.quota-bar-line { gap:10px; min-height:12px; }
-.quota-bar-track { position:relative; height:3px; border-radius:2px; background:var(--quota-track); }
-.quota-bar-fill { position:absolute; right:0; top:0; border-radius:2px; }
+.quota-bar-line { flex:1; min-width:0; gap:8px; min-height:16px; }
+.quota-bar-track { position:relative; flex:1; height:5px; border-radius:999px; background:var(--quota-track); overflow:visible; }
+.quota-bar-fill { position:absolute; left:0; right:auto; top:0; height:100%; border-radius:999px; }
 .quota-remaining-fill { width:var(--remaining); background:color-mix(in srgb,var(--color-success) var(--remaining),var(--color-error)); }
 .quota-time-fill { background:var(--quota-time); }
-.quota-bar-pct { width:6ch; white-space:nowrap; font-size:10px; font-weight:400; color:var(--text-primary); }
+.quota-time-marker { position:absolute; top:50%; left:var(--time-pct); width:2px; height:11px; border-radius:999px; transform:translate(-50%, -50%); background:var(--quota-time-marker); box-shadow:0 0 0 1px var(--bg-primary); pointer-events:none; z-index:1; transition:left 0.25s ease; }
+.quota-time-marker.is-tight { background:var(--color-error); }
+.quota-bar-pct { width:4.2ch; white-space:nowrap; font-size:10px; font-weight:400; color:var(--text-primary); }
 .quota-time-text { color:var(--text-secondary); }
 .quota-checkpoint-status { display:flex; align-items:center; gap:6px; margin-top:6px; padding-top:6px; border-top:1px solid var(--line); font-size:11px; color:var(--text-tertiary); }
 .quota-checkpoint-dot { width:7px; height:7px; border-radius:999px; flex:0 0 auto; background:var(--text-tertiary); }

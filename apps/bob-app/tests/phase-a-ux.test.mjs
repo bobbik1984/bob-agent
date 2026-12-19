@@ -520,6 +520,19 @@ test('Bottom pull-up refresh, top-right force refresh icon, and unified composer
   assert.match(styleCss, /\.composer-submit-btn\{margin-left:auto;flex-shrink:0;height:1\.85rem;/);
 });
 
+test('TopbarQuotaList merges remaining quota and remaining time into single-axis bullet bar', async () => {
+  const { parse, compileScript } = await import('vue/compiler-sfc');
+  const quotaVue = readFileSync(new URL('../src/components/TopbarQuotaList.vue', import.meta.url), 'utf8');
+  assert.ok(quotaVue.includes('quota-remaining-fill'), 'keeps remaining quota gradient fill');
+  assert.ok(quotaVue.includes('quota-time-marker'), 'renders vertical remaining-time tick marker');
+  assert.ok(!quotaVue.includes('quota-time-fill'), 'removes separate second time bar row');
+  assert.ok(!quotaVue.includes('quota-dual-bars'), 'removes two-row dual-bar container');
+  assert.doesNotMatch(quotaVue, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, 'uses theme tokens only');
+  const { descriptor } = parse(quotaVue, { filename: 'TopbarQuotaList.vue' });
+  const compiled = compileScript(descriptor, { id: 'TopbarQuotaList.vue', inlineTemplate: true });
+  assert.deepEqual([...new Set([...compiled.content.matchAll(/_ctx\.([a-zA-Z0-9_]+)/g)].map(m => m[1]))], []);
+});
+
 test('native snapshot refresh replaces growing text even when cursor is unchanged', async () => {
   let text='partial';
   const {a}=mountDsh(new Map(), {dshPage:async(c,s)=>({address:{connection_id:c,session_id:s},cursor:1,before:1,has_more:false,history_snapshot:true,messages:[{sequence:1,role:'assistant',text}]})});
