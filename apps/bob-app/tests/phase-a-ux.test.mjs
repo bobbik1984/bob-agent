@@ -516,6 +516,7 @@ test('Bottom pull-up refresh, top-right force refresh icon, and unified composer
 
   const styleCss = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
   assert.match(styleCss, /\.device-indicator svg\{width:17px;height:17px;/);
+  assert.match(styleCss, /\.topbar-node-menu\s*\{[^}]*margin-left:\s*auto;/);
   assert.match(styleCss, /\.composer-submit-btn\{margin-left:auto;flex-shrink:0;height:1\.85rem;/);
 });
 

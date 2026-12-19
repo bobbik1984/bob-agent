@@ -5048,9 +5048,15 @@ svg {
 }
 
 .topbar-node-menu {
+  margin-left: auto;
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+}
+
+.topbar-node-menu .device-indicator {
+  margin-left: 0;
 }
 
 .node-status-popover {
