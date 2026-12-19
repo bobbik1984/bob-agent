@@ -1141,6 +1141,124 @@ mod native_grant_tests {
         assert_eq!(parsed["active_model"], "gpt-6.3-astra");
         assert_eq!(parsed["active_reasoning_effort"], "high");
     }
+
+    #[test]
+    fn discover_codex_excludes_intake_runs_and_verification_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_dir = dir.path().join("codex");
+        let sess_dir = codex_dir.join("sessions").join("2026").join("12").join("17");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+
+        let write_rollout = |name: &str, sid: &str, cwd: &str, prompt: &str| {
+            let p = sess_dir.join(name);
+            let lines = [
+                json!({"timestamp":"2026-12-17T08:00:00Z","type":"session_meta","payload":{"id":sid,"cwd":cwd}}),
+                json!({"timestamp":"2026-12-17T08:00:01Z","type":"response_item","payload":{"role":"user","content":[{"type":"text","text":prompt}]}}),
+            ];
+            std::fs::write(p, lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+        };
+
+        write_rollout(
+            "rollout-intake.jsonl",
+            "11111111-1111-1111-1111-111111111111",
+            "/home/ubuntu/Bob_Studio/projects/longhua_3d_models/scripts/intake_runs/20261217_155641_cc506e79",
+            "auto intake run",
+        );
+        write_rollout(
+            "rollout-verify.jsonl",
+            "22222222-2222-2222-2222-222222222222",
+            "/home/ubuntu/.local/share/bob-native/verification-workspaces/tool-inventory/codex",
+            "tool inventory probe",
+        );
+        write_rollout(
+            "rollout-real.jsonl",
+            "33333333-3333-3333-3333-333333333333",
+            "/home/bobbik/work/sea2",
+            "real sea2 feature work",
+        );
+
+        let probe = format!(
+            "{}\nimport sys, json\nprint(json.dumps(discover_codex(sys.argv[1])))",
+            include_str!("agy_index_probe.py").replace("if __name__ == '__main__':", "if False:")
+        );
+        let out = run_local_python(&codex_dir.to_string_lossy(), 15, &probe).unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        let arr = parsed.as_array().unwrap();
+        assert_eq!(arr.len(), 1, "expected only real project rollout, got {arr:?}");
+        assert_eq!(arr[0]["id"], "codex:33333333-3333-3333-3333-333333333333");
+    }
+
+    #[test]
+    fn codex_session_page_tail_reads_large_rollout_preserving_head_cwd_and_tail_model() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let codex_dir = dir.path().join("codex");
+        let sess_dir = codex_dir.join("sessions").join("2026").join("11").join("04");
+        let ws_dir = dir.path().join("sea2_ws");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let sid = "01a1a242-5eae-7df1-b0e6-4ccf81051b4e";
+        let rollout = sess_dir.join(format!("rollout-2026-11-04T00-33-51-{sid}.jsonl"));
+        {
+            let mut f = std::fs::File::create(&rollout).unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({"timestamp":"2026-11-04T00:33:51Z","type":"session_meta","payload":{"id":sid,"cwd":ws_dir}})
+            )
+            .unwrap();
+            let filler = json!({
+                "timestamp":"2026-11-05T00:00:00Z",
+                "type":"response_item",
+                "payload":{"role":"assistant","content":[{"type":"text","text":"x".repeat(4000)}]}
+            })
+            .to_string();
+            for _ in 0..2300 {
+                writeln!(f, "{filler}").unwrap();
+            }
+            writeln!(
+                f,
+                "{}",
+                json!({"timestamp":"2026-12-19T08:00:00Z","type":"turn_context","payload":{"turn_id":"t_tail","model":"gpt-6.3-astra","reasoning_effort":"high"}})
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({"timestamp":"2026-12-19T08:00:05Z","type":"response_item","payload":{"role":"user","content":[{"type":"text","text":"tail_user_marker"}]}})
+            )
+            .unwrap();
+            writeln!(
+                f,
+                "{}",
+                json!({"timestamp":"2026-12-19T08:00:10Z","type":"response_item","payload":{"role":"assistant","content":[{"type":"text","text":"tail_assistant_marker"}]}})
+            )
+            .unwrap();
+        }
+        assert!(std::fs::metadata(&rollout).unwrap().len() > 9 * 1024 * 1024);
+
+        let probe = format!(
+            "{}\nimport sys, json\nprint(json.dumps(read_session_page(json.loads(sys.argv[1]), 'codex:{sid}')))",
+            include_str!("agy_index_probe.py").replace("if __name__ == '__main__':", "if False:")
+        );
+        let cfg = json!({ "mode": "page", "sessionId": format!("codex:{sid}"), "codexDataDir": codex_dir }).to_string();
+        let t0 = std::time::Instant::now();
+        let out = run_local_python(&cfg, 15, &probe).unwrap();
+        assert!(t0.elapsed().as_secs_f32() < 3.0, "tail read took too long: {:?}", t0.elapsed());
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["workspace"], ws_dir.to_string_lossy().to_string());
+        assert_eq!(parsed["active_model"], "gpt-6.3-astra");
+        assert_eq!(parsed["active_reasoning_effort"], "high");
+        let joined = parsed["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("tail_user_marker"), "missing tail user msg: {joined}");
+        assert!(joined.contains("tail_assistant_marker"), "missing tail assistant msg: {joined}");
+    }
 }
 
 pub fn cancel_disabled_tool(data:&Path,tool:&str)->Result<Value,&'static str>{

@@ -16,7 +16,7 @@ import DesktopWelcomeOverlay from './components/DesktopWelcomeOverlay.vue';
 import PrimaryNavIcon from './components/PrimaryNavIcon.vue';
 import TopbarOrbMenu from './components/TopbarOrbMenu.vue';
 import TopbarNodeMenu from './components/TopbarNodeMenu.vue';
-import TopbarQuotaList from './components/TopbarQuotaList.vue';
+import TopbarMoreMenu from './components/TopbarMoreMenu.vue';
 import { PRIMARY_DESTINATIONS, isTopbarSessionConfigVisible } from './navigation-ia.mjs';
 import { bindViewport } from './viewport.mjs';
 import { isBobNodeRuntime } from './http-bridge.mjs';
@@ -234,13 +234,7 @@ function handleVisibilityChange() {
   if (typeof document !== 'undefined' && !document.hidden) resetSyncBackoffAndReload();
 }
 
-function dismissConversationMenu(event) {
-  const menu = document.querySelector('.conversation-menu[open]');
-  if (menu && !menu.contains(event.target)) menu.open = false;
-}
-
-function handleConversationMenuToggle(event) {
-  if (!event?.currentTarget?.open) return;
+function handleConversationMenuOpen() {
   void loadModelHub({ skipAutoDiscover: true });
   void jarvisHome?.refreshJarvisState(sessionId.value);
   if (!isBobNodeRuntime() && available && devicePaired.value && typeof kernelBridge.syncHome === 'function') {
@@ -256,7 +250,6 @@ onMounted(async () => {
   updateLayoutState();
   window.addEventListener('resize', updateLayoutState, { passive: true });
   document.addEventListener('pointerdown', handleGlobalPointerDown, true);
-  document.addEventListener('pointerdown', dismissConversationMenu);
   document.addEventListener('keydown', handleGlobalKeydown);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   await securityLock.refresh();
@@ -285,7 +278,6 @@ onUnmounted(() => {
   if (typeof window !== 'undefined') window.removeEventListener('resize', updateLayoutState);
   if (typeof document !== 'undefined') {
     document.removeEventListener('pointerdown', handleGlobalPointerDown, true);
-    document.removeEventListener('pointerdown', dismissConversationMenu);
     document.removeEventListener('keydown', handleGlobalKeydown);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
   }
@@ -320,18 +312,21 @@ onUnmounted(() => {
       <button v-if="showRemoteSessionConfigBtn" type="button" class="icon-button topbar-session-config" :aria-expanded="remoteSessionConfigOpen" :aria-label="t('sessionConfigTitle')" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>
       </button>
-      <details class="conversation-menu" @toggle="handleConversationMenuToggle" @keydown.esc="$event.currentTarget.open=false; $event.currentTarget.querySelector('summary').focus()" @focusout="$event.relatedTarget && !$event.currentTarget.contains($event.relatedTarget) && ($event.currentTarget.open=false)">
-        <summary :aria-label="t('conversationMenu')"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg></summary>
-        <div class="conversation-menu-panel">
-          <button type="button" class="conversation-menu-action" @click="immersive = !immersive; $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>{{ t(immersive ? 'exitImmersive' : 'enterImmersive') }}</button>
-          <button type="button" class="conversation-menu-action" @click="settingsOpen = true; $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>{{ t('settings') }}</button>
-          <button v-if="activeDrawer === 'chat' && !remoteConversation && !isMainAssistantView && (messages?.length > 0)" type="button" class="conversation-menu-action" @click="promoteConversationToWork(); $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>{{ t('promoteToWorkBtn') }}</button>
-          <button v-if="activeDrawer === 'chat' && !remoteConversation && (!sessionId || sessionId === assistantConversationId)" type="button" class="conversation-menu-action" @click="jarvisHome.widgetSheetOpen.value = !jarvisHome.widgetSheetOpen.value; jarvisHome.editingWidgets.value = jarvisHome.widgetSheetOpen.value; $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>{{ t(jarvisHome.widgetSheetOpen.value ? 'jarvisCloseWidgetsSheet' : 'jarvisCustomizeWidgets') }}</button>
-          <div class="conversation-menu-divider" role="separator"></div>
-          <TopbarQuotaList :items="subscriptionQuotas" :checkpoint="quotaCheckpoint" />
-
-        </div>
-      </details>
+      <TopbarMoreMenu
+        :is-compact="layoutState.isCompact"
+        :immersive="immersive"
+        :can-promote-to-work="Boolean(activeDrawer === 'chat' && !remoteConversation && !isMainAssistantView && messages?.length > 0)"
+        :can-customize-widgets="Boolean(activeDrawer === 'chat' && !remoteConversation && (!sessionId || sessionId === assistantConversationId))"
+        :widget-sheet-open="Boolean(jarvisHome?.widgetSheetOpen?.value)"
+        :subscription-quotas="subscriptionQuotas"
+        :quota-checkpoint="quotaCheckpoint"
+        :context-key="orbContextKey"
+        @open="handleConversationMenuOpen"
+        @toggle-immersive="immersive = !immersive"
+        @open-settings="settingsOpen = true"
+        @promote-to-work="promoteConversationToWork()"
+        @toggle-widgets="jarvisHome.widgetSheetOpen.value = !jarvisHome.widgetSheetOpen.value; jarvisHome.editingWidgets.value = jarvisHome.widgetSheetOpen.value"
+      />
       <DesktopWindowControls />
     </header>
 

@@ -490,6 +490,54 @@ def discover_copilot(d, limit=30):
                            title or fp or f'Copilot · {wn} ({sid[:8]})', cwd or wn, ms, max(cnt, 1), 'completed', False, fp, ls))
     return out
 
+def _is_automated_scratch_cwd(cwd):
+    norm = str(cwd or '').replace('\\', '/').lower()
+    if not norm:
+        return False
+    return '/intake_runs/' in norm or norm.endswith('/intake_runs') or '/verification-workspaces/' in norm or norm.endswith('/verification-workspaces')
+
+def _iter_jsonl_windowed(f, max_tail_bytes=8 * 1024 * 1024, head_bytes=65536):
+    try:
+        sz = f.stat().st_size
+    except OSError:
+        return
+    if sz <= max_tail_bytes:
+        yield from _iter_jsonl(f)
+        return
+    try:
+        with open(f, 'rb') as fp:
+            head_raw = fp.read(head_bytes)
+            head_lines = head_raw.decode('utf-8', errors='replace').splitlines()
+            if sz > head_bytes and head_lines:
+                head_lines = head_lines[:-1]
+            for i, ln in enumerate(head_lines):
+                if i >= 10 and '"session_meta"' not in ln[:160] and '"type":"session"' not in ln[:160] and '"type": "session"' not in ln[:160]:
+                    continue
+                h = ln[:160]
+                if any(k in h for k in SKIP_TYPES):
+                    continue
+                o = _j(ln)
+                if isinstance(o, dict) and o:
+                    if i < 10 or o.get('type') in ('session_meta', 'session'):
+                        yield i, o
+            tail_start = max(head_bytes, sz - max_tail_bytes)
+            fp.seek(tail_start)
+            fp.readline()  # discard partial line at seek boundary
+            idx = 1000000
+            for raw_ln in fp:
+                ln = raw_ln.decode('utf-8', errors='replace')
+                h = ln[:160]
+                if any(k in h for k in SKIP_TYPES):
+                    continue
+                if len(ln) > 65536 and ('"tool_result"' in ln[:600] or '"base64"' in ln[:1200] or '"type":"user"' in h):
+                    continue
+                o = _j(ln)
+                if isinstance(o, dict) and o:
+                    yield idx, o
+                    idx += 1
+    except OSError:
+        return
+
 def _is_internal_codex_thread(payload):
     if not isinstance(payload, dict):
         return False
@@ -526,7 +574,7 @@ def discover_codex(d, limit=20):
                     ut = _clean(txt)
                 elif p.get('role') == 'assistant' and not at:
                     at = _clean(txt)
-        if guard:
+        if guard or _is_automated_scratch_cwd(cwd):
             continue
         if not sid:
             m = re.search(r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})', f.name)
@@ -857,7 +905,7 @@ def read_session_page(cfg, sid):
                 tf = root / 'brain' / raw / '.system_generated' / 'logs' / 'transcript.jsonl'
             if tf.is_file():
                 fb = int(tf.stat().st_mtime * 1000)
-                for _, o in _iter_jsonl(tf):
+                for _, o in _iter_jsonl_windowed(tf):
                     ts, tp = _ts(o.get('created_at'), fb), o.get('type')
                     if tp == 'USER_INPUT':
                         c = str(o.get('content') or '')
@@ -887,7 +935,7 @@ def read_session_page(cfg, sid):
             ev_file = sdir / 'events.jsonl'
             if ev_file.is_file():
                 fb = int(ev_file.stat().st_mtime * 1000)
-                for _, o in _iter_jsonl(ev_file):
+                for _, o in _iter_jsonl_windowed(ev_file):
                     ts, tp = _ts(o.get('timestamp'), fb), o.get('type')
                     data = o.get('data') if isinstance(o.get('data'), dict) else {}
                     if tp == 'user.message':
@@ -928,7 +976,7 @@ def read_session_page(cfg, sid):
             fb = int(m[0].stat().st_mtime * 1000)
             seen_uuids = set()
             skip_ping = False
-            for _, o in _iter_jsonl(m[0]):
+            for _, o in _iter_jsonl_windowed(m[0]):
                 if o.get('cwd') and (not ws or ws in ('/home/bobbik', '/home/ubuntu')):
                     ws = o['cwd']
                 u = o.get('uuid')
@@ -1001,7 +1049,7 @@ def read_session_page(cfg, sid):
         m = [p for p in Path(pdir).glob('**/*.jsonl') if raw in p.name] if pdir else []
         if m:
             fb = int(m[0].stat().st_mtime * 1000)
-            for _, o in _iter_jsonl(m[0]):
+            for _, o in _iter_jsonl_windowed(m[0]):
                 if o.get('type') == 'session':
                     ws = o.get('cwd') or ws
                 elif o.get('type') in ('model_change', 'model'):
@@ -1034,7 +1082,7 @@ def read_session_page(cfg, sid):
             fb = int(m[0].stat().st_mtime * 1000)
             current_turn = None
             tool_calls = {}
-            for _, o in _iter_jsonl(m[0]):
+            for _, o in _iter_jsonl_windowed(m[0]):
                 ts = _ts(o.get('timestamp'), fb)
                 payload = o.get('payload') or {}
                 if o.get('type') == 'turn_context' or (o.get('type') == 'event_msg' and payload.get('type') == 'task_started'):

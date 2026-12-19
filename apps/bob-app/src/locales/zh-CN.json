@@ -1635,5 +1635,9 @@
   "nodeStatusOffline": "离线",
   "nodeStatusUnverified": "待探测",
   "nodeStatusDisabled": "已停用",
-  "nodeRunningCount": "{count} 项任务运行中"
+  "nodeRunningCount": "{count} 项任务运行中",
+  "moreMenuTitle": "更多",
+  "moreMenuSubtitle": "常用入口与订阅额度",
+  "moreMenuClose": "关闭更多菜单",
+  "sessionModelPickerAria": "切换当前会话模型与思考强度"
 }

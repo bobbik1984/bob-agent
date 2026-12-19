@@ -545,6 +545,56 @@ test('TopbarQuotaList merges remaining quota and remaining time into single-axis
   assert.deepEqual([...new Set([...compiled.content.matchAll(/_ctx\.([a-zA-Z0-9_]+)/g)].map(m => m[1]))], []);
 });
 
+test('TopbarMoreMenu adapts top-right popover on desktop and bottom sheet on compact mobile', async () => {
+  const { parse, compileScript } = await import('vue/compiler-sfc');
+  const appVue = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+  assert.ok(appVue.split(/\r?\n/).length < 500, 'App.vue stays under 500 lines');
+  assert.match(appVue, /<TopbarMoreMenu[\s\S]*?:is-compact="layoutState\.isCompact"/);
+  const moreVue = readFileSync(new URL('../src/components/TopbarMoreMenu.vue', import.meta.url), 'utf8');
+  assert.ok(moreVue.includes('is-bottom-sheet') && moreVue.includes('more-sheet-backdrop'), 'renders bottom sheet for compact screens');
+  assert.ok(moreVue.includes('TopbarQuotaList'), 'embeds unified TopbarQuotaList');
+  assert.ok(moreVue.includes('v-if="isCompact"') && moreVue.includes("emit('open-settings')"), 'keeps settings inside mobile bottom sheet only');
+  assert.doesNotMatch(moreVue, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, 'uses theme tokens only');
+  const { descriptor } = parse(moreVue, { filename: 'TopbarMoreMenu.vue' });
+  const compiled = compileScript(descriptor, { id: 'TopbarMoreMenu.vue', inlineTemplate: true });
+  assert.deepEqual([...new Set([...compiled.content.matchAll(/_ctx\.([a-zA-Z0-9_]+)/g)].map(m => m[1]))], []);
+  const zh = JSON.parse(readFileSync(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'));
+  const en = JSON.parse(readFileSync(new URL('../src/locales/en-US.json', import.meta.url), 'utf8'));
+  for (const k of ['moreMenuTitle', 'moreMenuSubtitle', 'moreMenuClose', 'sessionModelPickerAria']) {
+    assert.ok(zh[k] && en[k], `missing locale key ${k}`);
+  }
+});
+
+test('DshSessions unifies model and effort picker in bottom composer toolbar', async () => {
+  const { parse, compileScript } = await import('vue/compiler-sfc');
+  const dshVue = readFileSync(new URL('../src/components/DshSessions.vue', import.meta.url), 'utf8');
+  assert.ok(dshVue.includes('dsh-composer-model-pill'), 'renders composer model pill');
+  assert.ok(dshVue.includes('dsh-model-popover'), 'renders upward model/effort popover in composer');
+  const configBlock = dshVue.match(/<div v-if="sessionConfigOpen"[\s\S]*?<\/div>\s*<\/div>\s*<\/div>/)?.[0] || '';
+  assert.ok(configBlock && !configBlock.includes('sessionModelLabel') && !configBlock.includes('sessionEffortLabel'), 'removes duplicate model/effort dropdowns from topbar session config popover');
+  assert.doesNotMatch(dshVue, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, 'DshSessions uses theme tokens only');
+  const { descriptor } = parse(dshVue, { filename: 'DshSessions.vue' });
+  compileScript(descriptor, { id: 'DshSessions.vue', inlineTemplate: true });
+});
+
+test('isTestOrScratchSession filters automated 3D intake_runs paths', async () => {
+  const { isTestOrScratchSession } = await import('../src/conversation-directory.mjs');
+  assert.equal(
+    isTestOrScratchSession({
+      title: 'Codex could not read viewport',
+      workspace: '/home/ubuntu/Bob_Studio/projects/longhua_3d_models/scripts/intake_runs/20261217_155641_cc506e79',
+    }),
+    true,
+  );
+  assert.equal(
+    isTestOrScratchSession({
+      title: 'sea2 development',
+      workspace: '/home/bobbik/work/sea2',
+    }),
+    false,
+  );
+});
+
 test('native snapshot refresh replaces growing text even when cursor is unchanged', async () => {
   let text='partial';
   const {a}=mountDsh(new Map(), {dshPage:async(c,s)=>({address:{connection_id:c,session_id:s},cursor:1,before:1,has_more:false,history_snapshot:true,messages:[{sequence:1,role:'assistant',text}]})});

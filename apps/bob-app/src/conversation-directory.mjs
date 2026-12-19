@@ -524,7 +524,7 @@ export function isTestOrScratchSession(row) {
   if (/(^|[\s_/-])(test|tmp|temp|scratch)([\s_/-]|$)/i.test(ws)) {
     return true;
   }
-  if (/(^|\/)(tmp|temp|verification-workspaces|bob-agy-candidates|bob-codex-candidates|bob-native-setup)(\/|$)/i.test(normWs)) {
+  if (/(^|\/)(tmp|temp|intake_runs|verification-workspaces|bob-agy-candidates|bob-codex-candidates|bob-native-setup)(\/|$)/i.test(normWs)) {
     return true;
   }
   if (/(\/|^)(disposable[_-]|bob-cf08-|four[_-]harness|mobile-loop-live|daily-assistant-basic)/i.test(normWs)) {

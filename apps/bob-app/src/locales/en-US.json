@@ -1635,5 +1635,9 @@
   "nodeStatusOffline": "Offline",
   "nodeStatusUnverified": "Pending",
   "nodeStatusDisabled": "Disabled",
-  "nodeRunningCount": "{count} task(s) running"
+  "nodeRunningCount": "{count} task(s) running",
+  "moreMenuTitle": "More",
+  "moreMenuSubtitle": "Quick actions & quotas",
+  "moreMenuClose": "Close more menu",
+  "sessionModelPickerAria": "Switch session model and reasoning effort"
 }

@@ -221,6 +221,29 @@ function onSelectApprovalMode(nextMode){
 
 const selectedModel = ref('');
 const selectedEffort = ref('');
+const modelPickerOpen = ref(false);
+const modelPickerRef = ref(null);
+const modelPillRef = ref(null);
+function handleModelPickerPointerDown(event) {
+  if (!modelPickerOpen.value) return;
+  const target = event?.target;
+  if (modelPickerRef.value?.contains?.(target) || modelPillRef.value?.contains?.(target)) return;
+  modelPickerOpen.value = false;
+}
+function handleModelPickerKeydown(event) {
+  if (event?.key === 'Escape' && modelPickerOpen.value) {
+    event.preventDefault();
+    modelPickerOpen.value = false;
+    modelPillRef.value?.focus?.();
+  }
+}
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', handleModelPickerPointerDown, true);
+  document.addEventListener('keydown', handleModelPickerKeydown);
+}
+watch(() => selected.value?.id, () => {
+  modelPickerOpen.value = false;
+});
 const safeInject = (key, fallback) => (typeof inject === 'function' ? inject(key, fallback) : fallback);
 const sessionConfigOpen = safeInject('remoteSessionConfigOpen', ref(false));
 const remoteSessionTitleOverride = safeInject('remoteSessionTitleOverride', ref(''));
@@ -420,6 +443,22 @@ function onSelectSessionEffort(val) {
   selectedEffort.value = String(val || '');
   saveSessionModelPrefs();
 }
+
+const composerModelPillLabel = computed(() => {
+  const dynamicList = nodeModelsByConnection.value[connection.value || '']?.[sessionHarnessKind.value];
+  const effModel = selectedModel.value || observedSessionModel.value;
+  const effEffort = selectedEffort.value || observedSessionEffort.value;
+  const parts = [];
+  if (effModel) {
+    parts.push(resolveModelLabel(sessionHarnessKind.value, effModel, dynamicList));
+  } else {
+    parts.push(t('modelNodeDefault'));
+  }
+  if (supportsEffortOverride.value && effEffort) {
+    parts.push(resolveEffortLabel(effEffort, t));
+  }
+  return parts.join(' · ');
+});
 
 watch([selected, selectedModel, selectedEffort, observedSessionModel, observedSessionEffort, () => modelOptions.value, () => effortOptions.value], () => {
   if (!selected.value) {
@@ -1533,7 +1572,7 @@ async function send(opts={}){
   }
 }
 watch(()=>props.target, async target=>{if(!target)return;connection.value=target.node.id;await open(target.session)},{immediate:true});
-onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('bob:remote-title-changed',onRemoteTitleChangedEvent);resetDshStop();stopVoiceInput();chatScroll.dispose();clearTimeout(dshLiveTimer);clearTimeout(nativeTimer);if(globalThis.__bobForceRefreshDsh===forceRefresh)globalThis.__bobForceRefreshDsh=null;clearTimeout(syncPulseTimer);if(typeof globalThis.__bobSetRemoteSyncPhase==='function')globalThis.__bobSetRemoteSyncPhase('');if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);clearTimeout(wheelResetTimer);clearTimeout(artifactTimer);clearTimeout(syncTimer);clearTimeout(copyTimer);artifactQueue=[];fileCache.clear();persist();disposed=true;++generation;clearTimeout(timer)});
+onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener('pointerdown',handleModelPickerPointerDown,true);document.removeEventListener('keydown',handleModelPickerKeydown);}if(typeof window!=='undefined')window.removeEventListener('bob:remote-title-changed',onRemoteTitleChangedEvent);resetDshStop();stopVoiceInput();chatScroll.dispose();clearTimeout(dshLiveTimer);clearTimeout(nativeTimer);if(globalThis.__bobForceRefreshDsh===forceRefresh)globalThis.__bobForceRefreshDsh=null;clearTimeout(syncPulseTimer);if(typeof globalThis.__bobSetRemoteSyncPhase==='function')globalThis.__bobSetRemoteSyncPhase('');if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);clearTimeout(wheelResetTimer);clearTimeout(artifactTimer);clearTimeout(syncTimer);clearTimeout(copyTimer);artifactQueue=[];fileCache.clear();persist();disposed=true;++generation;clearTimeout(timer)});
 </script>
 <template>
  <DshFilePreview v-if="preview" :address="preview" @close="closePreview" @quote="onQuoteToPrompt" />
@@ -1579,28 +1618,6 @@ onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('bob:
         :disabled="sending || switchingPermissionMode || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl"
         :aria-label="t('permissionModeLabel')"
         @update:model-value="onSelectApprovalMode"
-      />
-     </div>
-     <div v-if="supportsModelOverride" class="dsh-session-config-row">
-      <label class="dsh-session-config-label">{{ t('sessionModelLabel') }}</label>
-      <CustomSelect
-        :model-value="selectedModel"
-        class="dsh-permission-mode-select dsh-config-select"
-        :options="modelOptions"
-        :disabled="sending || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl"
-        :aria-label="t('sessionModelLabel')"
-        @update:model-value="onSelectSessionModel"
-      />
-     </div>
-     <div v-if="supportsEffortOverride" class="dsh-session-config-row">
-      <label class="dsh-session-config-label">{{ t('sessionEffortLabel') }}</label>
-      <CustomSelect
-        :model-value="selectedEffort"
-        class="dsh-permission-mode-select dsh-config-select"
-        :options="effortOptions"
-        :disabled="sending || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl"
-        :aria-label="t('sessionEffortLabel')"
-        @update:model-value="onSelectSessionEffort"
       />
      </div>
     </div>
@@ -1793,6 +1810,42 @@ onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('bob:
     </div>
    </div>
    <div class="dsh-compose-box">
+    <div v-if="modelPickerOpen && (supportsModelOverride || supportsEffortOverride)" ref="modelPickerRef" class="dsh-model-popover" role="dialog" :aria-label="t('sessionModelPickerAria')" @click.stop>
+     <div class="dsh-model-popover-head">
+      <strong>{{ t('sessionModelLabel') }}</strong>
+      <button type="button" class="dsh-model-popover-close" :aria-label="t('sessionConfigDone')" @click="modelPickerOpen = false">{{ t('sessionConfigDone') }}</button>
+     </div>
+     <div v-if="supportsModelOverride" class="dsh-model-popover-list" role="listbox" :aria-label="t('sessionModelLabel')">
+      <button
+        v-for="opt in modelOptions"
+        :key="opt.value || '__default__'"
+        type="button"
+        class="dsh-model-popover-item"
+        :class="{ selected: selectedModel === opt.value }"
+        role="option"
+        :aria-selected="selectedModel === opt.value"
+        @click="onSelectSessionModel(opt.value); if (!supportsEffortOverride) modelPickerOpen = false;"
+      >
+       <span>{{ opt.label }}</span>
+       <svg v-if="selectedModel === opt.value" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+      </button>
+     </div>
+     <div v-if="supportsEffortOverride" class="dsh-model-popover-effort">
+      <span class="dsh-model-popover-effort-label">{{ t('sessionEffortLabel') }}</span>
+      <div class="dsh-effort-pills" role="radiogroup" :aria-label="t('sessionEffortLabel')">
+       <button
+        v-for="opt in effortOptions"
+        :key="opt.value || '__default_effort__'"
+        type="button"
+        class="dsh-effort-pill"
+        :class="{ selected: selectedEffort === opt.value }"
+        role="radio"
+        :aria-checked="selectedEffort === opt.value"
+        @click="onSelectSessionEffort(opt.value)"
+       >{{ opt.label }}</button>
+      </div>
+     </div>
+    </div>
     <p v-if="history?.execution_enabled===false || selected?.execution_enabled===false" role="status">{{t('toolPolicyDisabled')}}</p>
     <textarea ref="composerInput" v-model="draft" :disabled="history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :placeholder="t(isClaudeRemoteControl ? 'claudeRemoteControlTitle' : 'dshPrompt')" :aria-label="t('dshPrompt')" rows="2" @keydown="onComposeKeydown" @paste="onComposerPaste" @dragover.prevent @drop.prevent="onComposerDrop"></textarea>
     <div v-if="uploadProgressSummary.activeCount > 0" class="composer-upload-bar" role="status" aria-live="polite">
@@ -1805,6 +1858,20 @@ onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('bob:
       <input ref="fileInput" type="file" multiple class="visually-hidden" @change="onFilesSelected" />
       <button type="button" class="composer-tool-btn" :disabled="history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :title="t('attachFileBtn')" :aria-label="t('attachFileBtn')" @click="openFilePicker"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
       <button type="button" class="composer-tool-btn voice-btn" :class="{recording:isListening}" :disabled="history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl" :title="t(isListening ? 'voiceInputListening' : 'voiceInputBtn')" :aria-label="t(isListening ? 'voiceInputListening' : 'voiceInputBtn')" @click="toggleVoiceInput"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
+      <button
+        v-if="supportsModelOverride || supportsEffortOverride"
+        ref="modelPillRef"
+        type="button"
+        class="composer-model-pill dsh-composer-model-pill"
+        :disabled="sending || history?.execution_enabled===false || selected?.execution_enabled===false || isClaudeRemoteControl"
+        :aria-label="t('sessionModelPickerAria')"
+        :aria-expanded="modelPickerOpen"
+        @click.stop="modelPickerOpen = !modelPickerOpen"
+      >
+       <HarnessIcon :session="selected" class="pill-logo" />
+       <span class="pill-model-name">{{ composerModelPillLabel }}</span>
+       <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+      </button>
      </div>
      <div class="composer-right-actions">
       <button v-if="canStopDsh" type="button" class="composer-stop-btn" :disabled="!!dshStop || sending" @click="stopDsh">{{ t(dshStop ? 'dshStopChecking' : 'dshStop') }}</button>
@@ -1909,6 +1976,22 @@ onUnmounted(()=>{if(typeof window!=='undefined')window.removeEventListener('bob:
 .dsh-config-select.custom-select-wrapper{flex:1;min-width:0;max-width:16rem}
 .dsh-config-select :deep(.custom-select-trigger){width:100%;justify-content:space-between;min-height:1.95rem;height:1.95rem;padding:0 9px;font-size:var(--text-xs)}
 
+.dsh-compose-box{position:relative}
+.dsh-composer-model-pill{max-width:14rem;cursor:pointer}
+.dsh-composer-model-pill:disabled{opacity:.5;cursor:not-allowed}
+.dsh-model-popover{position:absolute;bottom:calc(100% + 0.5rem);left:0;z-index:45;width:min(100%, 24rem);max-height:min(24rem, 56vh);display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--bg-primary);box-shadow:0 -6px 24px var(--shadow-heavy);overflow:hidden}
+.dsh-model-popover-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);flex-shrink:0}
+.dsh-model-popover-head strong{font-size:var(--text-xs);color:var(--text-primary)}
+.dsh-model-popover-close{border:0;background:transparent;color:var(--accent-primary);font-size:var(--text-xs);font-weight:600;cursor:pointer;padding:2px 6px;min-height:0}
+.dsh-model-popover-list{display:flex;flex-direction:column;gap:2px;padding:6px;overflow-y:auto;max-height:14rem}
+.dsh-model-popover-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;padding:7px 10px;border:0;border-radius:var(--radius-sm);background:transparent;color:var(--text-primary);font-size:var(--text-xs);cursor:pointer;min-height:0}
+.dsh-model-popover-item:hover,.dsh-model-popover-item:focus-visible{background:var(--bg-secondary)}
+.dsh-model-popover-item.selected{background:color-mix(in srgb, var(--accent-primary) 12%, transparent);color:var(--accent-primary);font-weight:600}
+.dsh-model-popover-effort{padding:8px 12px 10px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:6px;flex-shrink:0}
+.dsh-model-popover-effort-label{font-size:var(--text-2xs);color:var(--text-secondary)}
+.dsh-effort-pills{display:flex;flex-wrap:wrap;gap:6px}
+.dsh-effort-pill{padding:4px 10px;min-height:1.7rem;border-radius:var(--radius-pill);border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-primary);font-size:var(--text-2xs);cursor:pointer}
+.dsh-effort-pill.selected{border-color:var(--accent-primary);background:color-mix(in srgb, var(--accent-primary) 14%, transparent);color:var(--accent-primary);font-weight:600}
 .dsh-offline-strip{width:min(100%, 46rem);margin:0 auto;padding:4px 10px;border-radius:var(--radius-sm);background:var(--bg-secondary);border:1px solid var(--border-color);color:var(--warning-text);font-size:var(--text-2xs);display:flex;align-items:center;justify-content:space-between;box-sizing:border-box}
 
 .composer-attachments{display:flex;flex-wrap:wrap;gap:6px}
