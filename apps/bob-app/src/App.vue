@@ -14,6 +14,7 @@ import MobileSecurityGate from './components/MobileSecurityGate.vue';
 import DesktopWindowControls from './components/DesktopWindowControls.vue';
 import DesktopWelcomeOverlay from './components/DesktopWelcomeOverlay.vue';
 import PrimaryNavIcon from './components/PrimaryNavIcon.vue';
+import JarvisOrb from './components/JarvisOrb.vue';
 import { PRIMARY_DESTINATIONS, isTopbarSessionConfigVisible } from './navigation-ia.mjs';
 import { bindViewport } from './viewport.mjs';
 import { isBobNodeRuntime } from './http-bridge.mjs';
@@ -166,6 +167,13 @@ shell.inbox = inbox;
 const jarvisHome = useJarvisHome(shell);
 shell.jarvisHome = jarvisHome;
 
+const liveAgentPendingCount = computed(() => jarvisHome?.pendingApprovalCount?.value || 0);
+const liveAgentOrbMood = computed(() => {
+  const mood = jarvisHome?.orbMood?.value || 'idle';
+  if (mood !== 'idle') return mood;
+  return (shell.dispatchPending?.value || shell.saving?.value || shell.activeExecution?.value) ? 'thinking' : 'idle';
+});
+
 const securityLock = useMobileSecurityLock(kernelBridge);
 shell.securityLock = securityLock;
 
@@ -287,7 +295,17 @@ onUnmounted(() => {
         <span class="page-name-main">{{ remoteSessionTitleOverride || remoteConversation.session.title }}</span>
         <small v-if="remoteSessionSubtitle" class="page-name-sub">{{ remoteSessionSubtitle }}</small>
       </span>
-      <span v-else class="page-name">{{ topbarTitle }}</span>
+      <span v-else class="page-name" :class="{ 'page-name-with-orb': isMainAssistantView }">
+        <JarvisOrb
+          v-if="isMainAssistantView"
+          size="compact"
+          :mood="liveAgentOrbMood"
+          :badge-count="liveAgentPendingCount"
+          :interactive="false"
+          class="topbar-agent-orb"
+        />
+        <span class="page-name-label">{{ topbarTitle }}</span>
+      </span>
       <button
         type="button"
         class="device-indicator"

@@ -423,6 +423,27 @@ body,
   white-space: nowrap;
 }
 
+.page-name-with-orb {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  overflow: visible;
+}
+
+.page-name-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.topbar-agent-orb.jarvis-orb {
+  width: 1.625rem;
+  height: 1.625rem;
+  flex-shrink: 0;
+}
+
 .main {
   flex: 1;
   min-height: 0;
@@ -3419,13 +3440,18 @@ dialog::backdrop {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.5rem;
-  height: 1.7rem;
+  width: 2.125rem;
+  height: 2.125rem;
   padding: 0;
   box-sizing: border-box;
   overflow: visible;
   background: transparent;
   border: 0;
+  flex-shrink: 0;
+}
+.agent-row-orb.jarvis-orb {
+  width: 2rem;
+  height: 2rem;
   flex-shrink: 0;
 }
 .agent-row-icon svg,

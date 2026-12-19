@@ -17,7 +17,6 @@ function isStaleWaitingConfirmation(message) {
 
 const {
   t,
-  brandLogo,
   getProviderLogo,
   canCancelExecution,
   remoteConversation,
@@ -158,7 +157,11 @@ watch(isBusy, val => {
 }, { immediate: true });
 onUnmounted(() => { if (rodTimer) clearInterval(rodTimer); });
 
-const jarvisOrbMood = computed(() => jarvisHome?.orbMood?.value || 'idle');
+const jarvisOrbMood = computed(() => {
+  const mood = jarvisHome?.orbMood?.value || 'idle';
+  if (mood !== 'idle') return mood;
+  return (dispatchPending?.value || saving?.value || activeExecution?.value) ? 'thinking' : 'idle';
+});
 const pendingApprovalCount = computed(() => jarvisHome?.pendingApprovalCount?.value || 0);
 const isMainJarvisSession = computed(() => !sessionId.value || sessionId.value === assistantConversationId?.value);
 
@@ -297,7 +300,7 @@ async function handleUndoQuickTodo() {
       >
         <div ref="chatContent" data-chat-content :class="{ 'empty-conversation-stage': !loading && !messages.length && !jarvisHome?.widgetSheetOpen?.value }">
         <div v-if="loading && !messages.length" class="empty loading-brand">
-          <img :src="brandLogo" :alt="t('brand')" />
+          <JarvisOrb size="hero" mood="thinking" :interactive="false" />
           <p>{{ t('loading') }}</p>
         </div>
         <div v-else-if="!messages.length" class="empty jarvis-home-stage">

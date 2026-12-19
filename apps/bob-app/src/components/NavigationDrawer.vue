@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject } from 'vue';
 import ConversationDirectory from './ConversationDirectory.vue';
+import JarvisOrb from './JarvisOrb.vue';
 
 const props = defineProps({
   docked: {
@@ -11,8 +12,11 @@ const props = defineProps({
 
 const {
   t,
-  brandLogo,
   navigationOpen,
+  jarvisHome,
+  dispatchPending,
+  saving,
+  activeExecution,
   remoteConversation,
   sessionId,
   assistantConversationId,
@@ -43,6 +47,13 @@ const effectiveSidebarMode = computed(() => {
   const current = sidebarGroupMode?.value ?? sidebarGroupMode ?? 'project';
   return !hasConnectedNodes.value && current === 'device' ? 'project' : current;
 });
+
+const sidebarOrbMood = computed(() => {
+  const mood = jarvisHome?.orbMood?.value || 'idle';
+  if (mood !== 'idle') return mood;
+  return (dispatchPending?.value || saving?.value || activeExecution?.value) ? 'thinking' : 'idle';
+});
+const sidebarPendingCount = computed(() => jarvisHome?.pendingApprovalCount?.value || 0);
 
 function handleSmartOrganize() {
   if (!props.docked && navigationOpen) {
@@ -80,8 +91,14 @@ function handleSmartOrganize() {
         :class="{ active: !remoteConversation && sessionId === assistantConversationId }"
         @click="openAssistant"
       >
-        <span class="agent-row-icon" aria-hidden="true">
-          <img :src="brandLogo" alt="" class="agent-row-logo" />
+        <span class="agent-row-icon">
+          <JarvisOrb
+            size="compact"
+            :mood="sidebarOrbMood"
+            :badge-count="sidebarPendingCount"
+            :interactive="false"
+            class="agent-row-orb"
+          />
         </span>
         <span class="agent-row-text">
           <strong>{{ t('defaultAssistant') }}</strong>
