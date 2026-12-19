@@ -62,14 +62,14 @@ function extractRelativeImports(code) {
   return specs;
 }
 
-test('Navigation IA Isomorphism Gate: desktop rail and mobile bottom-nav share identical 5 destinations', () => {
+test('Navigation IA Isomorphism Gate: desktop rail and mobile bottom-nav share identical 3 primary destinations', () => {
   assert.deepEqual(
     PRIMARY_DESTINATIONS.map(d => d.id),
-    ['chat', 'schedule', 'inbox', 'knowledge', 'settings'],
+    ['chat', 'schedule', 'knowledge'],
   );
   assert.equal(normalizePrimaryDrawer('work'), 'chat');
   assert.equal(normalizePrimaryDrawer('unknown'), 'chat');
-  assert.equal(normalizePrimaryDrawer('inbox'), 'inbox');
+  assert.equal(normalizePrimaryDrawer('inbox'), 'knowledge');
 
   assert.equal(isTopbarSessionConfigVisible({ activeDrawer: 'chat', settingsOpen: false, hasRemoteConversation: true }), true);
   assert.equal(isTopbarSessionConfigVisible({ activeDrawer: 'chat', settingsOpen: true, hasRemoteConversation: true }), false);
@@ -80,6 +80,8 @@ test('Navigation IA Isomorphism Gate: desktop rail and mobile bottom-nav share i
   const bottomMatch = appVueSource.match(/class="bottom-nav"[\s\S]*?<\/nav>/);
   assert.ok(railMatch && railMatch[0].includes('v-for="dest in PRIMARY_DESTINATIONS"'));
   assert.ok(bottomMatch && bottomMatch[0].includes('v-for="dest in PRIMARY_DESTINATIONS"'));
+  // Desktop rail hosts QuickNote & Settings below spacer/divider
+  assert.ok(railMatch[0].includes('rail-capture-btn') && railMatch[0].includes('data-dest="settings"'));
 
   // Disallowed competing navigation / chrome elements
   assert.equal(appVueSource.includes('SessionSwitcherPopover'), false);
@@ -87,7 +89,10 @@ test('Navigation IA Isomorphism Gate: desktop rail and mobile bottom-nav share i
   assert.equal(appVueSource.includes('page-name-trigger'), false);
   assert.equal(appVueSource.includes("switchPrimaryDrawer('work')"), false);
   assert.equal(appVueSource.includes('ux1OpenWorkspaceBtn'), false);
-  assert.ok(appVueSource.includes('v-if="layoutState.isCompact" type="button" class="icon-button topbar-nav-toggle"'));
+  assert.ok(appVueSource.includes('<TopbarOrbMenu'));
+  const orbMenuSource = readFileSync(resolve(srcRoot, 'components/TopbarOrbMenu.vue'), 'utf8');
+  assert.ok(orbMenuSource.includes('class="topbar-orb-btn"'));
+  assert.ok(appVueSource.includes('topbar-nav-toggle'));
 });
 
 test('Unified Directory Consistency Gate: projectDirectorySnapshot isolates test/legacy sessions identically across modes', () => {

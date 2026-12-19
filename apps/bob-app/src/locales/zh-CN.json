@@ -272,7 +272,7 @@
   "navChat": "对话",
   "navSchedule": "日程",
   "navWork": "工作",
-  "navKnowledge": "知识",
+  "navKnowledge": "资料",
   "navSettings": "设置",
   "navSettingsAria": "打开设置视图",
   "layoutBadgeDesktop": "桌面横屏布局",
@@ -1606,5 +1606,15 @@
   "ux2WorkMoveFailed": "移动会话归属失败，已恢复原项目。",
   "manageProjects": "管理项目",
   "projectDetail": "详情",
-  "closeProjectDetail": "关闭项目详情"
+  "closeProjectDetail": "关闭项目详情",
+  "railQuickNote": "速记",
+  "orbStatusAria": "查看助手当前状态",
+  "orbStatusIdle": "空闲 · 随时交给我",
+  "orbStatusThinking": "后台正在推进中",
+  "orbStatusNeedsHuman": "等待你的确认 · {count} 项",
+  "orbStatusClose": "关闭",
+  "orbStatusViewToday": "查看今天",
+  "libraryTriageBanner": "{count} 条待整理便签",
+  "libraryTriageOpen": "处理",
+  "libraryTriageClose": "收起"
 }

@@ -281,6 +281,16 @@ pub fn fetch_public_text(
     max_bytes: usize,
     timeout_ms: u64,
 ) -> Result<PublicFetchResult, &'static str> {
+    fetch_public_text_with_ua(url, max_bytes, timeout_ms, "Bob-PublicFetch/1.0")
+}
+
+/// Fetches text from a public HTTP/HTTPS URL with SSRF protection and a custom User-Agent.
+pub fn fetch_public_text_with_ua(
+    url: &str,
+    max_bytes: usize,
+    timeout_ms: u64,
+    user_agent: &str,
+) -> Result<PublicFetchResult, &'static str> {
     const MAX_REDIRECTS: usize = 5;
 
     let client = reqwest::blocking::Client::builder()
@@ -298,7 +308,8 @@ pub fn fetch_public_text(
 
         let resp = client
             .get(&validated.url)
-            .header(reqwest::header::USER_AGENT, "Bob-PublicFetch/1.0")
+            .header(reqwest::header::USER_AGENT, user_agent)
+            .header(reqwest::header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9,en;q=0.8")
             .send()
             .map_err(|_| "FETCH_FAILED")?;
 

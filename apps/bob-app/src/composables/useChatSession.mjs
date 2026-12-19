@@ -570,7 +570,7 @@ async function switchPrimaryDrawer(drawer) {
       }).catch(() => {});
     }
     await ctx.loadPersonalOps();
-    if (drawer === 'inbox' && ctx.inbox?.loadInbox) {
+    if ((drawer === 'inbox' || drawer === 'knowledge') && ctx.inbox?.loadInbox) {
       await ctx.inbox.loadInbox();
       void ctx.inbox.loadTriageDraft?.(false);
     }

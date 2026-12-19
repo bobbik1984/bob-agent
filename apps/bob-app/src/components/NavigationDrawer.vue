@@ -21,6 +21,7 @@ const {
   sessionId,
   assistantConversationId,
   openAssistant,
+  switchPrimaryDrawer,
   openProjectDetail,
   sidebarGroupMode,
   switchSidebarMode,
@@ -73,10 +74,9 @@ function handleSmartOrganize() {
       @click="navigationOpen = false"
     ></button>
     <nav class="navigation-drawer" :class="{ 'desktop-docked-drawer': docked }" :aria-label="t('conversations')">
-      <div class="settings-heading">
+      <div v-if="!docked" class="settings-heading">
         <h2>{{ t('conversations') }}</h2>
         <button
-          v-if="!docked"
           type="button"
           :aria-label="t('closeNavigation')"
           @click="navigationOpen = false"
@@ -201,6 +201,12 @@ function handleSmartOrganize() {
     </div>
 
       <ConversationDirectory @open-project-detail="openProjectDetail" :nodes="modelHub.state.remote_nodes || []" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" @select-remote="selectRemoteConversation" />
+      <div v-if="!docked" class="sidebar-drawer-foot">
+        <button type="button" class="sidebar-drawer-settings-btn" @click="navigationOpen = false; switchPrimaryDrawer('settings')">
+          <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
+          <span>{{ t('navSettings') }}</span>
+        </button>
+      </div>
     </nav>
   </div>
 </template>

@@ -272,7 +272,7 @@
   "navChat": "Chat",
   "navSchedule": "Schedule",
   "navWork": "Work",
-  "navKnowledge": "Knowledge",
+  "navKnowledge": "Library",
   "navSettings": "Settings",
   "navSettingsAria": "Open Settings View",
   "layoutBadgeDesktop": "Desktop Landscape UI",
@@ -1606,5 +1606,15 @@
   "ux2WorkMoveFailed": "Could not move session; restored original project.",
   "manageProjects": "Manage Projects",
   "projectDetail": "Details",
-  "closeProjectDetail": "Close project details"
+  "closeProjectDetail": "Close project details",
+  "railQuickNote": "Note",
+  "orbStatusAria": "View assistant status",
+  "orbStatusIdle": "Idle · Ready when you are",
+  "orbStatusThinking": "Working in the background",
+  "orbStatusNeedsHuman": "Needs your input · {count}",
+  "orbStatusClose": "Close",
+  "orbStatusViewToday": "Open Today",
+  "libraryTriageBanner": "{count} unsorted note(s)",
+  "libraryTriageOpen": "Review",
+  "libraryTriageClose": "Collapse"
 }

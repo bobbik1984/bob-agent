@@ -4,6 +4,7 @@ import { inject } from 'vue';
 const {
   t,
   catalog,
+  layoutState,
   isDraggingFab,
   fabPos,
   onFabPointerDown,
@@ -45,8 +46,9 @@ async function handleOrganizeCurrentInfo() {
 </script>
 
 <template>
-    <!-- Draggable Edge-Snapping QuickNote Floating Bubble (Restored from legacy bob-agent) -->
+    <!-- Draggable Edge-Snapping QuickNote Floating Bubble (mobile only; desktop uses left rail button + Ctrl+Shift+N) -->
     <button
+      v-if="layoutState?.isCompact"
       type="button"
       class="mobile-fab"
       :class="{
@@ -66,8 +68,9 @@ async function handleOrganizeCurrentInfo() {
       @pointerup="onFabPointerUp"
       @pointercancel="onFabPointerUp"
     >
-      <svg class="fab-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 152.85 99.94" aria-hidden="true">
-        <path fill="currentColor" d="M166.3,82.45a29.91,29.91,0,0,1-52.92,19.11,29.91,29.91,0,0,1-46,0A29.91,29.91,0,0,1,14.45,82.45V15.72a2.3,2.3,0,0,1,2.3-2.3H26a2.3,2.3,0,0,1,2.3,2.3V57.24a29.92,29.92,0,0,1,39.12,6.09,29.91,29.91,0,0,1,39.11-6.09V15.72a2.3,2.3,0,0,1,2.3-2.3H118a2.3,2.3,0,0,1,2.3,2.3V57.24a29.92,29.92,0,0,1,46,25.21Zm-13.8,0a16.11,16.11,0,1,0-16.11,16.1A16.11,16.11,0,0,0,152.5,82.45Zm-46,0a16.11,16.11,0,1,0-16.1,16.1A16.1,16.1,0,0,0,106.48,82.45Zm-46,0a16.11,16.11,0,1,0-16.11,16.1A16.11,16.11,0,0,0,60.47,82.45Z" transform="translate(-13.95 -12.92)" />
+      <svg class="fab-svg fab-pen-svg" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 20h9" />
+        <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
       </svg>
     </button>
 

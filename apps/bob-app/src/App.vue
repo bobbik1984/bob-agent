@@ -14,7 +14,8 @@ import MobileSecurityGate from './components/MobileSecurityGate.vue';
 import DesktopWindowControls from './components/DesktopWindowControls.vue';
 import DesktopWelcomeOverlay from './components/DesktopWelcomeOverlay.vue';
 import PrimaryNavIcon from './components/PrimaryNavIcon.vue';
-import JarvisOrb from './components/JarvisOrb.vue';
+import TopbarOrbMenu from './components/TopbarOrbMenu.vue';
+import TopbarQuotaList from './components/TopbarQuotaList.vue';
 import { PRIMARY_DESTINATIONS, isTopbarSessionConfigVisible } from './navigation-ia.mjs';
 import { bindViewport } from './viewport.mjs';
 import { isBobNodeRuntime } from './http-bridge.mjs';
@@ -26,7 +27,6 @@ import { useOnlineWorkNode } from './composables/useOnlineWorkNode.mjs';
 import { useModelHub } from './composables/useModelHub.mjs';
 import { usePersonalOps } from './composables/usePersonalOps.mjs';
 import { useQuickNote } from './composables/useQuickNote.mjs';
-import InboxView from './views/InboxView.vue';
 import { useInbox } from './composables/useInbox.mjs';
 import { useJarvisHome } from './composables/useJarvisHome.mjs';
 import { useMobileSecurityLock } from './composables/useMobileSecurityLock.mjs';
@@ -101,6 +101,7 @@ shell.catalog = catalog;
 shell.projectList = projectList;
 shell.assistantConversationId = assistantConversationId;
 shell.messages = messages;
+shell.layoutState = layoutState;
 
 const remoteSessionConfigOpen = ref(false), remoteSessionTitleOverride = ref(''), remoteSessionSubtitle = ref('');
 provide('remoteSessionConfigOpen', remoteSessionConfigOpen);
@@ -173,6 +174,7 @@ const liveAgentOrbMood = computed(() => {
   if (mood !== 'idle') return mood;
   return (shell.dispatchPending?.value || shell.saving?.value || shell.activeExecution?.value) ? 'thinking' : 'idle';
 });
+const orbContextKey = computed(() => `${activeDrawer.value}:${settingsOpen.value}:${remoteConversation.value?.session?.id || ''}`);
 
 const securityLock = useMobileSecurityLock(kernelBridge);
 shell.securityLock = securityLock;
@@ -182,11 +184,11 @@ provide('bobAppShell', shell);
 let releaseViewport = () => {};
 
 function handleGlobalPointerDown(event) {
-  if (!quickSwitcherOpen.value) return;
   const target = event.target;
-  if (quickPopoverRef.value?.contains(target) || quickPillRef.value?.contains(target)) return;
-  quickSwitcherOpen.value = false;
-  quickSwitcherSearchQuery.value = '';
+  if (quickSwitcherOpen.value && !quickPopoverRef.value?.contains(target) && !quickPillRef.value?.contains(target)) {
+    quickSwitcherOpen.value = false;
+    quickSwitcherSearchQuery.value = '';
+  }
 }
 
 function handleGlobalKeydown(event) {
@@ -286,24 +288,24 @@ onUnmounted(() => {
       { 'is-mobile': layoutState.isCompact, 'is-immersive': immersiveActive },
     ]"
   >
-    <header v-if="!securityLock.isBlocked.value" class="topbar">
-      <button v-if="layoutState.isCompact" type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="navigationOpen" @click="navigationOpen = !navigationOpen">
-        <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+    <header v-if="!securityLock.isBlocked.value" class="topbar" :class="{ 'topbar-centered-orb': isMainAssistantView }">
+      <button v-if="layoutState.isCompact && activeDrawer === 'chat' && !settingsOpen" type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="navigationOpen" @click="navigationOpen = !navigationOpen">
+        <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h15M4 15h9" /></svg>
         <span v-if="totalUnreadCount > 0" class="unread-dot" aria-hidden="true"></span>
       </button>
       <span v-if="showRemoteSessionConfigBtn" class="page-name page-name-stacked">
         <span class="page-name-main">{{ remoteSessionTitleOverride || remoteConversation.session.title }}</span>
         <small v-if="remoteSessionSubtitle" class="page-name-sub">{{ remoteSessionSubtitle }}</small>
       </span>
-      <span v-else class="page-name" :class="{ 'page-name-with-orb': isMainAssistantView }">
-        <JarvisOrb
-          v-if="isMainAssistantView"
-          size="compact"
-          :mood="liveAgentOrbMood"
-          :badge-count="liveAgentPendingCount"
-          :interactive="false"
-          class="topbar-agent-orb"
-        />
+      <TopbarOrbMenu
+        v-else-if="isMainAssistantView"
+        :mood="liveAgentOrbMood"
+        :pending-count="liveAgentPendingCount"
+        :context-key="orbContextKey"
+        @open="jarvisHome?.refreshJarvisState?.(sessionId)"
+        @view-today="switchPrimaryDrawer('schedule')"
+      />
+      <span v-else class="page-name">
         <span class="page-name-label">{{ topbarTitle }}</span>
       </span>
       <button
@@ -343,30 +345,7 @@ onUnmounted(() => {
           <button v-if="activeDrawer === 'chat' && !remoteConversation && !isMainAssistantView && (messages?.length > 0)" type="button" class="conversation-menu-action" @click="promoteConversationToWork(); $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" /></svg>{{ t('promoteToWorkBtn') }}</button>
           <button v-if="activeDrawer === 'chat' && !remoteConversation && (!sessionId || sessionId === assistantConversationId)" type="button" class="conversation-menu-action" @click="jarvisHome.widgetSheetOpen.value = !jarvisHome.widgetSheetOpen.value; jarvisHome.editingWidgets.value = jarvisHome.widgetSheetOpen.value; $event.currentTarget.closest('details.conversation-menu').open = false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>{{ t(jarvisHome.widgetSheetOpen.value ? 'jarvisCloseWidgetsSheet' : 'jarvisCustomizeWidgets') }}</button>
           <div class="conversation-menu-divider" role="separator"></div>
-          <div class="quota-sub-section" :aria-label="t('quotaSubscription')">
-            <div v-for="item in subscriptionQuotas" :key="item.id" class="quota-sub-row"
-              :title="[item.label, item.compact?.id, item.source && t('quotaSource', {node:item.source}), item.updated && t('quotaUpdatedAt', {time:item.updated}), item.status === 'stale' && t('quotaStale'), !item.compact && t('quotaAwaitingSource')].filter(Boolean).join(' · ')">
-              <span class="quota-brand-badge"><img :src="item.logo" :alt="item.label" class="quota-brand-logo" /></span>
-              <div class="quota-dual-bars">
-                <div class="quota-bar-line">
-                  <div class="quota-bar-track" role="meter" :aria-label="item.label + ' ' + t('quotaSubscription')" :aria-valuenow="item.compact && !item.compact.expired ? item.compact.remaining_percent : undefined" :aria-valuetext="!item.compact ? t('quotaAwaitingSource') : item.compact.expired ? t('quotaWindowExpired') : item.status === 'stale' ? t('quotaStale') : undefined" aria-valuemin="0" aria-valuemax="100">
-                    <div class="quota-bar-fill quota-remaining-fill" :style="{'--remaining': item.compact && !item.compact.expired ? item.compact.remaining_percent + '%' : '0%'}"></div>
-                  </div>
-                  <span class="quota-bar-pct">{{ item.compact && !item.compact.expired ? Math.round(item.compact.remaining_percent) + '%' : '—' }}<span v-if="item.status === 'stale'" :aria-label="t('quotaStale')">*</span></span>
-                </div>
-                <div class="quota-bar-line">
-                  <div class="quota-bar-track" role="meter" :aria-label="item.label + ' ' + t('quotaResetTime')" :aria-valuenow="item.compact?.timePercent ?? undefined" :aria-valuetext="item.compact?.timeText || t('quotaAwaitingSource')" aria-valuemin="0" aria-valuemax="100">
-                    <div class="quota-bar-fill quota-time-fill" :style="{width: (item.compact?.timePercent ?? 0) + '%'}"></div>
-                  </div>
-                  <span class="quota-bar-pct quota-time-text">{{ item.compact?.timeText || '—' }}</span>
-                </div>
-              </div>
-            </div>
-            <div v-if="quotaCheckpoint?.configured" class="quota-checkpoint-status" role="status">
-              <span class="quota-checkpoint-dot" :class="{ synced: Boolean(quotaCheckpoint.lastSyncedAt && !quotaCheckpoint.lastError), error: Boolean(quotaCheckpoint.lastError) }" aria-hidden="true"></span>
-              <span>{{ t(quotaCheckpoint.lastSyncedAt && !quotaCheckpoint.lastError ? 'quotaAutoCheckpointSynced' : 'quotaAutoCheckpointPending') }}</span>
-            </div>
-          </div>
+          <TopbarQuotaList :items="subscriptionQuotas" :checkpoint="quotaCheckpoint" />
 
         </div>
       </details>
@@ -374,25 +353,55 @@ onUnmounted(() => {
     </header>
 
     <div v-if="!securityLock.isBlocked.value" class="app-body-container">
-      <!-- Desktop Left Rail (5 Isomorphic Destinations) -->
+      <!-- Desktop Left Rail (3 Primary Destinations + QuickNote + Settings) -->
       <nav v-if="!layoutState.isCompact" class="desktop-rail" role="navigation" aria-label="Desktop Rail">
         <template v-for="dest in PRIMARY_DESTINATIONS" :key="dest.id">
-          <span v-if="dest.id === 'settings'" class="rail-spacer"></span>
           <button
             type="button"
             class="rail-item"
             :data-dest="dest.id"
             :aria-expanded="dest.id === 'chat' ? showDesktopWorkspacePanels : undefined"
-            :class="{ on: dest.id === 'settings' ? (settingsOpen || activeDrawer === 'settings') : (activeDrawer === dest.id && !settingsOpen) }"
+            :class="{ on: activeDrawer === dest.id && !settingsOpen }"
             :title="t(dest.navLabelKey)"
             @click="switchPrimaryDrawer(dest.id)"
           >
             <PrimaryNavIcon :id="dest.id" class="rail-icon" />
             <span v-if="dest.id === 'chat' && totalUnreadCount > 0" class="dot-badge">{{ totalUnreadCount }}</span>
-            <span v-if="dest.id === 'inbox' && inboxBadgeCount > 0" class="dot-badge">{{ inboxBadgeCount }}</span>
+            <span v-if="dest.id === 'knowledge' && inboxBadgeCount > 0" class="dot-badge">{{ inboxBadgeCount }}</span>
             <span>{{ t(dest.navLabelKey) }}</span>
           </button>
         </template>
+        <span class="rail-spacer"></span>
+        <span class="rail-divider" role="separator"></span>
+        <button
+          type="button"
+          class="rail-item rail-capture-btn"
+          :title="`${t('railQuickNote')} (Ctrl+Shift+N)`"
+          :aria-label="t('railQuickNote')"
+          @click="openQuickNoteOverlay"
+        >
+          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+          </svg>
+          <span>{{ t('railQuickNote') }}</span>
+        </button>
+        <button
+          type="button"
+          class="rail-item"
+          data-dest="settings"
+          :class="{ on: settingsOpen || activeDrawer === 'settings' }"
+          :title="t('navSettings')"
+          :aria-label="t('navSettingsAria')"
+          @click="switchPrimaryDrawer('settings')"
+        >
+          <svg class="rail-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 7h16M4 17h16" />
+            <circle cx="9" cy="7" r="2.5" />
+            <circle cx="15" cy="17" r="2.5" />
+          </svg>
+          <span>{{ t('navSettings') }}</span>
+        </button>
       </nav>
       <NavigationDrawer v-if="!layoutState.isCompact && showDesktopWorkspacePanels && !securityLock.isBlocked.value" :docked="true" />
 
@@ -424,10 +433,8 @@ onUnmounted(() => {
           @recognize-ticket-file="handleRecognizeTicketFile"
         />
 
-        <InboxView v-if="activeDrawer === 'inbox'" />
-
         <KnowledgeView
-          v-if="activeDrawer === 'knowledge'"
+          v-if="activeDrawer === 'knowledge' || activeDrawer === 'inbox'"
           :notes="personalOps.notes"
           :captures="personalOps.captures"
           :memories="personalOps.memories"
@@ -467,7 +474,7 @@ onUnmounted(() => {
     </div>
     <SidebarCreateForm v-if="!securityLock.isBlocked.value" />
 
-    <!-- Mobile Bottom 5-Tab Navigation Bar: 对话 | 今天 | 收集箱 | 知识 | 我的 -->
+    <!-- Mobile Bottom 3-Tab Navigation Bar: 对话 | 今天 | 资料 -->
     <nav v-if="!securityLock.isBlocked.value" class="bottom-nav" role="navigation">
       <button
         v-for="dest in PRIMARY_DESTINATIONS"
@@ -475,12 +482,11 @@ onUnmounted(() => {
         type="button"
         class="bottom-nav-item"
         :data-dest="dest.id"
-        :aria-label="dest.id === 'settings' ? t('settings') : undefined"
-        :class="{ active: dest.id === 'settings' ? (settingsOpen || activeDrawer === 'settings') : (activeDrawer === dest.id && !settingsOpen) }"
+        :class="{ active: activeDrawer === dest.id && !settingsOpen }"
         @click="switchPrimaryDrawer(dest.id)"
       >
         <PrimaryNavIcon :id="dest.id" />
-        <span v-if="dest.id === 'inbox' && inboxBadgeCount > 0" class="nav-badge" :aria-label="t('inboxUnsortedBadge', { count: inboxBadgeCount })">{{ inboxBadgeCount }}</span>
+        <span v-if="dest.id === 'knowledge' && inboxBadgeCount > 0" class="nav-badge" :aria-label="t('inboxUnsortedBadge', { count: inboxBadgeCount })">{{ inboxBadgeCount }}</span>
         <span>{{ t(dest.navLabelKey) }}</span>
       </button>
     </nav>

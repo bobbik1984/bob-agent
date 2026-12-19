@@ -1,7 +1,8 @@
 <script setup>
 import CaptureImage from '../components/CaptureImage.vue';
 import TicketWalletPanel from '../components/TicketWalletPanel.vue';
-import { computed, reactive, ref, watch } from 'vue';
+import InboxView from './InboxView.vue';
+import { computed, inject, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps({
@@ -44,6 +45,9 @@ const emit = defineEmits([
 ]);
 
 const { t } = useI18n();
+const shell = inject('bobAppShell', {});
+const inboxUnsortedCount = computed(() => shell?.inbox?.unsortedCount?.value ?? shell?.inbox?.unsortedCount ?? 0);
+const triageBannerOpen = ref(false);
 const activeSubtab = ref('notes'); // 'notes' | 'tickets' | 'memories' | 'decisions'
 const searchQuery = ref('');
 const selectedNoteId = ref(null);
@@ -280,6 +284,21 @@ function submitDecision() {
     </header>
 
     <div class="view-content-body">
+      <div v-if="inboxUnsortedCount > 0 || triageBannerOpen" class="library-triage-banner">
+        <button
+          type="button"
+          class="library-triage-head"
+          :aria-expanded="triageBannerOpen"
+          @click="triageBannerOpen = !triageBannerOpen"
+        >
+          <span>{{ t('libraryTriageBanner', { count: inboxUnsortedCount }) }}</span>
+          <span class="library-triage-action">{{ t(triageBannerOpen ? 'libraryTriageClose' : 'libraryTriageOpen') }}</span>
+        </button>
+        <div v-if="triageBannerOpen" class="library-triage-body">
+          <InboxView />
+        </div>
+      </div>
+
       <!-- SUBTAB 1: NOTES & SAVED ARTICLES -->
       <template v-if="activeSubtab === 'notes'">
         <div class="knowledge-toolbar" :class="{ 'mobile-hidden': mobileEditorOpen }">
