@@ -508,7 +508,11 @@ test('Bottom pull-up refresh, top-right force refresh icon, and unified composer
   assert.ok(primaryVue.includes('class="composer-model-pill"'), 'Model switcher button in PrimaryChatPane composer');
 
   const appVue = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
-  assert.match(appVue, /class="device-indicator"[\s\S]*?@click="forceRefreshActiveConversation"/);
+  assert.match(appVue, /<TopbarNodeMenu[\s\S]*?@refresh="forceRefreshActiveConversation"/);
+  const nodeMenuVue = readFileSync(new URL('../src/components/TopbarNodeMenu.vue', import.meta.url), 'utf8');
+  assert.ok(nodeMenuVue.includes('class="device-indicator"'), 'TopbarNodeMenu keeps .device-indicator trigger');
+  assert.ok(nodeMenuVue.includes('class="node-status-popover"'), 'TopbarNodeMenu renders .node-status-popover');
+  assert.doesNotMatch(nodeMenuVue, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, 'TopbarNodeMenu uses theme tokens only');
 
   const styleCss = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
   assert.match(styleCss, /\.device-indicator svg\{width:17px;height:17px;/);

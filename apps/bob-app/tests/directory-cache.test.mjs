@@ -85,8 +85,10 @@ test('progressive directory refresh renders fast node immediately without waitin
 
 test('status indicator does not get stuck yellow while checking or viewing a synced remote conversation',()=>{
  const appVue=readFileSync(new URL('../src/App.vue',import.meta.url),'utf8');
+ const nodeMenuVue=readFileSync(new URL('../src/components/TopbarNodeMenu.vue',import.meta.url),'utf8');
  const chatSession=readFileSync(new URL('../src/composables/useChatSession.mjs',import.meta.url),'utf8');
- assert.match(appVue,/unconfirmed:\s*deviceSyncPhase === 'offline' \|\| \(!remoteConversation && \(homeFault \|\| \(devicePaired && !deviceOnline && deviceSyncPhase !== 'checking'\)\)\)/);
+ assert.ok(appVue.includes('<TopbarNodeMenu'), 'App.vue mounts TopbarNodeMenu');
+ assert.match(nodeMenuVue,/unconfirmed:\s*deviceSyncPhase === 'offline' \|\| \(!remoteConversation && \(Boolean\(homeFault\) \|\| \(devicePaired && !deviceOnline && deviceSyncPhase !== 'checking'\)\)\)/);
  assert.match(chatSession,/const homeSyncPending = ref\(false\);/);
  assert.match(chatSession,/status === 'sync_checked' \|\| isReachablePayload/);
  assert.match(chatSession,/Promise\.all\(\[\s*kernelBridge\.catalog\(\),\s*kernelBridge\.assistantConversation\(\)/);

@@ -334,13 +334,20 @@ export function useJarvisHome(ctx = {}) {
   );
 
   const orbMood = computed(() => {
-    if (pendingApprovals.value.some(a => !a.status || a.status === 'pending')) {
+    if (
+      pendingApprovals.value.some(a => !a.status || a.status === 'pending') ||
+      reviewOrchestrationCards.value.length > 0
+    ) {
       return 'needs_human';
     }
     if (jarvisSpeaking.value) {
       return 'speaking';
     }
-    if (jarvisStreaming.value || activeWorkerTasks.value.length > 0) {
+    if (
+      jarvisStreaming.value ||
+      activeWorkerTasks.value.length > 0 ||
+      activeOrchestrationRuns.value.length > 0
+    ) {
       return 'thinking';
     }
     return 'idle';

@@ -225,6 +225,16 @@ test('useJarvisHome manages L1 vs Pro widget visibility, reorder, persistence, a
     jarvis.jarvisSpeaking.value = false;
     assert.equal(jarvis.orbMood.value, 'idle');
 
+    // Cross-node orchestration run marks orb as thinking
+    jarvis.orchestrationRuns.value = [{ run_id: 'orch-1', status: 'running', connection_id: 'node-vps3', session_id: 'sess-1' }];
+    assert.equal(jarvis.orbMood.value, 'thinking');
+
+    // Pending orchestration review card marks orb as needs_human
+    jarvis.orchestrationRuns.value = [{ run_id: 'orch-1', status: 'awaiting_review', review_card: { id: 'card-1' } }];
+    assert.equal(jarvis.orbMood.value, 'needs_human');
+    jarvis.orchestrationRuns.value = [];
+    assert.equal(jarvis.orbMood.value, 'idle');
+
     // Move widget reorder test: move 'inbox' up (swaps order with 'today')
     jarvis.moveWidget('inbox', -1);
     const reorderedIds = jarvis.visibleWidgets.value.map(w => w.id);

@@ -15,6 +15,7 @@ import DesktopWindowControls from './components/DesktopWindowControls.vue';
 import DesktopWelcomeOverlay from './components/DesktopWelcomeOverlay.vue';
 import PrimaryNavIcon from './components/PrimaryNavIcon.vue';
 import TopbarOrbMenu from './components/TopbarOrbMenu.vue';
+import TopbarNodeMenu from './components/TopbarNodeMenu.vue';
 import TopbarQuotaList from './components/TopbarQuotaList.vue';
 import { PRIMARY_DESTINATIONS, isTopbarSessionConfigVisible } from './navigation-ia.mjs';
 import { bindViewport } from './viewport.mjs';
@@ -69,6 +70,7 @@ const {
   totalUnreadCount,
   projectList,
   openAssistant, switchPrimaryDrawer,
+  selectRemoteConversation,
   deviceSyncPhase,
   forceRefreshActiveConversation,
   startup,
@@ -168,13 +170,26 @@ shell.inbox = inbox;
 const jarvisHome = useJarvisHome(shell);
 shell.jarvisHome = jarvisHome;
 
-const liveAgentPendingCount = computed(() => jarvisHome?.pendingApprovalCount?.value || 0);
+const liveAgentPendingCount = computed(
+  () => (jarvisHome?.pendingApprovalCount?.value || 0) + (jarvisHome?.reviewOrchestrationCards?.value?.length || 0),
+);
 const liveAgentOrbMood = computed(() => {
   const mood = jarvisHome?.orbMood?.value || 'idle';
   if (mood !== 'idle') return mood;
-  return (shell.dispatchPending?.value || shell.saving?.value || shell.activeExecution?.value) ? 'thinking' : 'idle';
+  const hasActiveRun = (jarvisHome?.activeOrchestrationRuns?.value?.length || 0) > 0;
+  const hasActiveTask = (jarvisHome?.activeWorkerTasks?.value?.length || 0) > 0;
+  return (shell.dispatchPending?.value || shell.saving?.value || shell.activeExecution?.value || hasActiveRun || hasActiveTask) ? 'thinking' : 'idle';
 });
 const orbContextKey = computed(() => `${activeDrawer.value}:${settingsOpen.value}:${remoteConversation.value?.session?.id || ''}`);
+function handleOpenOrbRun(run) {
+  const nodes = modelHub?.value?.state?.remote_nodes || [];
+  const node = nodes.find(n => n && n.id === run?.connection_id);
+  if (node && run?.session_id && typeof selectRemoteConversation === 'function') {
+    void selectRemoteConversation({ node, session: { id: run.session_id, harness: run.harness, title: run.title || run.session_id } });
+    return;
+  }
+  openAssistant();
+}
 
 const securityLock = useMobileSecurityLock(kernelBridge);
 shell.securityLock = securityLock;
@@ -297,43 +312,11 @@ onUnmounted(() => {
         <span class="page-name-main">{{ remoteSessionTitleOverride || remoteConversation.session.title }}</span>
         <small v-if="remoteSessionSubtitle" class="page-name-sub">{{ remoteSessionSubtitle }}</small>
       </span>
-      <TopbarOrbMenu
-        v-else-if="isMainAssistantView"
-        :mood="liveAgentOrbMood"
-        :pending-count="liveAgentPendingCount"
-        :context-key="orbContextKey"
-        @open="jarvisHome?.refreshJarvisState?.(sessionId)"
-        @view-today="switchPrimaryDrawer('schedule')"
-      />
+      <TopbarOrbMenu v-else-if="isMainAssistantView" :mood="liveAgentOrbMood" :pending-count="liveAgentPendingCount" :active-tasks="jarvisHome?.activeWorkerTasks?.value || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :nodes="modelHub.state.remote_nodes || []" :context-key="orbContextKey" @open="jarvisHome?.refreshJarvisState?.(sessionId)" @view-today="switchPrimaryDrawer('schedule')" @open-run="handleOpenOrbRun" />
       <span v-else class="page-name">
         <span class="page-name-label">{{ topbarTitle }}</span>
       </span>
-      <button
-        type="button"
-        class="device-indicator"
-        :class="{
-          paired: devicePaired || !!remoteConversation,
-          online: (deviceOnline || !!remoteConversation) && deviceSyncPhase !== 'offline',
-          checking: deviceSyncPhase === 'checking',
-          syncing: deviceSyncPhase === 'syncing',
-          synced: deviceSyncPhase === 'synced',
-          unconfirmed: deviceSyncPhase === 'offline' || (!remoteConversation && (homeFault || (devicePaired && !deviceOnline && deviceSyncPhase !== 'checking'))),
-        }"
-        :aria-label="`${connectionLabel} · ${t('forceRefreshBtn')}`"
-        :title="`${connectionLabel} · ${t('forceRefreshBtn')}`"
-        @click="forceRefreshActiveConversation"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <template v-if="connectionTarget.kind === 'server'">
-            <rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M6 6.5h2M6 17.5h2" />
-          </template>
-          <template v-else-if="connectionTarget.kind === 'home'">
-            <path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7" />
-          </template>
-          <template v-else><circle cx="12" cy="12" r="8" /><path d="M8 12h8M12 8v8" /></template>
-        </svg>
-        <span class="device-dot" aria-hidden="true"></span>
-      </button>
+      <TopbarNodeMenu :device-paired="devicePaired" :device-online="deviceOnline" :device-sync-phase="deviceSyncPhase" :home-fault="homeFault" :remote-conversation="remoteConversation" :connection-target="connectionTarget" :connection-label="connectionLabel" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :context-key="orbContextKey" @refresh="forceRefreshActiveConversation" @manage-nodes="handleWorkOpenSettingsTab('connection')" />
       <button v-if="showRemoteSessionConfigBtn" type="button" class="icon-button topbar-session-config" :aria-expanded="remoteSessionConfigOpen" :aria-label="t('sessionConfigTitle')" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>
       </button>
