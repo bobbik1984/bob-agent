@@ -523,11 +523,18 @@ test('Bottom pull-up refresh, top-right force refresh icon, and unified composer
 test('TopbarQuotaList merges remaining quota and remaining time into single-axis bullet bar', async () => {
   const { parse, compileScript } = await import('vue/compiler-sfc');
   const quotaVue = readFileSync(new URL('../src/components/TopbarQuotaList.vue', import.meta.url), 'utf8');
-  assert.ok(quotaVue.includes('quota-remaining-fill'), 'keeps remaining quota gradient fill');
+  assert.ok(quotaVue.includes('quota-remaining-fill'), 'keeps remaining quota fill');
+  assert.ok(quotaVue.includes('quotaTone'), 'uses pacing semantic tone helper');
+  assert.ok(quotaVue.includes('tone-high') && quotaVue.includes('tone-mid') && quotaVue.includes('tone-low'), 'defines 3 semantic pacing tones');
   assert.ok(quotaVue.includes('quota-time-marker'), 'renders vertical remaining-time tick marker');
   assert.ok(!quotaVue.includes('quota-time-fill'), 'removes separate second time bar row');
   assert.ok(!quotaVue.includes('quota-dual-bars'), 'removes two-row dual-bar container');
+  assert.ok(!quotaVue.includes('is-tight'), 'keeps tick mark uniform neutral');
   assert.doesNotMatch(quotaVue, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, 'uses theme tokens only');
+  const styleCss = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+  assert.ok(styleCss.includes('.quota-remaining-fill.tone-high') && styleCss.includes('.quota-remaining-fill.tone-mid') && styleCss.includes('.quota-remaining-fill.tone-low'));
+  const markerRule = styleCss.match(/\.quota-time-marker\s*\{[^}]*\}/)?.[0] || '';
+  assert.ok(markerRule && !markerRule.includes('translate(-50%, -50%)'), 'avoids sub-pixel translate blur on time marker');
   const { descriptor } = parse(quotaVue, { filename: 'TopbarQuotaList.vue' });
   const compiled = compileScript(descriptor, { id: 'TopbarQuotaList.vue', inlineTemplate: true });
   assert.deepEqual([...new Set([...compiled.content.matchAll(/_ctx\.([a-zA-Z0-9_]+)/g)].map(m => m[1]))], []);

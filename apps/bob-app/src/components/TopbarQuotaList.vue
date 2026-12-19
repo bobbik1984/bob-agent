@@ -28,11 +28,20 @@ function hasTimeMarker(item) {
 }
 
 function clampedTimePct(item) {
-  return clampPct(item?.compact?.timePercent);
+  return Math.round(clampPct(item?.compact?.timePercent));
 }
 
-function isQuotaTight(item) {
-  return hasTimeMarker(item) && remainingPct(item) < clampedTimePct(item);
+function quotaTone(item) {
+  if (!item?.compact || item.compact.expired) return 'tone-low';
+  const rem = remainingPct(item);
+  if (rem <= 10) return 'tone-low';
+  if (hasTimeMarker(item)) {
+    const delta = rem - clampedTimePct(item);
+    if (delta < -15) return 'tone-low';
+    if (delta < 0 || rem <= 15) return 'tone-mid';
+    return 'tone-high';
+  }
+  return rem <= 15 ? 'tone-mid' : 'tone-high';
 }
 
 function rowTitle(item) {
@@ -73,12 +82,12 @@ function meterValueText(item) {
         >
           <div
             class="quota-bar-fill quota-remaining-fill"
+            :class="quotaTone(item)"
             :style="{ '--remaining': remainingPct(item) + '%' }"
           ></div>
           <span
             v-if="hasTimeMarker(item)"
             class="quota-time-marker"
-            :class="{ 'is-tight': isQuotaTight(item) }"
             :style="{ '--time-pct': clampedTimePct(item) + '%' }"
             aria-hidden="true"
           ></span>
