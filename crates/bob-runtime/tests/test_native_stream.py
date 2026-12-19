@@ -1711,4 +1711,20 @@ class NativeTests(unittest.TestCase):
   src_events=[e for e in events if e.get('kind')=='source_event']
   self.assertTrue(any('[omitted ' in json.dumps(e.get('payload') or {}) for e in src_events))
 
+ def test_codex_resume_sends_exclude_turns_true(self):
+  self.run_codex([self.codex_item('ok'),self.codex_end()],{'turn':{'id':'t1'}})
+  resumes=[f for f in self.codex_sent if f.get('method')=='thread/resume']
+  self.assertEqual(len(resumes),1)
+  self.assertTrue(resumes[0]['params'].get('excludeTurns'))
+
+ def test_native_pipe_surfaces_harness_output_limit_on_oversized_line(self):
+  import subprocess,sys
+  cmd=[sys.executable,'-c',"import sys; sys.stdout.write('x'*(64*1024*1024+2)+'\\n'); sys.stdout.flush()"]
+  pipe=p.NativePipe(cmd,'.',None)
+  try:
+   with self.assertRaisesRegex(ValueError,'HARNESS_OUTPUT_LIMIT'):
+    pipe.receive(timeout=15)
+  finally:
+   pipe.close()
+
 if __name__=='__main__':unittest.main()

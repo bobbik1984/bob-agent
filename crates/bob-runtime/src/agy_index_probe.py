@@ -2109,12 +2109,15 @@ class NativePipe:
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         self.q = queue.Queue(maxsize=256)
         self.reader_done = threading.Event()
+        self.reader_error = None
         def reader():
             try:
                 while True:
                     line = self.p.stdout.readline(64*1024*1024+1)
                     if not line: break
-                    if len(line)>64*1024*1024: raise ValueError()
+                    if len(line)>64*1024*1024:
+                        self.reader_error = 'HARNESS_OUTPUT_LIMIT'
+                        raise ValueError('HARNESS_OUTPUT_LIMIT')
                     self.q.put(json.loads(line), timeout=10)
             except Exception:
                 pass
@@ -2132,10 +2135,10 @@ class NativePipe:
         try: frame = self.q.get(timeout=timeout)
         except queue.Empty:
             # EOF sentinel may not fit in a full queue; report it after draining.
-            if self.reader_done.is_set(): raise ValueError('HARNESS_PROCESS_EXITED') from None
+            if self.reader_done.is_set(): raise ValueError(getattr(self, 'reader_error', None) or 'HARNESS_PROCESS_EXITED') from None
             if timeout <= 0.5: return None
             raise ValueError('HARNESS_TIMEOUT') from None
-        if frame is None: raise ValueError('HARNESS_PROCESS_EXITED')
+        if frame is None: raise ValueError(getattr(self, 'reader_error', None) or 'HARNESS_PROCESS_EXITED')
         return frame
 
     def close(self):
@@ -3808,6 +3811,7 @@ def _native_worker(cfg):
                 params['model'] = cfg['model_override']
             if not creating:
                 params['threadId'] = raw
+                params['excludeTurns'] = True
             pipe.send({'id':2, 'method':'thread/start' if creating else 'thread/resume', 'params':params})
         elif tool == 'claude':
             if not creating:
