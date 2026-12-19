@@ -533,8 +533,13 @@ test('TopbarQuotaList merges remaining quota and remaining time into single-axis
   assert.doesNotMatch(quotaVue, /#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/, 'uses theme tokens only');
   const styleCss = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
   assert.ok(styleCss.includes('.quota-remaining-fill.tone-high') && styleCss.includes('.quota-remaining-fill.tone-mid') && styleCss.includes('.quota-remaining-fill.tone-low'));
+  const trackRule = [...styleCss.matchAll(/\.quota-bar-track\s*\{[^}]*\}/g)].at(-1)?.[0] || '';
+  assert.ok(trackRule && trackRule.includes('height:4px'), 'uses 4px track height for integer scaling across standard DPRs');
   const markerRule = styleCss.match(/\.quota-time-marker\s*\{[^}]*\}/)?.[0] || '';
-  assert.ok(markerRule && !markerRule.includes('translate(-50%, -50%)'), 'avoids sub-pixel translate blur on time marker');
+  assert.ok(markerRule && markerRule.includes('width:0'), 'uses zero-width border-left marker to lock physical pixel width');
+  assert.ok(markerRule.includes('border-left:2px solid var(--quota-time-marker)'), 'uses themed 2px border-left tick');
+  assert.ok(markerRule.includes('height:12px'), 'uses 12px tick height for exact scaling across standard DPRs');
+  assert.ok(!markerRule.includes('translate(-50%, -50%)') && !markerRule.includes('width:2px'), 'avoids sub-pixel translate blur and background width snapping');
   const { descriptor } = parse(quotaVue, { filename: 'TopbarQuotaList.vue' });
   const compiled = compileScript(descriptor, { id: 'TopbarQuotaList.vue', inlineTemplate: true });
   assert.deepEqual([...new Set([...compiled.content.matchAll(/_ctx\.([a-zA-Z0-9_]+)/g)].map(m => m[1]))], []);

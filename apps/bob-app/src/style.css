@@ -3925,14 +3925,14 @@ dialog::backdrop {
 .quota-brand-badge { width:22px; height:22px; padding:0; border:0; background:transparent; }
 .quota-dual-bars { gap:4px; }
 .quota-bar-line { flex:1; min-width:0; gap:8px; min-height:16px; }
-.quota-bar-track { position:relative; flex:1; height:5px; border-radius:999px; background:var(--quota-track); overflow:visible; }
+.quota-bar-track { position:relative; flex:1; height:4px; border-radius:999px; background:var(--quota-track); overflow:visible; }
 .quota-bar-fill { position:absolute; left:0; right:auto; top:0; height:100%; border-radius:999px; }
 .quota-remaining-fill { width:var(--remaining); background:var(--color-success); }
 .quota-remaining-fill.tone-high { background:var(--color-success); }
 .quota-remaining-fill.tone-mid { background:var(--color-warning); }
 .quota-remaining-fill.tone-low { background:var(--color-error); }
 .quota-time-fill { background:var(--quota-time); }
-.quota-time-marker { position:absolute; top:-3px; left:calc(var(--time-pct) - 1px); width:2px; height:11px; border-radius:1px; background:var(--quota-time-marker); outline:1px solid var(--bg-primary); pointer-events:none; z-index:1; transition:left 0.25s ease; }
+.quota-time-marker { position:absolute; top:-4px; left:clamp(0px, calc(var(--time-pct) - 1px), calc(100% - 2px)); box-sizing:content-box; width:0; height:12px; border-left:2px solid var(--quota-time-marker); outline:1px solid var(--bg-primary); pointer-events:none; z-index:1; transition:left 0.25s ease; }
 .quota-bar-pct { width:4.2ch; white-space:nowrap; font-size:10px; font-weight:400; color:var(--text-primary); }
 .quota-time-text { color:var(--text-secondary); }
 .quota-checkpoint-status { display:flex; align-items:center; gap:6px; margin-top:6px; padding-top:6px; border-top:1px solid var(--line); font-size:11px; color:var(--text-tertiary); }
