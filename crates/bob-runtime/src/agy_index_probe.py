@@ -3432,11 +3432,34 @@ def _flush_native_permissions(cfg, pipe):
             _append_event(db,cfg,'permission_decision',{'permission_id':entry['id'],'local_decision':'approved' if allowed else 'denied'})
 
 
+_PAYG_ENV_KEYS = (
+    'OPENROUTER_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'ANTHROPIC_BASE_URL',
+    'OPENAI_API_KEY',
+    'OPENAI_BASE_URL',
+)
+
+
+def _strip_payg_env(env):
+    if not isinstance(env, dict):
+        return env
+    cleaned = dict(env)
+    for k in _PAYG_ENV_KEYS:
+        cleaned.pop(k, None)
+    return cleaned
+
+
 class AgyAcpSession:
     """One official connection; load replay is never a new execution event."""
     def __init__(self, exe, raw, cwd, env, acp_cmd=None):
         self.raw, self.serial = raw, 0
-        self.pipe = NativePipe(acp_cmd or [exe, 'acp', '--stdio'], cwd, env)
+        self.current_model_id = None
+        self.available_models = []
+        cmd = acp_cmd or [exe, 'acp', '--stdio']
+        target_name = os.path.basename(str(cmd[0] if cmd else exe)).lower()
+        effective_env = _strip_payg_env(env) if target_name.startswith('agy') else env
+        self.pipe = NativePipe(cmd, cwd, effective_env)
         try:
             result = self.control('initialize', {'protocolVersion': 1,
                 'clientCapabilities': {}, 'clientInfo': {'name': 'bob-native', 'version': '1.0.1'}})
@@ -3449,9 +3472,45 @@ class AgyAcpSession:
                 result = self.control('session/load', {'sessionId': raw, 'cwd': cwd, 'mcpServers': []})
                 if result.get('sessionId', raw) != raw:
                     raise ValueError('HARNESS_SESSION_MISMATCH')
+            models_info = result.get('models') if isinstance(result, dict) else None
+            if isinstance(models_info, dict):
+                self.current_model_id = str(models_info.get('currentModelId') or '').strip() or None
+                self.available_models = [
+                    str(m.get('modelId') or '').strip()
+                    for m in (models_info.get('availableModels') or [])
+                    if isinstance(m, dict) and str(m.get('modelId') or '').strip()
+                ]
         except Exception:
             self.close()
             raise
+
+    def resolve_model_id(self, requested, effort=None):
+        req = str(requested or '').strip()
+        if not req:
+            return None
+        if '/' in req:
+            raise ValueError('HARNESS_MODEL_UNSUPPORTED')
+        avail = self.available_models or []
+        if not avail or req in avail:
+            return req
+        eff = str(effort or '').strip().lower()
+        if eff:
+            cand = f'{req}-{eff}'
+            if cand in avail:
+                return cand
+        for suffix in ('-high', '-medium', '-low'):
+            cand = f'{req}{suffix}'
+            if cand in avail:
+                return cand
+        raise ValueError('HARNESS_MODEL_UNSUPPORTED')
+
+    def set_model(self, requested, effort=None):
+        target = self.resolve_model_id(requested, effort)
+        if not target or target == self.current_model_id:
+            return target or self.current_model_id
+        self.control('session/set_model', {'sessionId': self.raw, 'modelId': target})
+        self.current_model_id = target
+        return target
 
     def close(self):
         self.pipe.close()
@@ -3493,8 +3552,18 @@ class AgyAcpSession:
             return
         # Persist dispatch intent before writing. A lost response stays unknown;
         # ACP has no proved exact-turn lookup, so never retry the prompt here.
-        _stream_update(rid, execution_status='running', pid=os.getpid(),
-            native_session_id=self.raw, turn_start_requested=True, transport='agy-acp')
+        if str(cfg.get('model_override') or '').strip():
+            self.set_model(cfg.get('model_override'), cfg.get('reasoning_effort'))
+        running_meta = {
+            'execution_status': 'running',
+            'pid': os.getpid(),
+            'native_session_id': self.raw,
+            'turn_start_requested': True,
+            'transport': 'agy-acp',
+        }
+        if self.current_model_id:
+            running_meta['effective_model'] = self.current_model_id
+        _stream_update(rid, **running_meta)
         _stream_event(cfg, 'running')
         wanted = self.request('session/prompt', {'sessionId': self.raw,
             'prompt': [{'type': 'text', 'text': cfg['text']}]})

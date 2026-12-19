@@ -70,8 +70,21 @@ fn route_node_rpc(
                     .ok_or_else(|| "DSH_REQUEST_REQUIRED".to_string())?;
                 let _ = bob_runtime::agy_directory::ensure_local_grant_registered(data_dir, "local");
                 if bob_runtime::agy_directory::owns_readable_session(session_id) {
-                    bob_runtime::agy_directory::prompt_session(
-                        data_dir, "local", session_id, text, request_id,
+                    bob_runtime::agy_directory::prompt_session_with_model_options(
+                        data_dir,
+                        "local",
+                        session_id,
+                        text,
+                        request_id,
+                        false,
+                        args.get("approvalMode").and_then(Value::as_str),
+                        None,
+                        args.get("model")
+                            .or_else(|| args.get("modelOverride"))
+                            .and_then(Value::as_str),
+                        args.get("reasoningEffort")
+                            .or_else(|| args.get("reasoning_effort"))
+                            .and_then(Value::as_str),
                     )
                     .map_err(|e| e.to_string())
                 } else {
