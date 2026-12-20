@@ -1442,6 +1442,8 @@
   "renameSessionAction": "重命名会话",
   "renameSessionLabel": "重命名会话：{title}",
   "renameSessionTitle": "重命名会话",
+  "sessionActionsMore": "更多操作",
+  "sidebarResizeAria": "拖动调整侧边栏宽度",
   "renameSessionHint": "仅修改展示名称，不影响项目归属、会话上下文和历史关联。",
   "renameSessionResetHint": "远端会话支持留空恢复原始名称。",
   "renameSessionSave": "保存名称",

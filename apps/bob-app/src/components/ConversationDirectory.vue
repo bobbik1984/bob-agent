@@ -1,12 +1,26 @@
 <script setup>
-import { ref } from 'vue';
+import { onUnmounted, ref } from 'vue';
 import HarnessIcon from './HarnessIcon.vue';
-import {useI18n} from 'vue-i18n';
+import { useI18n } from 'vue-i18n';
 import { useConversationDirectory } from '../composables/useConversationDirectory.mjs';
 import { nodeLabel as label, directoryStamp as stamp, groupIconKind, TEST_ARCHIVE_PROJECT_ID } from '../conversation-directory.mjs';
-const props=defineProps({nodes:Array,activeRuns:{type:Array,default:()=>[]},activeTasks:{type:Array,default:()=>[]},catalog:Object,search:String,mode:String,syncRevision:Number,creationRevision:Number,deleteLocal:Function,renameLocal:Function});
-const emit=defineEmits(['select-local','select-remote','create-in-project','open-project-detail']);
-const {t}=useI18n();
+
+const props = defineProps({
+  nodes: Array,
+  activeRuns: { type: Array, default: () => [] },
+  activeTasks: { type: Array, default: () => [] },
+  activeSessionId: { type: String, default: '' },
+  activeConnectionId: { type: String, default: '' },
+  catalog: Object,
+  search: String,
+  mode: String,
+  syncRevision: Number,
+  creationRevision: Number,
+  deleteLocal: Function,
+  renameLocal: Function,
+});
+const emit = defineEmits(['select-local', 'select-remote', 'create-in-project', 'open-project-detail']);
+const { t } = useI18n();
 const {
   filterOpen, selectedNodes, selectedHarnesses, selectedTopic, sortBy, showRyWorkSessions,
   toggleNodeFilter, toggleHarnessFilter, resetFilters, hasConnectedNodes, activeFilterCount,
@@ -14,6 +28,7 @@ const {
   associationError, linksAvailable, linking, setProject, selectableProjectValue, activeCatalogProjects,
   isPinned, togglePin, groups, legacy, renameRemote,
 } = useConversationDirectory(props);
+
 const deleteDialog = ref(null);
 const deleting = ref(null);
 const deleteBusy = ref(false);
@@ -24,7 +39,64 @@ const renameDraft = ref('');
 const renameBusy = ref(false);
 const renameError = ref(false);
 
+const menuSession = ref(null);
+const menuMode = ref(''); // 'popover' | 'sheet' | ''
+const menuPos = ref({ left: '0px', top: '0px' });
+
+function closeMenu() {
+  menuSession.value = null;
+  menuMode.value = '';
+}
+
+function handleGlobalPointerDown(event) {
+  if (!menuSession.value || menuMode.value !== 'popover') return;
+  const target = event?.target;
+  if (target?.closest?.('.dir-popover-menu') || target?.closest?.('[data-dir-menu-trigger]')) return;
+  closeMenu();
+}
+
+function handleGlobalKeydown(event) {
+  if (event?.key === 'Escape' && menuSession.value) {
+    closeMenu();
+  }
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('pointerdown', handleGlobalPointerDown, true);
+  document.addEventListener('keydown', handleGlobalKeydown);
+}
+onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('pointerdown', handleGlobalPointerDown, true);
+    document.removeEventListener('keydown', handleGlobalKeydown);
+  }
+});
+
+function openSessionMenu(session, event, mode) {
+  if (menuSession.value?.uid === session.uid && menuMode.value === mode) {
+    closeMenu();
+    return;
+  }
+  menuSession.value = session;
+  menuMode.value = mode;
+  if (mode === 'popover' && event?.currentTarget && typeof window !== 'undefined') {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const menuW = 216;
+    const menuH = 210;
+    const left = Math.min(window.innerWidth - menuW - 8, Math.max(8, rect.right - menuW + 24));
+    const top = Math.min(window.innerHeight - menuH - 8, Math.max(8, rect.bottom + 4));
+    menuPos.value = { left: `${left}px`, top: `${top}px` };
+  }
+}
+
 const canRename = s => Boolean(s && !s.legacy && (s.remote || (typeof props.renameLocal === 'function' && !String(s.id || '').startsWith('assistant:'))));
+const isSessionActive = s => {
+  if (!s || !props.activeSessionId) return false;
+  if (s.remote) {
+    return s.id === props.activeSessionId && (!props.activeConnectionId || s.node?.id === props.activeConnectionId);
+  }
+  return !props.activeConnectionId && s.id === props.activeSessionId;
+};
 const isSessionRunning = s => {
   if (!s) return false;
   if (s.has_running_execution || s.running || s.busy || s.status === 'running') return true;
@@ -36,6 +108,7 @@ const isSessionRunning = s => {
 const groupRunningCount = group => (group?.items || []).filter(isSessionRunning).length;
 
 function confirmRename(session) {
+  closeMenu();
   renaming.value = session;
   renameDraft.value = session?.customTitle || session?.title || '';
   renameError.value = false;
@@ -63,9 +136,10 @@ async function submitRename() {
 }
 
 function confirmDelete(session) {
+  closeMenu();
   deleting.value = session;
   deleteError.value = false;
-  deleteDialog.value.showModal();
+  deleteDialog.value?.showModal?.();
 }
 
 async function deleteConversation() {
@@ -76,34 +150,66 @@ async function deleteConversation() {
   try {
     await props.deleteLocal(id);
     if (isPinned(uid)) togglePin(uid);
-    deleteDialog.value?.close();
+    deleteDialog.value?.close?.();
   } catch {
     deleteError.value = true;
   } finally {
     deleteBusy.value = false;
   }
 }
-function select(s){emit(s.remote?'select-remote':'select-local',s.remote?{node:s.node,session:s}:s.id)}
-const date=s=>stamp(s)?new Date(stamp(s)).toLocaleDateString():t('sidebarTimeUnknown');
-const toolLabel=s=>s.remote?(s.toolLabel||s.tool_label||(s.harness==='claude'||s.source_kind==='claude_native'?t('claudeAgent'):'')):'';
+
+async function handleMenuProjectChange(session, event) {
+  await setProject(session, event);
+  closeMenu();
+}
+
+function select(s) {
+  closeMenu();
+  emit(s.remote ? 'select-remote' : 'select-local', s.remote ? { node: s.node, session: s } : s.id);
+}
+
+const fullDate = s => (stamp(s) ? new Date(stamp(s)).toLocaleDateString() : t('sidebarTimeUnknown'));
+const shortDate = s => {
+  const ts = stamp(s);
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  if (d.getFullYear() === now.getFullYear()) return `${mm}/${dd}`;
+  return `${String(d.getFullYear()).slice(-2)}/${mm}/${dd}`;
+};
+const toolLabel = s => (s.remote ? (s.toolLabel || s.tool_label || (s.harness === 'claude' || s.source_kind === 'claude_native' ? t('claudeAgent') : '')) : '');
+const showNodeTag = s => Boolean((s.remote || hasConnectedNodes.value) && props.mode !== 'device');
+const nodeShortLabel = s => (s.remote ? label(s.node) : s.device);
+const rowTooltip = s => {
+  const parts = [s.title];
+  const meta = [nodeShortLabel(s), toolLabel(s), fullDate(s)].filter(Boolean).join(' · ');
+  if (meta) parts.push(meta);
+  if (s.workspace) parts.push(s.workspace);
+  return parts.join('\n');
+};
 </script>
+
 <template>
  <section class="directory" :aria-label="t('conversations')">
-  <button v-if="activeCatalogProjects.length" type="button" class="project-create-session" @click="emit('open-project-detail', null)">{{ t('manageProjects') }}</button>
   <div class="directory-status">
    <div class="directory-filter-bar">
-    <button type="button" class="directory-filter-toggle" :class="{active:filterOpen||activeFilterCount>0}" :aria-expanded="filterOpen" @click="filterOpen=!filterOpen">
-     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+    <button type="button" class="directory-mini-btn" :class="{active:filterOpen||activeFilterCount>0}" :aria-expanded="filterOpen" @click="filterOpen=!filterOpen">
+     <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
      <span>{{t('filterToggleBtn')}}</span>
      <small v-if="activeFilterCount>0" class="filter-count-badge">{{activeFilterCount}}</small>
     </button>
     <button v-if="activeFilterCount>0" type="button" class="directory-filter-reset" @click="resetFilters">{{t('filterResetBtn')}}</button>
+    <button v-if="activeCatalogProjects.length" type="button" class="directory-mini-btn" @click="emit('open-project-detail', null)">{{ t('manageProjects') }}</button>
    </div>
    <div v-if="hasConnectedNodes" class="directory-refresh-bar">
-    <span v-if="loading" class="terminal-status-line" role="status"><span class="terminal-rod" aria-hidden="true">[{{rodFrame}}]</span><span>{{t('dshLoading')}}</span><small v-if="totalCount>1" class="directory-progress-count">{{settledCount}}/{{totalCount}}</small><span class="terminal-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></span>
-    <button type="button" :disabled="loading" @click="refresh">{{t('dshRefresh')}}</button>
+    <span v-if="loading" class="terminal-status-line" role="status"><span class="terminal-rod" aria-hidden="true">[{{rodFrame}}]</span><small v-if="totalCount>1" class="directory-progress-count">{{settledCount}}/{{totalCount}}</small></span>
+    <button type="button" class="directory-mini-btn" :disabled="loading" @click="refresh">{{t('dshRefresh')}}</button>
    </div>
   </div>
+
   <div v-if="filterOpen" class="directory-filter-panel">
    <div v-if="hasConnectedNodes && filterOptions.nodes.length>1" class="filter-group">
     <span class="filter-label">{{t('filterNodesLabel')}}</span>
@@ -146,46 +252,171 @@ const toolLabel=s=>s.remote?(s.toolLabel||s.tool_label||(s.harness==='claude'||s
     </div>
    </div>
   </div>
-  <p v-for="failure in failures" :key="failure.id" role="status">{{t('directoryPathFailed',{name:failure.name,url:failure.url})}} <span v-if="failure.cached">{{t('directoryCacheRetained')}}</span></p>
-  <p v-if="associationError" role="alert">{{associationError}}</p>
+
+  <p v-for="failure in failures" :key="failure.id" class="directory-failure-note" role="status">{{t('directoryPathFailed',{name:failure.name,url:failure.url})}} <span v-if="failure.cached">{{t('directoryCacheRetained')}}</span></p>
+  <p v-if="associationError" class="directory-failure-note" role="alert">{{associationError}}</p>
+
   <template v-for="group in groups" :key="group.key">
-   <details v-if="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup" class="directory-test-group" :open="!!search || (group.isUngroupedGroup && activeFilterCount > 0)"><summary :title="group.fullName"><span class="directory-heading test-heading"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg><span>{{group.isTestGroup ? t('testAndScratchSessions') : group.isUngroupedGroup ? t('ungroupedConversations') : t('unassignedExplorations')}}</span><small>{{group.items.length}}</small><span v-if="groupRunningCount(group)>0" class="group-live-pill"><span class="session-live-dot" aria-hidden="true"></span>{{groupRunningCount(group)}}</span></span></summary>
+   <details
+    v-if="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup || group.name"
+    :class="['directory-group', { 'directory-test-group': group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup }]"
+    :open="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup ? (!!search || (group.isUngroupedGroup && activeFilterCount > 0)) : (!!search || mode==='device' || mode==='smart' || activeFilterCount>0)"
+   >
+    <summary :title="group.fullName">
+     <span class="directory-heading" :class="{ 'test-heading': group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup }">
+      <svg v-if="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
+      <svg v-else-if="groupIconKind(group, mode)==='project'" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+      <svg v-else-if="groupIconKind(group, mode)==='phone'" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg>
+      <svg v-else-if="groupIconKind(group, mode)==='cloud'" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 19h11a4.5 4.5 0 0 0 .7-8.95A5.5 5.5 0 0 0 7.4 8.5 4 4 0 0 0 6.5 19Z"/></svg>
+      <svg v-else aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+      <span class="directory-heading-name">{{ group.isTestGroup ? t('testAndScratchSessions') : group.isUngroupedGroup ? t('ungroupedConversations') : group.isUnassignedGroup ? t('unassignedExplorations') : group.name }}</span>
+      <small class="directory-heading-count">{{group.items.length}}</small>
+      <span v-if="groupRunningCount(group)>0" class="group-live-pill"><span class="session-live-dot" aria-hidden="true"></span>{{groupRunningCount(group)}}</span>
+      <span v-if="group.projectId" class="directory-group-actions">
+       <button type="button" class="dir-ghost-btn" :title="t('newConversation')" :aria-label="t('newConversation')" @click.stop.prevent="emit('create-in-project', group.projectId)">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+       </button>
+       <button type="button" class="dir-ghost-btn" :title="t('projectDetail')" :aria-label="t('projectDetail')" @click.stop.prevent="emit('open-project-detail', group.projectId)">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+       </button>
+      </span>
+     </span>
+    </summary>
     <div class="directory-children">
-    <button v-if="group.projectId" type="button" class="project-create-session" @click="emit('create-in-project',group.projectId)">+ {{t('newConversation')}}</button>
-    <div v-for="s in group.items" :key="s.uid" class="directory-item-wrap"><div class="directory-row-bar"><button class="directory-row" :class="{'is-running':isSessionRunning(s)}" @click="select(s)"><span class="directory-row-title"><span>{{s.title}}</span><span v-if="isSessionRunning(s)" class="session-live-pill"><span class="session-live-dot" aria-hidden="true"></span>{{t('sessionRunningShort')}}</span></span><small><template v-if="s.remote || hasConnectedNodes"><span class="node-tag-pill">{{s.remote?label(s.node):s.device}}</span><span v-if="s.remote && (props.nodes||[]).filter(n=>(n.deviceId||n.id)===(s.node.deviceId||s.node.id)).length>1"> · {{s.node.baseUrl||s.node.url}}</span><template v-if="toolLabel(s)"> · <HarnessIcon :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" /></template> · </template>{{date(s)}}<template v-if="s.directoryStale"></template></small></button><button v-if="canRename(s)" type="button" class="directory-rename-btn" :title="t('renameSessionAction')" :aria-label="t('renameSessionLabel', { title: s.title })" @click.stop="confirmRename(s)"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button type="button" class="directory-pin-btn" :class="{pinned:isPinned(s.uid)}" :aria-label="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" :title="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" @click.stop="togglePin(s.uid)"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" :fill="isPinned(s.uid)?'currentColor':'none'" stroke="currentColor" stroke-width="1.8"/></svg></button>
-    <button v-if="!s.remote && s.can_delete" type="button" class="directory-delete-btn"
-      :disabled="s.has_running_execution"
-      :title="t(s.has_running_execution ? 'localConversationDeleteBusy' : 'localConversationDelete')"
-      :aria-label="t('localConversationDeleteLabel', { title: s.title })" @click="confirmDelete(s)">
-     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6m4-6v6"/></svg>
-    </button></div>
-    <select v-if="s.remote && linksAvailable" class="project-link-select" :aria-label="t('projectLinkLabel')" :disabled="linking" :value="selectableProjectValue(s)" @change="setProject(s,$event)"><option value="">{{t('projectLinkNone')}}</option><option :value="TEST_ARCHIVE_PROJECT_ID">{{t('testAndScratchSessions')}}</option><option v-for="p in activeCatalogProjects" :key="p.id" :value="p.id">{{p.title}}</option></select></div>
+     <div
+      v-for="s in group.items"
+      :key="s.uid"
+      class="directory-compact-row"
+      :class="{ active: isSessionActive(s), 'is-running': isSessionRunning(s), 'menu-open': menuSession?.uid === s.uid }"
+      :title="rowTooltip(s)"
+      @click="select(s)"
+     >
+      <span class="dir-row-ico">
+       <HarnessIcon v-if="s.remote && toolLabel(s)" :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" />
+       <svg v-else viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      </span>
+      <span class="dir-row-title">{{ s.title }}</span>
+      <span v-if="isSessionRunning(s)" class="session-live-dot" :title="t('sessionRunningShort')" aria-hidden="true"></span>
+      <span v-if="isPinned(s.uid)" class="dir-pin-mark" :title="t('unpinSessionLabel')" aria-hidden="true">
+       <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+      </span>
+      <span class="dir-row-meta">
+       <span v-if="showNodeTag(s)" class="node-tag-pill">{{ nodeShortLabel(s) }}</span>
+       <span v-if="shortDate(s)" class="dir-row-date">{{ shortDate(s) }}</span>
+      </span>
+      <span class="dir-hover-actions" @click.stop>
+       <button v-if="canRename(s)" type="button" class="dir-ghost-btn" :title="t('renameSessionAction')" :aria-label="t('renameSessionLabel', { title: s.title })" @click="confirmRename(s)">
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+       </button>
+       <button type="button" class="dir-ghost-btn" :class="{ pinned: isPinned(s.uid) }" :title="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" :aria-label="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" @click="togglePin(s.uid)">
+        <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" :fill="isPinned(s.uid)?'currentColor':'none'" stroke="currentColor" stroke-width="1.9"/></svg>
+       </button>
+       <button v-if="(s.remote && linksAvailable) || (!s.remote && s.can_delete)" type="button" class="dir-ghost-btn" data-dir-menu-trigger :title="t('sessionActionsMore')" :aria-label="t('sessionActionsMore')" @click="openSessionMenu(s, $event, 'popover')">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+       </button>
+      </span>
+      <button type="button" class="dir-touch-more" data-dir-menu-trigger :title="t('sessionActionsMore')" :aria-label="t('sessionActionsMore')" @click.stop="openSessionMenu(s, $event, 'sheet')">
+       <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+      </button>
+     </div>
     </div>
    </details>
-   <details v-else-if="group.name" :open="!!search || mode==='device' || mode==='smart' || activeFilterCount>0"><summary :title="group.fullName"><span class="directory-heading"><svg v-if="groupIconKind(group, mode)==='project'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg><svg v-else-if="groupIconKind(group, mode)==='phone'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg><svg v-else-if="groupIconKind(group, mode)==='cloud'" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 19h11a4.5 4.5 0 0 0 .7-8.95A5.5 5.5 0 0 0 7.4 8.5 4 4 0 0 0 6.5 19Z"/></svg><svg v-else aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span>{{group.name}}</span><small>{{group.items.length}}</small><span v-if="groupRunningCount(group)>0" class="group-live-pill"><span class="session-live-dot" aria-hidden="true"></span>{{groupRunningCount(group)}}</span>
-     <button v-if="group.projectId" type="button" class="project-create-session" @click.stop.prevent="emit('open-project-detail', group.projectId)">{{ t('projectDetail') }}</button></span></summary>
-    <div class="directory-children">
-    <button v-if="group.projectId" type="button" class="project-create-session" @click="emit('create-in-project',group.projectId)">+ {{t('newConversation')}}</button>
-    <div v-for="s in group.items" :key="s.uid" class="directory-item-wrap"><div class="directory-row-bar"><button class="directory-row" :class="{'is-running':isSessionRunning(s)}" @click="select(s)"><span class="directory-row-title"><span>{{s.title}}</span><span v-if="isSessionRunning(s)" class="session-live-pill"><span class="session-live-dot" aria-hidden="true"></span>{{t('sessionRunningShort')}}</span></span><small><template v-if="s.remote || hasConnectedNodes"><span class="node-tag-pill">{{s.remote?label(s.node):s.device}}</span><span v-if="s.remote && (props.nodes||[]).filter(n=>(n.deviceId||n.id)===(s.node.deviceId||s.node.id)).length>1"> · {{s.node.baseUrl||s.node.url}}</span><template v-if="toolLabel(s)"> · <HarnessIcon :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" /></template> · </template>{{date(s)}}<template v-if="s.directoryStale"></template></small></button><button v-if="canRename(s)" type="button" class="directory-rename-btn" :title="t('renameSessionAction')" :aria-label="t('renameSessionLabel', { title: s.title })" @click.stop="confirmRename(s)"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button type="button" class="directory-pin-btn" :class="{pinned:isPinned(s.uid)}" :aria-label="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" :title="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" @click.stop="togglePin(s.uid)"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" :fill="isPinned(s.uid)?'currentColor':'none'" stroke="currentColor" stroke-width="1.8"/></svg></button>
-    <button v-if="!s.remote && s.can_delete" type="button" class="directory-delete-btn"
-      :disabled="s.has_running_execution"
-      :title="t(s.has_running_execution ? 'localConversationDeleteBusy' : 'localConversationDelete')"
-      :aria-label="t('localConversationDeleteLabel', { title: s.title })" @click="confirmDelete(s)">
-     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6m4-6v6"/></svg>
-    </button></div>
-    <select v-if="s.remote && linksAvailable" class="project-link-select" :aria-label="t('projectLinkLabel')" :disabled="linking" :value="selectableProjectValue(s)" @change="setProject(s,$event)"><option value="">{{t('projectLinkNone')}}</option><option :value="TEST_ARCHIVE_PROJECT_ID">{{t('testAndScratchSessions')}}</option><option v-for="p in activeCatalogProjects" :key="p.id" :value="p.id">{{p.title}}</option></select></div>
+
+   <template v-else>
+    <div
+     v-for="s in group.items"
+     :key="s.uid"
+     class="directory-compact-row standalone-row"
+     :class="{ active: isSessionActive(s), 'is-running': isSessionRunning(s), 'menu-open': menuSession?.uid === s.uid }"
+     :title="rowTooltip(s)"
+     @click="select(s)"
+    >
+     <span class="dir-row-ico">
+      <HarnessIcon v-if="s.remote && toolLabel(s)" :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" />
+      <svg v-else viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+     </span>
+     <span class="dir-row-title">{{ s.title }}</span>
+     <span v-if="isSessionRunning(s)" class="session-live-dot" :title="t('sessionRunningShort')" aria-hidden="true"></span>
+     <span v-if="isPinned(s.uid)" class="dir-pin-mark" :title="t('unpinSessionLabel')" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+     </span>
+     <span class="dir-row-meta">
+      <span v-if="showNodeTag(s)" class="node-tag-pill">{{ nodeShortLabel(s) }}</span>
+      <span v-if="shortDate(s)" class="dir-row-date">{{ shortDate(s) }}</span>
+     </span>
+     <span class="dir-hover-actions" @click.stop>
+      <button v-if="canRename(s)" type="button" class="dir-ghost-btn" :title="t('renameSessionAction')" :aria-label="t('renameSessionLabel', { title: s.title })" @click="confirmRename(s)">
+       <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      </button>
+      <button type="button" class="dir-ghost-btn" :class="{ pinned: isPinned(s.uid) }" :title="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" :aria-label="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" @click="togglePin(s.uid)">
+       <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" :fill="isPinned(s.uid)?'currentColor':'none'" stroke="currentColor" stroke-width="1.9"/></svg>
+      </button>
+      <button v-if="(s.remote && linksAvailable) || (!s.remote && s.can_delete)" type="button" class="dir-ghost-btn" data-dir-menu-trigger :title="t('sessionActionsMore')" :aria-label="t('sessionActionsMore')" @click="openSessionMenu(s, $event, 'popover')">
+       <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+      </button>
+     </span>
+     <button type="button" class="dir-touch-more" data-dir-menu-trigger :title="t('sessionActionsMore')" :aria-label="t('sessionActionsMore')" @click.stop="openSessionMenu(s, $event, 'sheet')">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>
+     </button>
     </div>
-   </details>
-   <template v-else><div v-for="s in group.items" :key="s.uid" class="directory-item-wrap"><div class="directory-row-bar"><button class="directory-row" :class="{'is-running':isSessionRunning(s)}" @click="select(s)"><span class="directory-row-title"><span>{{s.title}}</span><span v-if="isSessionRunning(s)" class="session-live-pill"><span class="session-live-dot" aria-hidden="true"></span>{{t('sessionRunningShort')}}</span></span><small><template v-if="s.remote || hasConnectedNodes">{{s.remote?label(s.node):s.device}}<span v-if="s.remote && (props.nodes||[]).filter(n=>(n.deviceId||n.id)===(s.node.deviceId||s.node.id)).length>1"> · {{s.node.baseUrl||s.node.url}}</span><template v-if="toolLabel(s)"> · <HarnessIcon :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" /></template> · </template>{{date(s)}}<template v-if="s.directoryStale"></template></small></button><button v-if="canRename(s)" type="button" class="directory-rename-btn" :title="t('renameSessionAction')" :aria-label="t('renameSessionLabel', { title: s.title })" @click.stop="confirmRename(s)"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button type="button" class="directory-pin-btn" :class="{pinned:isPinned(s.uid)}" :aria-label="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" :title="t(isPinned(s.uid)?'unpinSessionLabel':'pinSessionLabel')" @click.stop="togglePin(s.uid)"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" :fill="isPinned(s.uid)?'currentColor':'none'" stroke="currentColor" stroke-width="1.8"/></svg></button>
-    <button v-if="!s.remote && s.can_delete" type="button" class="directory-delete-btn"
-      :disabled="s.has_running_execution"
-      :title="t(s.has_running_execution ? 'localConversationDeleteBusy' : 'localConversationDelete')"
-      :aria-label="t('localConversationDeleteLabel', { title: s.title })" @click="confirmDelete(s)">
-     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 10v6m4-6v6"/></svg>
-    </button></div>
-    <select v-if="s.remote && linksAvailable" class="project-link-select" :aria-label="t('projectLinkLabel')" :disabled="linking" :value="selectableProjectValue(s)" @change="setProject(s,$event)"><option value="">{{t('projectLinkNone')}}</option><option :value="TEST_ARCHIVE_PROJECT_ID">{{t('testAndScratchSessions')}}</option><option v-for="p in activeCatalogProjects" :key="p.id" :value="p.id">{{p.title}}</option></select></div></template>
+   </template>
   </template>
-  <details v-if="legacy.length" :open="!!search"><summary>{{t('sidebarLegacy',{count:legacy.length})}}</summary><button v-for="s in legacy" :key="s.uid" class="directory-row" @click="select(s)"><span>{{s.title}}</span><small>{{t('sidebarImported')}} · {{date(s)}}<template v-if="s.directoryStale"></template></small></button></details>
+
+  <details v-if="legacy.length" class="directory-group directory-test-group" :open="!!search">
+   <summary><span class="directory-heading test-heading"><span class="directory-heading-name">{{t('sidebarLegacy',{count:legacy.length})}}</span></span></summary>
+   <div class="directory-children">
+    <div v-for="s in legacy" :key="s.uid" class="directory-compact-row" @click="select(s)">
+     <span class="dir-row-title">{{s.title}}</span>
+     <span class="dir-row-meta"><span class="dir-row-date">{{shortDate(s)}}</span></span>
+    </div>
+   </div>
+  </details>
+
+  <!-- Desktop Popover Menu -->
+  <Teleport to="body">
+   <div v-if="menuSession && menuMode === 'popover'" class="dir-popover-menu" :style="menuPos" role="menu">
+    <template v-if="menuSession.remote && linksAvailable">
+     <div class="dir-pop-label">{{ t('projectLinkLabel') }}</div>
+     <select class="dir-pop-select" :aria-label="t('projectLinkLabel')" :disabled="linking" :value="selectableProjectValue(menuSession)" @change="handleMenuProjectChange(menuSession, $event)">
+      <option value="">{{ t('projectLinkNone') }}</option>
+      <option :value="TEST_ARCHIVE_PROJECT_ID">{{ t('testAndScratchSessions') }}</option>
+      <option v-for="p in activeCatalogProjects" :key="p.id" :value="p.id">{{ p.title }}</option>
+     </select>
+    </template>
+    <div v-if="menuSession.remote && linksAvailable && (canRename(menuSession) || (!menuSession.remote && menuSession.can_delete))" class="dir-pop-sep"></div>
+    <button v-if="canRename(menuSession)" type="button" class="dir-pop-item" @click="confirmRename(menuSession)">{{ t('renameSessionAction') }}</button>
+    <button type="button" class="dir-pop-item" @click="togglePin(menuSession.uid); closeMenu()">{{ t(isPinned(menuSession.uid) ? 'unpinSessionLabel' : 'pinSessionLabel') }}</button>
+    <template v-if="!menuSession.remote && menuSession.can_delete">
+     <div class="dir-pop-sep"></div>
+     <button type="button" class="dir-pop-item danger" :disabled="menuSession.has_running_execution" @click="confirmDelete(menuSession)">{{ t(menuSession.has_running_execution ? 'localConversationDeleteBusy' : 'localConversationDelete') }}</button>
+    </template>
+   </div>
+  </Teleport>
+
+  <!-- Touch Bottom Action Sheet -->
+  <Teleport to="body">
+   <div v-if="menuSession && menuMode === 'sheet'" class="dir-sheet-backdrop" @click.self="closeMenu">
+    <div class="dir-mobile-sheet" role="dialog" :aria-label="t('sessionActionsMore')">
+     <div class="dir-sheet-handle" aria-hidden="true"></div>
+     <div class="dir-sheet-title">{{ menuSession.title }}</div>
+     <template v-if="menuSession.remote && linksAvailable">
+      <div class="dir-pop-label">{{ t('projectLinkLabel') }}</div>
+      <select class="dir-pop-select" :aria-label="t('projectLinkLabel')" :disabled="linking" :value="selectableProjectValue(menuSession)" @change="handleMenuProjectChange(menuSession, $event)">
+       <option value="">{{ t('projectLinkNone') }}</option>
+       <option :value="TEST_ARCHIVE_PROJECT_ID">{{ t('testAndScratchSessions') }}</option>
+       <option v-for="p in activeCatalogProjects" :key="p.id" :value="p.id">{{ p.title }}</option>
+      </select>
+     </template>
+     <button v-if="canRename(menuSession)" type="button" class="dir-pop-item" @click="confirmRename(menuSession)">{{ t('renameSessionAction') }}</button>
+     <button type="button" class="dir-pop-item" @click="togglePin(menuSession.uid); closeMenu()">{{ t(isPinned(menuSession.uid) ? 'unpinSessionLabel' : 'pinSessionLabel') }}</button>
+     <template v-if="!menuSession.remote && menuSession.can_delete">
+      <div class="dir-pop-sep"></div>
+      <button type="button" class="dir-pop-item danger" :disabled="menuSession.has_running_execution" @click="confirmDelete(menuSession)">{{ t(menuSession.has_running_execution ? 'localConversationDeleteBusy' : 'localConversationDelete') }}</button>
+     </template>
+    </div>
+   </div>
+  </Teleport>
+
   <dialog ref="deleteDialog" class="directory-delete-dialog" :aria-label="t('localConversationDelete')"
     @cancel="deleteBusy && $event.preventDefault()" @close="deleting = null">
    <form @submit.prevent="deleteConversation">
@@ -198,6 +429,7 @@ const toolLabel=s=>s.remote?(s.toolLabel||s.tool_label||(s.harness==='claude'||s
     </div>
    </form>
   </dialog>
+
   <dialog ref="renameDialog" class="directory-delete-dialog directory-rename-dialog" :aria-label="t('renameSessionTitle')"
     @cancel="renameBusy && $event.preventDefault()" @close="renaming = null">
    <form @submit.prevent="submitRename">
@@ -213,24 +445,327 @@ const toolLabel=s=>s.remote?(s.toolLabel||s.tool_label||(s.harness==='claude'||s
   </dialog>
  </section>
 </template>
-<style scoped>
-.tool-disabled{filter:grayscale(1);opacity:.45}
 
-.project-create-session{margin-block:4px;padding:4px 8px;font-size:12px}.project-link-select{max-width:100%;width:100%;margin-top:2px;min-height:24px;padding:2px 6px;font-size:11px;color:var(--text-secondary);background:var(--bg-primary)}.directory{min-width:0;max-width:100%}.directory-status{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}.directory-filter-bar,.directory-refresh-bar{display:inline-flex;align-items:center;gap:6px}.directory-filter-toggle{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;font-size:12px;color:var(--text-secondary);background:var(--bg-primary)}.directory-filter-toggle.active{color:var(--text-primary);border-color:var(--accent-primary)}.filter-count-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;border-radius:999px;font-size:10px;font-weight:600;color:var(--bg-primary);background:var(--accent-primary)}.directory-filter-reset{padding:4px 8px;font-size:11px;color:var(--text-secondary);background:transparent}.directory-filter-panel{margin-top:8px;padding:10px;border-radius:10px;background:var(--bg-secondary);display:flex;flex-direction:column;gap:8px}.filter-group{display:flex;flex-direction:column;gap:4px}.filter-label{font-size:11px;font-weight:600;color:var(--text-secondary)}.filter-chips{display:flex;flex-wrap:wrap;gap:5px}.filter-chip{padding:3px 8px;min-height:24px;border-radius:999px;font-size:11px;color:var(--text-secondary);background:var(--bg-primary)}.filter-chip.active{color:var(--text-primary);border-color:var(--accent-primary);font-weight:600}.filter-select-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}.filter-select-field{display:flex;flex-direction:column;gap:3px;min-width:0}.filter-select-field span{font-size:11px;font-weight:600;color:var(--text-secondary)}.filter-select-field select{width:100%;min-height:28px;padding:3px 6px;font-size:11px;color:var(--text-primary);background:var(--bg-primary)}.directory details{margin-top:10px}.directory summary{cursor:pointer;padding:8px 0;color:var(--text-secondary)}.directory-heading{display:inline-flex;align-items:center;gap:6px;max-width:calc(100% - 20px);vertical-align:middle;min-width:0;font-weight:600;color:var(--text-primary)}.directory-heading>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.directory-heading svg{width:16px;height:16px;flex-shrink:0;color:var(--text-secondary)}.directory-heading small{flex-shrink:0;font-weight:400}.directory-children{margin-inline-start:8px;padding-inline-start:14px;padding-bottom:8px;border-inline-start:1px solid var(--border-color);min-width:0}.directory details+ .directory-row{margin-top:10px}.directory-item-wrap{margin-top:4px}.directory-row-bar{display:flex;align-items:stretch;gap:4px;min-width:0}.directory-row{display:flex;flex:1;flex-direction:column;align-items:flex-start;min-width:0;gap:3px;padding:8px 10px;text-align:left;background:var(--bg-primary);color:var(--text-primary)}.directory-row span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.node-tag-pill{display:inline-block;padding:1px 5px;border-radius:4px;font-size:10px;font-weight:600;background:var(--bg-secondary);color:var(--text-secondary);margin-right:2px}.directory-test-group summary{opacity:0.8}.directory-test-group summary:hover{opacity:1}.directory-rename-btn{flex:0 0 28px;width:28px;min-height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;color:var(--text-secondary);background:var(--bg-primary)}.directory-rename-btn:hover{color:var(--accent-primary);border-color:var(--accent-primary)}.directory-pin-btn{flex:0 0 28px;width:28px;min-height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center;color:var(--text-secondary);background:var(--bg-primary)}.directory-pin-btn.pinned{color:var(--accent-primary);border-color:var(--accent-primary)}
-.directory-rename-dialog form{display:flex;flex-direction:column;gap:10px}
-.directory-rename-hint{margin:0;font-size:12px;color:var(--text-secondary);line-height:1.45}
-.directory-rename-input{width:100%;box-sizing:border-box;min-height:36px;padding:6px 10px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary);font-size:13px}.directory-row small{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-flex;align-items:center;gap:2px}.directory small{font-size:11px;color:var(--text-secondary);overflow-wrap:anywhere}.directory p{overflow-wrap:anywhere}
-.directory-delete-btn {
-  flex: 0 0 32px;
-  padding: 0;
+<style scoped>
+.tool-disabled { filter: grayscale(1); opacity: 0.45; }
+.directory { min-width: 0; max-width: 100%; }
+
+.directory-status {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.directory-filter-bar, .directory-refresh-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.directory-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.12s, color 0.12s, border-color 0.12s;
+}
+.directory-mini-btn:hover:not(:disabled) {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+.directory-mini-btn.active {
+  color: var(--text-primary);
+  border-color: var(--accent-primary);
+}
+.filter-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--bg-primary);
+  background: var(--accent-primary);
+}
+.directory-filter-reset {
+  padding: 2px 6px;
+  font-size: 11px;
+  border: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+.directory-filter-panel {
+  margin: 6px 0 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.filter-group { display: flex; flex-direction: column; gap: 4px; }
+.filter-label { font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.filter-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.filter-chip {
+  padding: 2px 8px;
+  min-height: 22px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  background: var(--bg-primary);
+  cursor: pointer;
+}
+.filter-chip.active {
+  color: var(--text-primary);
+  border-color: var(--accent-primary);
+  font-weight: 600;
+}
+.filter-select-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.filter-select-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.filter-select-field span { font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.filter-select-field select {
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+.directory-failure-note {
+  margin: 4px 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* Compact Project / Device Groups */
+.directory-group { margin-top: 2px; }
+.directory-group + .directory-group { margin-top: 4px; }
+.directory-group > summary {
+  cursor: pointer;
+  padding: 3px 4px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  list-style-position: inside;
+  transition: background-color 0.12s;
+}
+.directory-group > summary:hover { background: var(--bg-secondary); }
+.directory-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: calc(100% - 16px);
+  vertical-align: middle;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.directory-heading svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-secondary); }
+.directory-heading-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.directory-heading-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-tertiary, var(--text-secondary));
+  font-variant-numeric: tabular-nums;
+}
+.directory-group-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .directory-group-actions { opacity: 0; transition: opacity 0.12s; }
+  .directory-group > summary:hover .directory-group-actions,
+  .directory-group > summary:focus-within .directory-group-actions { opacity: 1; }
+}
+.directory-test-group > summary { opacity: 0.8; }
+.directory-test-group > summary:hover { opacity: 1; }
+
+.directory-children {
+  margin-inline-start: 9px;
+  padding-inline-start: 8px;
+  padding-bottom: 3px;
+  margin-top: 1px;
+  border-inline-start: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+/* Compact Single-Line Session Row (~32px desktop, ~38px touch) */
+.directory-compact-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--text-primary);
+  background: transparent;
+  min-width: 0;
+  transition: background-color 0.12s;
+}
+.directory-compact-row.standalone-row { margin-top: 2px; }
+.directory-compact-row:hover { background: var(--bg-secondary); }
+.directory-compact-row.active {
+  background: var(--accent-soft, var(--bg-secondary));
+}
+.directory-compact-row.active .dir-row-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.dir-row-ico {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
-  background: var(--bg-primary);
 }
-.directory-delete-btn:hover:not(:disabled), .directory-delete-confirm {
-  color: var(--color-error);
+.dir-row-ico :deep(svg),
+.dir-row-ico :deep(img) {
+  width: 14px;
+  height: 14px;
+}
+.dir-row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dir-pin-mark {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+.dir-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.dir-row-date {
+  opacity: 0.78;
+}
+.node-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.directory-compact-row:hover .node-tag-pill,
+.directory-compact-row.active .node-tag-pill {
+  background: var(--bg-tertiary, var(--bg-primary));
+}
+
+.dir-ghost-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.dir-ghost-btn:hover {
+  background: var(--bg-tertiary, var(--bg-primary));
+  color: var(--text-primary);
+}
+.dir-ghost-btn.pinned { color: var(--accent-primary); }
+
+.dir-hover-actions {
+  display: none;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.dir-touch-more {
+  display: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .directory-compact-row:hover .dir-row-meta,
+  .directory-compact-row.menu-open .dir-row-meta { display: none; }
+  .directory-compact-row:hover .dir-hover-actions,
+  .directory-compact-row.menu-open .dir-hover-actions { display: inline-flex; }
+}
+@media (hover: none), (pointer: coarse), (max-width: 767px) {
+  .directory-compact-row { height: 38px; padding: 0 7px; }
+  .dir-touch-more { display: inline-flex; }
+  .dir-hover-actions { display: none !important; }
+}
+
+/* Dialogs */
+.directory-rename-dialog form { display: flex; flex-direction: column; gap: 10px; }
+.directory-rename-hint { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.45; }
+.directory-rename-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 13px;
 }
 .directory-delete-dialog {
   width: min(24rem, calc(100vw - 2rem));
@@ -243,30 +778,94 @@ const toolLabel=s=>s.remote?(s.toolLabel||s.tool_label||(s.harness==='claude'||s
 }
 .directory-delete-dialog h3 { margin: 0; }
 .directory-delete-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.directory-delete-confirm { color: var(--color-error); }
+</style>
 
-/* Metadata shares one cross axis instead of mixing image and text baselines. */
-.directory-row > small {
- display:flex;
- align-items:center;
- gap:4px;
- min-width:0;
- max-width:100%;
- min-height:18px;
- line-height:18px;
+<style>
+.dir-popover-menu {
+  position: fixed;
+  z-index: 1200;
+  width: 216px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--bg-root, var(--bg-primary)) 60%, transparent);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
-.directory-row > small .node-tag-pill {
- display:inline-flex;
- align-items:center;
- flex-shrink:0;
- margin:0;
- padding:0 5px;
- line-height:18px;
+.dir-pop-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 4px 8px 2px;
 }
-.directory-row > small :deep(.harness-icon) {
- display:block;
- flex:0 0 16px;
- width:16px;
- height:16px;
- margin:0;
+.dir-pop-select {
+  width: calc(100% - 12px);
+  margin: 2px 6px 4px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 12px;
+  padding: 0 6px;
+}
+.dir-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.dir-pop-item:hover:not(:disabled) { background: var(--bg-tertiary, var(--bg-primary)); }
+.dir-pop-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.dir-pop-item.danger { color: var(--color-error); }
+.dir-pop-sep { height: 1px; background: var(--border-color); margin: 4px 2px; }
+
+.dir-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: color-mix(in srgb, var(--bg-root, var(--bg-primary)) 55%, transparent);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.dir-mobile-sheet {
+  width: min(420px, 100%);
+  background: var(--bg-secondary);
+  border-top-left-radius: 16px;
+  border-top-right-radius: 16px;
+  border: 1px solid var(--border-color);
+  padding: 12px 14px calc(env(safe-area-inset-bottom, 0px) + 18px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dir-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--text-secondary);
+  opacity: 0.45;
+  margin: 0 auto 8px;
+}
+.dir-sheet-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  padding: 2px 6px 8px;
+  border-bottom: 1px solid var(--border-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 </style>

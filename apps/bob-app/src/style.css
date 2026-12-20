@@ -381,8 +381,8 @@ body,
 
 /* Desktop Docked Sidebar */
 .desktop-docked-sidebar {
-  width: 17.5rem;
-  flex: 0 0 17.5rem;
+  width: var(--desktop-sidebar-width, 18rem);
+  flex: 0 0 var(--desktop-sidebar-width, 18rem);
   background: var(--bg-primary);
   border-right: 1px solid var(--line);
   display: flex;
@@ -398,9 +398,32 @@ body,
   height: 100% !important;
   max-width: none !important;
   border-right: 0 !important;
-  padding: 0.75rem 0.85rem !important;
+  padding: 0.6rem 0.65rem !important;
   flex: 1 !important;
   min-height: 0 !important;
+}
+.sidebar-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 20;
+}
+.sidebar-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+.sidebar-resize-handle:hover::after,
+.sidebar-resize-handle.dragging::after {
+  background: var(--accent-primary);
 }
 
 .topbar {

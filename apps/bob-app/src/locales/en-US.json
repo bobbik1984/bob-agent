@@ -1655,5 +1655,7 @@
   "createMinimizeBackground": "Run in background",
   "createBackgroundRunning": "Starting continuation in background…",
   "createBackgroundPersisting": "First turn done, finalizing session…",
-  "createBackgroundError": "New session needs attention"
+  "createBackgroundError": "New session needs attention",
+  "sessionActionsMore": "More actions",
+  "sidebarResizeAria": "Drag to resize sidebar width"
 }

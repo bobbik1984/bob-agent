@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject } from 'vue';
+import { computed, inject, onUnmounted, ref } from 'vue';
 import ConversationDirectory from './ConversationDirectory.vue';
 import JarvisOrb from './JarvisOrb.vue';
 
@@ -66,10 +66,69 @@ function handleSmartOrganize() {
   }
   void organizeSessionsViaAgent?.();
 }
+
+const SIDEBAR_WIDTH_KEY = 'bob.desktopSidebarWidth';
+const MIN_SIDEBAR_W = 240;
+const MAX_SIDEBAR_W = 420;
+function loadSidebarWidth() {
+  try {
+    const raw = Number(localStorage?.getItem?.(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_SIDEBAR_W && raw <= MAX_SIDEBAR_W) return Math.round(raw);
+  } catch {}
+  return 286;
+}
+const sidebarWidth = ref(loadSidebarWidth());
+const sidebarResizing = ref(false);
+let resizeMoveHandler = null;
+let resizeUpHandler = null;
+
+function stopSidebarResize() {
+  sidebarResizing.value = false;
+  if (resizeMoveHandler) {
+    window.removeEventListener('pointermove', resizeMoveHandler);
+    resizeMoveHandler = null;
+  }
+  if (resizeUpHandler) {
+    window.removeEventListener('pointerup', resizeUpHandler);
+    window.removeEventListener('pointercancel', resizeUpHandler);
+    resizeUpHandler = null;
+  }
+}
+
+function startSidebarResize(event) {
+  if (!props.docked || typeof window === 'undefined') return;
+  event.preventDefault();
+  stopSidebarResize();
+  const startX = event.clientX;
+  const startW = sidebarWidth.value;
+  sidebarResizing.value = true;
+  resizeMoveHandler = ev => {
+    const next = Math.max(MIN_SIDEBAR_W, Math.min(MAX_SIDEBAR_W, Math.round(startW + (ev.clientX - startX))));
+    sidebarWidth.value = next;
+  };
+  resizeUpHandler = () => {
+    try { localStorage?.setItem?.(SIDEBAR_WIDTH_KEY, String(sidebarWidth.value)); } catch {}
+    stopSidebarResize();
+  };
+  window.addEventListener('pointermove', resizeMoveHandler);
+  window.addEventListener('pointerup', resizeUpHandler);
+  window.addEventListener('pointercancel', resizeUpHandler);
+}
+
+onUnmounted(() => {
+  stopSidebarResize();
+});
+
+const dockedSidebarStyle = computed(() => (
+  props.docked ? { '--desktop-sidebar-width': `${sidebarWidth.value}px` } : undefined
+));
+
+const activeSessionId = computed(() => remoteConversation?.value?.session?.id || sessionId?.value || '');
+const activeConnectionId = computed(() => remoteConversation?.value?.node?.id || '');
 </script>
 
 <template>
-  <div v-show="docked || navigationOpen" :class="docked ? 'desktop-docked-sidebar' : 'navigation-overlay'" @keydown.esc="!docked && (navigationOpen = false)">
+  <div v-show="docked || navigationOpen" :class="docked ? 'desktop-docked-sidebar' : 'navigation-overlay'" :style="dockedSidebarStyle" @keydown.esc="!docked && (navigationOpen = false)">
     <button
       v-if="!docked"
       type="button"
@@ -204,7 +263,7 @@ function handleSmartOrganize() {
       </button>
     </div>
 
-      <ConversationDirectory @open-project-detail="openProjectDetail" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :active-tasks="jarvisHome?.activeWorkerTasks?.value || []" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" @select-remote="selectRemoteConversation" />
+      <ConversationDirectory @open-project-detail="openProjectDetail" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :active-tasks="jarvisHome?.activeWorkerTasks?.value || []" :active-session-id="activeSessionId" :active-connection-id="activeConnectionId" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" @select-remote="selectRemoteConversation" />
       <div v-if="!docked" class="sidebar-drawer-foot">
         <button type="button" class="sidebar-drawer-settings-btn" @click="navigationOpen = false; switchPrimaryDrawer('settings')">
           <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
@@ -212,6 +271,16 @@ function handleSmartOrganize() {
         </button>
       </div>
     </nav>
+    <div
+      v-if="docked"
+      class="sidebar-resize-handle"
+      :class="{ dragging: sidebarResizing }"
+      role="separator"
+      aria-orientation="vertical"
+      :aria-label="t('sidebarResizeAria')"
+      :title="t('sidebarResizeAria')"
+      @pointerdown="startSidebarResize"
+    />
   </div>
 </template>
 
