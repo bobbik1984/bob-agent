@@ -622,7 +622,9 @@ pub fn setup_native_session(data: &Path, connection: &str, args: &Value) -> Resu
     if result["request_id"] != request && result.get("error").is_none() {
         return Err("HARNESS_SETUP_UNCONFIRMED");
     }
-    if let Some(id) = result.get("session_id").and_then(Value::as_str).filter(|_| result["status"] == "ready") {
+    let handoff_ready = result["status"] == "ready"
+        || result.get("stream_ready").and_then(Value::as_bool) == Some(true);
+    if let Some(id) = result.get("session_id").and_then(Value::as_str).filter(|_| handoff_ready) {
         result["address"] = json!({"connection_id":connection,"session_id":id});
         use sha2::{Digest, Sha256};
         if let Ok(config) = fs::read(data.join("device_harnesses.json")) {

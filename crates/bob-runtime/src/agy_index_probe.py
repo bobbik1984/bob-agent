@@ -1215,6 +1215,8 @@ def read_session_page(cfg, sid):
         re_eff = str(r.get('reasoning_effort') or '').strip().lower()
         if re_eff:
             rec_effort = re_eff
+        if not ws and r.get('setup_workspace'):
+            ws = r['setup_workspace']
         ut, at, sat = (r.get('text') or '').strip(), (r.get('reply_text') or '').strip(), int(r.get('started_at') or 0)
         if r.get('execution_status') in ('error', 'not_accepted') and not r.get('native_user_message_id') and not at:
             continue
@@ -1732,79 +1734,107 @@ def _stream_db():
     return db
 
 
+def _setup_records_for_native(db, sid):
+    if not isinstance(sid, str) or sid.startswith('setup:') or ':' not in sid:
+        return []
+    prefix, raw = sid.split(':', 1)
+    harness = 'claude' if prefix == 'claude-jsonl' else prefix
+    out = []
+    for _, setup_sid, raw_body in db.execute("SELECT id, session, body FROM requests WHERE session LIKE 'setup:%'").fetchall():
+        try:
+            body = json.loads(raw_body)
+        except Exception:
+            continue
+        if body.get('setup_harness') == harness and body.get('native_session_id') == raw:
+            out.append((setup_sid, body))
+    return out
+
+
+def _reconcile_stream_record(db, target_sid, r):
+    saved=db.execute('SELECT body FROM event_snapshots WHERE request=? AND session=?',(r['request_id'],target_sid)).fetchone()
+    checkpoint=json.loads(saved[0]) if saved else {}
+    if r.get('execution_status')=='unknown' and r.get('claude_wire'):
+        recovered_activity={};progress={}
+        recovered=_claude_wire_result(r,recovered_activity,progress)
+        if not recovered and progress:
+            observed=progress.get('text','');previous=r.get('reply_text','')
+            address={'session_id':target_sid,'request_id':r['request_id']}
+            if observed!=previous and observed.startswith(previous):
+                r['reply_text']=observed
+                db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
+                _append_event(db,address,'message_snapshot',{'text':observed})
+            activity=progress.get('activity')
+            if activity:
+                activity['approvals']=checkpoint.get('activity',{}).get('approvals',[])
+                # The lost controller cannot vouch that a pending tool is still running.
+                for item in activity.get('items',[]):
+                    if item.get('status')=='running':item['status']='unconfirmed'
+                if activity!=checkpoint.get('activity'):
+                    _append_event(db,address,'activity_snapshot',{'activity':activity})
+        if recovered:
+            checkpoint.update(native_terminal=recovered[0],native_terminal_text=recovered[1])
+            if recovered_activity:
+                recovered_activity['approvals']=checkpoint.get('activity',{}).get('approvals',[])
+                _append_event(db,{'session_id':target_sid,'request_id':r['request_id']},'activity_snapshot',{'activity':recovered_activity})
+    proven=checkpoint.get('native_terminal')
+    if (target_sid.startswith('codex:') or r.get('setup_harness')=='codex') and r.get('execution_status')=='unknown' and r.get('error_code')=='HARNESS_TIMEOUT' and not r.get('turn_start_requested') and not r.get('native_turn_id'):
+        r.update(execution_status='not_accepted',reconciliation='timeout_before_turn_start')
+        db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
+        _append_event(db,{'session_id':target_sid,'request_id':r['request_id']},'error',{'code':'HARNESS_NOT_ACCEPTED'})
+        return
+    if r.get('execution_status') == 'unknown' and proven in ('completed','cancelled'):
+        text=checkpoint.get('native_terminal_text',checkpoint.get('text',r.get('reply_text','')))
+        r.update(execution_status=proven,reply_text=text,ended_at=checkpoint.get('observed_at',_now()),error_code=None)
+        db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
+        address={'session_id':target_sid,'request_id':r['request_id']}
+        _append_event(db,address,'message_snapshot',{'text':text})
+        _append_event(db,address,proven)
+        return
+    if r.get('execution_status') in ('not_accepted','unknown') and checkpoint.get('status') in ('accepted','running'):
+        _append_event(db,{'session_id':target_sid,'request_id':r['request_id']},'error' if r['execution_status']=='not_accepted' else 'unknown',{'code':r.get('error_code') or 'HARNESS_NOT_ACCEPTED'})
+        return
+    if r.get('execution_status') in ('completed','cancelled','error') and checkpoint.get('status') in ('accepted','running','unknown'):
+        address={'session_id':target_sid,'request_id':r['request_id']}
+        _append_event(db,address,'message_snapshot',{'text':r.get('reply_text','')})
+        _append_event(db,address,r['execution_status'])
+        return
+    if r.get('execution_status') in ('accepted','running','unknown') and checkpoint.get('status') in ('completed','cancelled','error'):
+        r.update(execution_status=checkpoint['status'],reply_text=checkpoint.get('text',''),ended_at=checkpoint.get('observed_at',_now()))
+        db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
+        return
+    if r.get('execution_status') not in ('accepted','running') or _now()-r.get('started_at',0)<30000:return
+    alive=False
+    try:
+        pid=int(r.get('pid') or 0)
+        if pid>0:
+            # Existence alone is not ownership (or proof of a live
+            # worker on hosts without a readable process command line).
+            if r.get('supervisor_token'):
+                alive=_agy_process_owned(pid,r['supervisor_token'],target_sid)
+            else:
+                alive=_pid_has_cmdline_tokens(pid,(r['request_id'],))
+    except (OSError,ValueError):pass
+    if not alive:
+        r.update(execution_status='unknown',error_code='HARNESS_PROCESS_LOST')
+        db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
+        db.execute('INSERT INTO events(request,session,kind,payload,at) VALUES(?,?,?,?,?)',(r['request_id'],target_sid,'unknown',json.dumps({'code':'HARNESS_PROCESS_LOST'}),_now()))
+
+
 def _stream_records(sid):
     with closing(_stream_db()) as db, db:
         db.execute('BEGIN IMMEDIATE')
         _journal_sync(db)
         records=[json.loads(r[0]) for r in db.execute('SELECT body FROM requests WHERE session=?', (sid,))]
+        seen_ids={r.get('request_id') for r in records if r.get('request_id')}
         for r in records:
-            saved=db.execute('SELECT body FROM event_snapshots WHERE request=? AND session=?',(r['request_id'],sid)).fetchone()
-            checkpoint=json.loads(saved[0]) if saved else {}
-            if r.get('execution_status')=='unknown' and r.get('claude_wire'):
-                recovered_activity={};progress={}
-                recovered=_claude_wire_result(r,recovered_activity,progress)
-                if not recovered and progress:
-                    observed=progress.get('text','');previous=r.get('reply_text','')
-                    address={'session_id':sid,'request_id':r['request_id']}
-                    if observed!=previous and observed.startswith(previous):
-                        r['reply_text']=observed
-                        db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
-                        _append_event(db,address,'message_snapshot',{'text':observed})
-                    activity=progress.get('activity')
-                    if activity:
-                        activity['approvals']=checkpoint.get('activity',{}).get('approvals',[])
-                        # The lost controller cannot vouch that a pending tool is still running.
-                        for item in activity.get('items',[]):
-                            if item.get('status')=='running':item['status']='unconfirmed'
-                        if activity!=checkpoint.get('activity'):
-                            _append_event(db,address,'activity_snapshot',{'activity':activity})
-                if recovered:
-                    checkpoint.update(native_terminal=recovered[0],native_terminal_text=recovered[1])
-                    if recovered_activity:
-                        recovered_activity['approvals']=checkpoint.get('activity',{}).get('approvals',[])
-                        _append_event(db,{'session_id':sid,'request_id':r['request_id']},'activity_snapshot',{'activity':recovered_activity})
-            proven=checkpoint.get('native_terminal')
-            if sid.startswith('codex:') and r.get('execution_status')=='unknown' and r.get('error_code')=='HARNESS_TIMEOUT' and not r.get('turn_start_requested') and not r.get('native_turn_id'):
-                r.update(execution_status='not_accepted',reconciliation='timeout_before_turn_start')
-                db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
-                _append_event(db,{'session_id':sid,'request_id':r['request_id']},'error',{'code':'HARNESS_NOT_ACCEPTED'})
-                continue
-            if r.get('execution_status') == 'unknown' and proven in ('completed','cancelled'):
-                text=checkpoint.get('native_terminal_text',checkpoint.get('text',r.get('reply_text','')))
-                r.update(execution_status=proven,reply_text=text,ended_at=checkpoint.get('observed_at',_now()),error_code=None)
-                db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
-                address={'session_id':sid,'request_id':r['request_id']}
-                _append_event(db,address,'message_snapshot',{'text':text})
-                _append_event(db,address,proven)
-                continue
-            if r.get('execution_status') in ('not_accepted','unknown') and checkpoint.get('status') in ('accepted','running'):
-                _append_event(db,{'session_id':sid,'request_id':r['request_id']},'error' if r['execution_status']=='not_accepted' else 'unknown',{'code':r.get('error_code') or 'HARNESS_NOT_ACCEPTED'})
-                continue
-            if r.get('execution_status') in ('completed','cancelled','error') and checkpoint.get('status') in ('accepted','running','unknown'):
-                address={'session_id':sid,'request_id':r['request_id']}
-                _append_event(db,address,'message_snapshot',{'text':r.get('reply_text','')})
-                _append_event(db,address,r['execution_status'])
-                continue
-            if r.get('execution_status') in ('accepted','running','unknown') and checkpoint.get('status') in ('completed','cancelled','error'):
-                r.update(execution_status=checkpoint['status'],reply_text=checkpoint.get('text',''),ended_at=checkpoint.get('observed_at',_now()))
-                db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
-                continue
-            if r.get('execution_status') not in ('accepted','running') or _now()-r.get('started_at',0)<30000:continue
-            alive=False
-            try:
-                pid=int(r.get('pid') or 0)
-                if pid>0:
-                    # Existence alone is not ownership (or proof of a live
-                    # worker on hosts without a readable process command line).
-                    if r.get('supervisor_token'):
-                        alive=_agy_process_owned(pid,r['supervisor_token'],sid)
-                    else:
-                        alive=_pid_has_cmdline_tokens(pid,(r['request_id'],))
-            except (OSError,ValueError):pass
-            if not alive:
-                r.update(execution_status='unknown',error_code='HARNESS_PROCESS_LOST')
-                db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(r,ensure_ascii=False),r['request_id']))
-                db.execute('INSERT INTO events(request,session,kind,payload,at) VALUES(?,?,?,?,?)',(r['request_id'],sid,'unknown',json.dumps({'code':'HARNESS_PROCESS_LOST'}),_now()))
+            _reconcile_stream_record(db, sid, r)
+        if isinstance(sid, str) and not sid.startswith('setup:'):
+            for setup_sid, sr in _setup_records_for_native(db, sid):
+                _reconcile_stream_record(db, setup_sid, sr)
+                srid = sr.get('request_id')
+                if srid and srid not in seen_ids:
+                    records.append(sr)
+                    seen_ids.add(srid)
         return records
 
 
@@ -1955,9 +1985,15 @@ def _append_event(db,cfg,kind,payload=None):
     _journal_sync(db)
     _journal_prune(db)
 
-def _recovery_snapshots(db,sid):
-    records={r['request_id']:r for (raw,) in db.execute('SELECT body FROM requests WHERE session=?',(sid,)) for r in [json.loads(raw)]}
-    snapshots={r['request_id']:r for (raw,) in db.execute('SELECT body FROM event_snapshots WHERE session=? ORDER BY sequence DESC',(sid,)) for r in [json.loads(raw)]}
+def _recovery_snapshots(db,sid,extra_sids=()):
+    target_sids=[sid,*extra_sids]
+    placeholders=','.join('?' for _ in target_sids)
+    records={r['request_id']:r for (raw,) in db.execute(f'SELECT body FROM requests WHERE session IN ({placeholders})',target_sids) for r in [json.loads(raw)]}
+    snapshots={}
+    for (raw,) in db.execute(f'SELECT body FROM event_snapshots WHERE session IN ({placeholders}) ORDER BY sequence DESC',target_sids):
+        r=json.loads(raw)
+        r['session_id']=sid
+        snapshots[r['request_id']]=r
     # An evicted transport snapshot cannot erase a pending/unknown receipt.
     for rid,r in records.items():
         if r.get('execution_status') not in ('accepted','running','unknown'):continue
@@ -1977,13 +2013,16 @@ def read_native_events(cfg):
     _stream_records(sid)
     with closing(_stream_db()) as db,db:
         db.execute('BEGIN IMMEDIATE');head=_journal_sync(db);_journal_prune(db)
+        setup_sids=sorted({s for s,_ in _setup_records_for_native(db,sid)}) if isinstance(sid,str) and not sid.startswith('setup:') else []
+        target_sids=[sid,*setup_sids]
         epoch,_,floor=db.execute('SELECT epoch,projected,floor FROM event_meta WHERE id=1').fetchone()
         incoming=cfg.get('epoch')
         reset=(incoming is not None and incoming!=epoch) or after<floor or after>head
         if reset:
-            snapshots,omitted=_recovery_snapshots(db,sid)
+            snapshots,omitted=_recovery_snapshots(db,sid,setup_sids)
             return {'session_id':sid,'external_live':external,'epoch':epoch,'cursor':head,'reset':True,'reason':'resync_required','history_required':True,'snapshot_incomplete':omitted,'snapshots':snapshots,'events':[],'has_more':False}
-        rows=db.execute('SELECT sequence,request,kind,payload,at FROM events WHERE session=? AND sequence>? ORDER BY sequence LIMIT 101',(sid,after)).fetchall()
+        placeholders=','.join('?' for _ in target_sids)
+        rows=db.execute(f'SELECT sequence,request,kind,payload,at FROM events WHERE session IN ({placeholders}) AND sequence>? ORDER BY sequence LIMIT 101',(*target_sids,after)).fetchall()
         events=[];size=0
         for n,r,k,p,at in rows[:100]:
             event={'sequence':n,'request_id':r,'session_id':sid,'kind':k,'payload':json.loads(p),'observed_at':at}
@@ -2055,7 +2094,17 @@ def request_native_cancel(cfg):
         return {'session_id': sid, 'request_id': rid, 'status': 'acknowledged', 'cleared': cleared}
     with closing(_stream_db()) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        target_sid=sid
         row=db.execute('SELECT body FROM requests WHERE id=? AND session=?',(rid,sid)).fetchone()
+        if not row and isinstance(sid,str) and not sid.startswith('setup:') and ':' in sid:
+            prefix,raw=sid.split(':',1)
+            harness='claude' if prefix=='claude-jsonl' else prefix
+            srow=db.execute("SELECT session,body FROM requests WHERE id=? AND session LIKE 'setup:%'",(rid,)).fetchone()
+            if srow:
+                cand=json.loads(srow[1])
+                if cand.get('setup_harness')==harness and cand.get('native_session_id')==raw:
+                    target_sid=srow[0]
+                    row=(srow[1],)
         if not row: raise ValueError('HARNESS_RECEIPT_MISSING')
         record=json.loads(row[0]);state=record.get('execution_status')
         if state in ('completed','cancelled','error'):
@@ -2065,7 +2114,7 @@ def request_native_cancel(cfg):
         if not record.get('cancel_requested_at'):
             record['cancel_requested_at']=_now()
             db.execute('UPDATE requests SET body=? WHERE id=?',(json.dumps(record,ensure_ascii=False),rid))
-            db.execute('INSERT INTO events(request,session,kind,payload,at) VALUES(?,?,?,?,?)',(rid,sid,'cancel_requested','{}',_now()))
+            db.execute('INSERT INTO events(request,session,kind,payload,at) VALUES(?,?,?,?,?)',(rid,target_sid,'cancel_requested','{}',_now()))
     return {'session_id':sid,'request_id':rid,'status':'cancel_requested'}
 
 
@@ -3202,6 +3251,11 @@ def _inspect_bob_holder(sid):
                     if rec.get('execution_status') in ('accepted', 'running'):
                         running = True
                         active_pid = rec.get('pid') or active_pid
+                if not running:
+                    for _, srec in _setup_records_for_native(db, sid):
+                        if srec.get('execution_status') in ('accepted', 'running'):
+                            running = True
+                            active_pid = srec.get('pid') or active_pid
             if _is_acp_session(sid) and 'agy_supervisors' in tbls:
                 row = db.execute('SELECT token, pid FROM agy_supervisors WHERE session=?', (sid,)).fetchone()
                 if row and _agy_process_owned(row[1], row[0], sid):
@@ -4222,7 +4276,15 @@ def _native_start(cfg, source):
         for row in db.execute('SELECT body FROM requests WHERE session=?',(sid,)):
             if json.loads(row[0]).get('execution_status') in ('accepted','running','unknown'):
                 raise ValueError('HARNESS_SESSION_BUSY')
-        record={'request_id':rid,'session_id':sid,'text':text,'execution_status':'accepted','started_at':_now(),'cancel_supported':sid.startswith(ALL_NATIVE_PREFIXES)}
+        if isinstance(sid, str) and not sid.startswith('setup:'):
+            for _, sr in _setup_records_for_native(db, sid):
+                if sr.get('execution_status') in ('accepted','running','unknown'):
+                    raise ValueError('HARNESS_SESSION_BUSY')
+        record={'request_id':rid,'session_id':sid,'text':text,'execution_status':'accepted','started_at':_now(),'cancel_supported':sid.startswith(ALL_NATIVE_PREFIXES) or cfg.get('new_harness') in ('codex','claude','pi')}
+        if cfg.get('model_override'):
+            record['model_override']=cfg['model_override']
+        if cfg.get('reasoning_effort'):
+            record['reasoning_effort']=cfg['reasoning_effort']
         if cfg.get('new_harness'):
             record.update(setup_harness=cfg['new_harness'],setup_workspace=cfg['work_cwd'])
         if sid.startswith('claude-jsonl:'):
@@ -4295,7 +4357,19 @@ def setup_native_session(cfg):
     status = record.get('execution_status','unknown')
     response = {'request_id':rid,'status':status,'error':record.get('error_code'),
                 'reply':str(record.get('reply_text') or '')[:16000]}
+    raw_id = record.get('native_session_id')
+    valid_raw = raw_id if isinstance(raw_id, str) and re.fullmatch(r'[a-zA-Z0-9-]{8,80}', raw_id) else None
+    native_candidate = (prefixes[tool] + ':' + valid_raw) if valid_raw else None
     if status != 'completed':
+        if status in ('accepted','running') and native_candidate:
+            if tool == 'codex':
+                stream_ready = bool(record.get('turn_start_requested'))
+            elif tool == 'claude':
+                stream_ready = bool(record.get('native_user_message_id'))
+            else:
+                stream_ready = True
+            if stream_ready:
+                response.update(session_id=native_candidate, stream_ready=True)
         return response
     raw = validate_new_native_id(record.get('native_session_id'))
     native = prefixes[tool] + ':' + raw
@@ -4304,10 +4378,10 @@ def setup_native_session(cfg):
     page = read_session_page(cfg,native)
     messages = page.get('messages') or []
     if not any(m.get('role') == 'assistant' and m.get('text') for m in messages):
-        return dict(response,status='persisting')
+        return dict(response,status='persisting',session_id=native,stream_ready=True)
     if not page.get('workspace') or Path(page['workspace']).resolve() != Path(cwd).resolve():
         return dict(response,status='unknown',error='HARNESS_WORKSPACE_MISMATCH')
-    return dict(response,status='ready',session_id=native)
+    return dict(response,status='ready',session_id=native,stream_ready=True)
 
 
 def _resolve_codex_work_cwd(rollout_path, workspace_hint=None):

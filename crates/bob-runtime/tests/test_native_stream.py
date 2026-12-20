@@ -58,6 +58,39 @@ class NativeTests(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'HARNESS_REQUEST_CONFLICT'):
     p.setup_native_session(dict(cfg,harness='pi'))
 
+ def test_setup_stream_ready_bridges_live_events_and_page_to_native_session(self):
+  rid='setup-00000000-0000-4000-8000-000000000002'
+  native='33333333-3333-4333-8333-333333333333'
+  setup_sid=rid.replace('setup-','setup:',1)
+  native_sid='codex:'+native
+  cfg={'mode':'setup','action':'check','requestId':rid,'harness':'codex','workspace':self.tmp.name}
+  record={'request_id':rid,'session_id':setup_sid,'execution_status':'running','native_session_id':native,
+   'setup_harness':'codex','setup_workspace':self.tmp.name,'turn_start_requested':True,
+   'text':'Fork prompt','started_at':p._now(),'cancel_supported':True}
+  with p.closing(p._stream_db()) as db,db:
+   db.execute('INSERT INTO requests VALUES(?,?,?,?)',(rid,setup_sid,'hash',json.dumps(record)))
+  p._stream_event({'request_id':rid,'session_id':setup_sid},'running')
+  p._stream_event({'request_id':rid,'session_id':setup_sid},'text_delta',{'text':'Hello'})
+  with patch.object(p.subprocess,'Popen',side_effect=AssertionError('must never replay')):
+   res=p.setup_native_session(cfg)
+  self.assertEqual(res['status'],'running')
+  self.assertTrue(res.get('stream_ready'))
+  self.assertEqual(res['session_id'],native_sid)
+  first=p.read_native_events({'sessionId':native_sid,'after':0,'epoch':''})
+  self.assertTrue(first['reset'])
+  self.assertEqual(first['snapshots'][0]['session_id'],native_sid)
+  self.assertEqual(first['snapshots'][0]['status'],'running')
+  self.assertEqual(first['snapshots'][0]['text'],'Hello')
+  p._stream_event({'request_id':rid,'session_id':setup_sid},'text_delta',{'text':' world'})
+  p._stream_event({'request_id':rid,'session_id':setup_sid},'completed')
+  nxt=p.read_native_events({'sessionId':native_sid,'after':first['cursor'],'epoch':first['epoch']})
+  self.assertFalse(nxt['reset'])
+  self.assertTrue(all(e['session_id']==native_sid for e in nxt['events']))
+  self.assertEqual([e['kind'] for e in nxt['events']],['text_delta','completed'])
+  page=p.read_session_page({'codexDataDir':self.tmp.name},native_sid)
+  self.assertEqual(page['workspace'],self.tmp.name)
+  self.assertTrue(any(m.get('role')=='user' and 'Fork prompt' in m.get('text','') for m in page['messages']))
+
  def test_claude_tool_projection_preserves_outcome_and_bounds(self):
   use={'type':'assistant','message':{'content':[{'type':'tool_use','id':'u','name':'Read'}]}}
   result={'type':'user','message':{'content':[{'type':'tool_result','tool_use_id':'u','is_error':True}]}}

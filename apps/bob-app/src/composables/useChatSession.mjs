@@ -164,6 +164,8 @@ const firstSessionMessage = ref('');
 const nativeSetupReply = ref('');
 const remoteHarnesses = {dsh:'DSH',claude:'Claude Code',codex:'Codex',agy:'AGY',pi:'Pi',copilot:'Copilot',kimi:'Kimi Code',qoder:'Qoder',zcode:'ZCode',workbuddy:'WorkBuddy',goose:'Goose'};
 let nativeSetupTimer;
+let nativeSetupCheckRetries = 0;
+let nativeSetupPollStartedAt = 0;
 const creationConnectionId = ref('');
 const creationDeviceId = ref('');
 const creationWorkspace = ref('');
@@ -1866,42 +1868,62 @@ async function submitRemoteCreation(title, checking) {
     }
     if (result?.error) throw Error(result.error);
     if (result?.request_id !== attempt.requestId) throw Error(result?.error || 'HARNESS_IDENTITY_UNCONFIRMED');
+    nativeSetupCheckRetries = 0;
     nativeSetupReply.value = result.reply || '';
-    if (['accepted','running','persisting'].includes(result.status)) {
+    const prefix = harness === 'claude' ? 'claude-jsonl:' : harness + ':';
+    const handoffId = result.address?.session_id;
+    const canInstantEnter = result.stream_ready === true
+      && result.address?.connection_id === node.id
+      && typeof handoffId === 'string'
+      && handoffId.startsWith(prefix)
+      && handoffId === result.session_id;
+    if (['accepted','running','persisting'].includes(result.status) && !canInstantEnter) {
       creationProgressStatus.value = result.status;
       creationError.value = '';
       creationErrorDetail.value = '';
+      if (!nativeSetupPollStartedAt) nativeSetupPollStartedAt = Date.now();
+      const elapsed = Date.now() - nativeSetupPollStartedAt;
+      const delay = result.status === 'persisting' ? 3000 : (elapsed < 10000 ? 900 : 2200);
       clearTimeout(nativeSetupTimer);
       nativeSetupTimer = setTimeout(() => {
         if ((creatingKind.value || creationBackground.value) && remoteCreation.value?.requestId === attempt.requestId) {
           void submitCreateItem(true);
         }
-      },result.status === 'persisting' ? 5000 : 2200);
+      }, delay);
       return;
     }
+    nativeSetupPollStartedAt = 0;
     creationProgressStatus.value = '';
-    if (result.status !== 'ready') {
+    if (result.status !== 'ready' && !canInstantEnter) {
       creationError.value = result.status === 'missing' && !remoteCreation.value?.sent ? 'createRemoteRetry' : 'createNativeUnconfirmed';
       return;
     }
     sessionId = result.address?.session_id;
-    const prefix = harness === 'claude' ? 'claude-jsonl:' : harness+':';
     if (result.address?.connection_id !== node.id || !sessionId?.startsWith(prefix) || sessionId !== result.session_id) {
       throw Error('HARNESS_IDENTITY_UNCONFIRMED');
     }
-    result = {title:attempt.title || t('newConversation'),workspace:attempt.workspace,source_kind:harness+'_native'};
+    result = {
+      title: attempt.title || t('newConversation'),
+      workspace: attempt.workspace,
+      source_kind: harness + '_native',
+      initialRequestId: canInstantEnter ? attempt.requestId : null,
+    };
   }
   if (attempt.projectId) {
-    creationError.value = 'createLinkUnconfirmed';
-    const links = await bridge.projectLinks();
-    const findLink = link => link.connection_id === node.id && link.harness === harness && link.session_id === sessionId;
-    const existing = links.links.find(findLink);
-    if (!existing) {
-      const saved = await bridge.projectLinkSet({connectionId: node.id, harness, sessionId,
-        projectId: attempt.projectId, expectedVersion: 0});
-      if (saved?.links?.find(findLink)?.project_id !== attempt.projectId) throw Error('PROJECT_LINK_UNCONFIRMED');
-    } else if (existing.project_id !== attempt.projectId) {
-      throw Error('PROJECT_LINK_CONFLICT');
+    try {
+      const links = await bridge.projectLinks();
+      const findLink = link => link.connection_id === node.id && link.harness === harness && link.session_id === sessionId;
+      const existing = links.links.find(findLink);
+      if (!existing) {
+        const saved = await bridge.projectLinkSet({connectionId: node.id, harness, sessionId,
+          projectId: attempt.projectId, expectedVersion: 0});
+        if (saved?.links?.find(findLink)?.project_id !== attempt.projectId) throw Error('PROJECT_LINK_UNCONFIRMED');
+      } else if (existing.project_id !== attempt.projectId) {
+        throw Error('PROJECT_LINK_CONFLICT');
+      }
+    } catch (err) {
+      creationError.value = 'createLinkUnconfirmed';
+      throw err;
     }
   }
   saveCreatePrefs({
@@ -1921,6 +1943,16 @@ async function submitRemoteCreation(title, checking) {
       }
     } catch {}
   }
+  if (sessionId && attempt.title) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(`bob.sessionTitle:${node.id}:${sessionId}`, attempt.title);
+      }
+    } catch {}
+    if (typeof kernelBridge.setRemoteSessionTitle === 'function') {
+      void Promise.resolve().then(() => kernelBridge.setRemoteSessionTitle(node.id, sessionId, attempt.title)).catch(() => {});
+    }
+  }
   localStorage.removeItem(creationJournalKey);
   remoteCreation.value = null;
   creationModeKind.value = 'standard';
@@ -1929,15 +1961,31 @@ async function submitRemoteCreation(title, checking) {
   creationError.value = '';
   creationErrorDetail.value = '';
   creatingKind.value = null;
+  nativeSetupCheckRetries = 0;
+  nativeSetupPollStartedAt = 0;
   directoryCreationRevision.value++;
   if (owner) void reload();
-  await selectRemoteConversation({node, session: {id: sessionId, harness, title: result.title,
-    workspace: result.workspace, source_kind: result.source_kind}});
+  await selectRemoteConversation({
+    node,
+    session: {
+      id: sessionId,
+      harness,
+      title: result.title,
+      workspace: result.workspace,
+      source_kind: result.source_kind,
+      resumable: true,
+      ...(result.initialRequestId ? { initialRequestId: result.initialRequestId } : {}),
+    },
+  });
 }
 
 async function submitCreateItem(checking = false) {
   const isBgPoll = checking === true && creationBackground.value && Boolean(remoteCreation.value);
   if (!available || (!creatingKind.value && !isBgPoll) || creationBusy.value) return;
+  if (checking !== true) {
+    nativeSetupCheckRetries = 0;
+    nativeSetupPollStartedAt = 0;
+  }
   const rawTitle = newItemTitle.value.trim();
   const title = rawTitle || ((creatingKind.value === 'conversation' || isBgPoll)
     ? deriveConversationTitle(firstSessionMessage.value, creationWorkspace.value)
@@ -1958,6 +2006,23 @@ async function submitCreateItem(checking = false) {
     if (Object.hasOwn(remoteHarnesses,creationMode.value)) await submitRemoteCreation(title, checking === true);
     else await submitLocalCreation(title);
   } catch (err) {
+    const rawMsg = String(err?.message || err || '');
+    const deterministicErr = ['HARNESS_REQUEST_CONFLICT', 'HARNESS_SETUP_INVALID', 'HARNESS_WORKSPACE_MISMATCH', 'PROJECT_LINK_CONFLICT', 'PROJECT_LINK_UNCONFIRMED'].some(code => rawMsg.includes(code));
+    if (checking === true && !deterministicErr && remoteCreation.value?.sent && (creatingKind.value || creationBackground.value) && nativeSetupCheckRetries < 4) {
+      nativeSetupCheckRetries += 1;
+      if (!creationProgressStatus.value) creationProgressStatus.value = 'running';
+      creationError.value = '';
+      creationErrorDetail.value = '';
+      clearTimeout(nativeSetupTimer);
+      const retryReqId = remoteCreation.value.requestId;
+      nativeSetupTimer = setTimeout(() => {
+        if ((creatingKind.value || creationBackground.value) && remoteCreation.value?.requestId === retryReqId) {
+          void submitCreateItem(true);
+        }
+      }, 2500);
+      return;
+    }
+    nativeSetupPollStartedAt = 0;
     creationProgressStatus.value = '';
     const mapped = mapCreationErrorKey(err);
     creationErrorDetail.value = mapped.detail;

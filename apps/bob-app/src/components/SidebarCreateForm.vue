@@ -71,7 +71,8 @@ const isForkMode = computed(() => creatingKind.value === 'conversation' && creat
 const isProgressActive = computed(() => Boolean(creationProgressStatus.value));
 const forkProjectLabel = computed(() => {
   if (!creatingForProjectId.value) return '';
-  return (catalog?.projects || []).find(p => p.id === creatingForProjectId.value)?.title || creatingForProjectId.value;
+  const projects = catalog?.value?.projects || catalog?.projects || [];
+  return projects.find(p => p.id === creatingForProjectId.value)?.title || creatingForProjectId.value;
 });
 const forkDeviceLabel = computed(() => {
   const nodes = creationNodes.value || [];
@@ -197,7 +198,7 @@ function submitLabelKey() {
               <span class="fork-pill">{{ forkPermissionLabel }}</span>
             </div>
             <label class="field-label">
-              <span>{{ t('createStepWorkspaceTitle') }}</span>
+              <span>{{ t('forkWorkspaceLabel') }}</span>
               <input v-model="creationWorkspace" type="text" class="modal-control" required />
             </label>
             <label class="field-label">
@@ -454,7 +455,7 @@ function submitLabelKey() {
 
           <div v-if="isProgressActive" class="create-progress" role="status" aria-live="polite">
             <span class="create-progress-dot" aria-hidden="true" />
-            <span>{{ t(creationProgressStatus === 'persisting' ? 'createNativePersisting' : 'createNativeRunning') }}</span>
+            <span>{{ t(creationProgressStatus === 'persisting' ? 'createNativePersisting' : creationProgressStatus === 'accepted' ? 'createNativeStarting' : 'createNativeRunning') }}</span>
           </div>
           <pre v-if="nativeSetupReply" class="setup-reply">{{ nativeSetupReply }}</pre>
           <div v-if="!isProgressActive && creationError" class="create-error" role="status">
