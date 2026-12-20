@@ -1643,5 +1643,15 @@
   "sessionBloatNotice": "会话日志已达 {size}（已自动尾窗读取），建议阶段收口并开新会话",
   "sessionBloatHandoffBtn": "总结交接并开新会话",
   "sessionBloatDismiss": "暂不提醒",
-  "sessionHandoffTitleSuffix": "续接"
+  "sessionHandoffTitleSuffix": "续接",
+  "forkSessionBtn": "分叉续接",
+  "forkSessionAria": "继承当前项目、目录、模型与权限，新开清爽续接会话",
+  "forkModalTitle": "分叉续接新会话",
+  "forkModalSubtitle": "已自动继承当前项目、设备、目录、模型与权限，确认首条交接指令即可启动",
+  "forkSubmitBtn": "一键启动续接",
+  "forkExpandFullForm": "调整设备、模型或权限 →",
+  "createMinimizeBackground": "后台继续",
+  "createBackgroundRunning": "新会话正在后台接手项目…",
+  "createBackgroundPersisting": "首轮已完成，正在落盘会话…",
+  "createBackgroundError": "新会话启动需要确认"
 }

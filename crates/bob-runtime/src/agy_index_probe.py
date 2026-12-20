@@ -1122,6 +1122,9 @@ def read_session_page(cfg, sid):
                         active_reasoning_effort = eff_s
                 if o.get('type') == 'turn_context' or (o.get('type') == 'event_msg' and payload.get('type') == 'task_started'):
                     if o.get('type') == 'turn_context':
+                        cw = str(payload.get('cwd') or '').strip()
+                        if cw and (not ws or ws == str(Path.home())) and Path(cw).is_dir():
+                            ws = cw
                         m_id = str(payload.get('model') or '').strip()
                         if m_id:
                             active_model = m_id

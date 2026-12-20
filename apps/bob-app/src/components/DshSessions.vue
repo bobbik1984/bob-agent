@@ -281,19 +281,20 @@ function triggerSessionHandoff() {
     return txt.length > n ? `${txt.slice(0, n)}...` : txt;
   };
   const lines = [
-    `请续接上一个阶段会话（旧会话日志已达 ${sessionLogSizeLabel.value || '较大体积'}，已切换至干净新会话）。`,
+    `请续接上一个阶段会话${sessionLogSizeLabel.value ? `（旧会话日志已达 ${sessionLogSizeLabel.value}，已切换至干净新会话）` : ''}。`,
     ws ? `工作区：\`${ws}\`` : '',
     rawTitle ? `原会话：${rawTitle}` : '',
-    '请先查阅仓库中的 `CURRENT_STAGE.md` / `HANDOFF.md` / `DECISIONS.md` 与最新 `git status` / `git log -5`，不要重复读取大段历史日志。',
+    '请优先读取项目里的 `HANDOFF.md`（如有 `CURRENT_STAGE.md` / `DECISIONS.md` 一并查阅）并检查 `git status` / `git log -5`，不要重复读取大段历史日志。',
   ];
-  if (recentUsers.length) {
+  const latestUsers = recentUsers.slice(-2);
+  if (latestUsers.length) {
     lines.push('最近用户关注点：');
-    recentUsers.forEach(m => lines.push(`- ${clip(m.text, 220)}`));
+    latestUsers.forEach(m => lines.push(`- ${clip(m.text, 200)}`));
   }
   if (lastAssistant) {
-    lines.push(`上一阶段最新回复摘要：${clip(lastAssistant.text, 360)}`);
+    lines.push(`上一阶段最新回复摘要：${clip(lastAssistant.text, 300)}`);
   }
-  lines.push('确认现状后，请先简述当前进度与下一步计划，再继续推进。');
+  lines.push('确认现状后，请简述当前进度与下一步计划，准备继续推进。');
   const prompt = lines.filter(Boolean).join('\n');
   const links = bobAppShell?.projectAssociations?.value?.links || [];
   const sid = String(selected.value?.id || '');
@@ -311,6 +312,7 @@ function triggerSessionHandoff() {
     prompt,
     model: selectedModel.value || observedSessionModel.value || '',
     effort: selectedEffort.value || observedSessionEffort.value || '',
+    approvalMode: effectiveApprovalMode.value || 'workspace_auto',
   });
 }
 
@@ -1686,7 +1688,7 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
      </div>
     </div>
    </div>
-   <div class="dsh-tools"><button v-if="!target" :disabled="sending" @click="back">{{ t('dshBack') }}</button><h4 v-if="!target"><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ selected.title }}</h4><small v-else><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ target.node.label || target.node.name }} · {{ agentLabel }}</small><span v-if="isExternalHolderBusy" class="dsh-holder-pill" role="status"><span>{{ t(holderBusyBadgeKey, {pid: activeTerminalHolder?.pid || '?'}) }}</span><button type="button" class="dsh-holder-takeover-btn" @click="takeoverPrompt = activeTerminalHolder">{{ t('claudeTakeoverBtn') }}</button></span><span v-if="isBobBackgroundIdleHeld" class="dsh-bob-holder-pill" role="status"><span>{{ t('bobHolderActiveBadge') }}</span><button type="button" class="dsh-bob-release-btn" :disabled="releasingHolder" @click="handoffToTerminal">{{ t('bobHolderReleaseBtn') }}</button></span><button v-if="supportsTerminalHandoff" type="button" class="dsh-terminal-cmd-btn" :class="{active: handoffCardOpen}" @click="handoffCardOpen = !handoffCardOpen">{{ t('terminalHandoffBtn') }}</button><button type="button" class="dsh-search-toggle-btn" :class="{active:inSessionSearchOpen}" :title="t('dshSearchInSession')" :aria-label="t('dshSearchInSession')" @click="toggleInSessionSearch"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button><button v-if="sessionVisualAssets.length" type="button" class="dsh-visual-reel-toggle-btn" :class="{active: visualReelOpen}" :title="t('visualAssetsCount', {count: sessionVisualAssets.length})" :aria-label="t('visualAssets')" @click="visualReelOpen = !visualReelOpen"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>{{ sessionVisualAssets.length }}</span></button>
+   <div class="dsh-tools"><button v-if="!target" :disabled="sending" @click="back">{{ t('dshBack') }}</button><h4 v-if="!target"><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ selected.title }}</h4><small v-else><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ target.node.label || target.node.name }} · {{ agentLabel }}</small><span v-if="isExternalHolderBusy" class="dsh-holder-pill" role="status"><span>{{ t(holderBusyBadgeKey, {pid: activeTerminalHolder?.pid || '?'}) }}</span><button type="button" class="dsh-holder-takeover-btn" @click="takeoverPrompt = activeTerminalHolder">{{ t('claudeTakeoverBtn') }}</button></span><span v-if="isBobBackgroundIdleHeld" class="dsh-bob-holder-pill" role="status"><span>{{ t('bobHolderActiveBadge') }}</span><button type="button" class="dsh-bob-release-btn" :disabled="releasingHolder" @click="handoffToTerminal">{{ t('bobHolderReleaseBtn') }}</button></span><button v-if="supportsTerminalHandoff" type="button" class="dsh-terminal-cmd-btn" :class="{active: handoffCardOpen}" @click="handoffCardOpen = !handoffCardOpen">{{ t('terminalHandoffBtn') }}</button><button v-if="bobAppShell?.startHandoffConversation && !sending" type="button" class="dsh-terminal-cmd-btn dsh-fork-btn" :title="t('forkSessionAria')" :aria-label="t('forkSessionAria')" @click="triggerSessionHandoff"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg><span>{{ t('forkSessionBtn') }}</span></button><button type="button" class="dsh-search-toggle-btn" :class="{active:inSessionSearchOpen}" :title="t('dshSearchInSession')" :aria-label="t('dshSearchInSession')" @click="toggleInSessionSearch"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button><button v-if="sessionVisualAssets.length" type="button" class="dsh-visual-reel-toggle-btn" :class="{active: visualReelOpen}" :title="t('visualAssetsCount', {count: sessionVisualAssets.length})" :aria-label="t('visualAssets')" @click="visualReelOpen = !visualReelOpen"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>{{ sessionVisualAssets.length }}</span></button>
     <span v-if="syncStatus==='offline_cached' && syncStatusLabel" class="dsh-sync-pill" :class="{active:syncStatus==='checking'||syncStatus==='syncing'}" role="status" aria-live="polite"><span v-if="syncStatus==='checking'||syncStatus==='syncing'" class="terminal-rod" aria-hidden="true">[{{ rodFrame }}]</span><span>{{ syncStatusLabel }}</span><span v-if="syncStatus==='checking'||syncStatus==='syncing'" class="terminal-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></span></div>
    <div v-if="showSessionBloatBanner" class="dsh-bloat-banner" role="status" aria-live="polite">
     <span class="dsh-bloat-text">{{ t('sessionBloatNotice', { size: sessionLogSizeLabel }) }}</span>

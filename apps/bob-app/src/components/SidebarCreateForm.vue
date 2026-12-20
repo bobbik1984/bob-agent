@@ -33,6 +33,12 @@ const {
   creationSupportsEffort,
   creationModelOptions,
   creationEffortOptions,
+  creationModeKind,
+  creationProgressStatus,
+  creationBackground,
+  expandForkToFullForm,
+  minimizeCreationToBackground,
+  reopenBackgroundCreation,
   remoteCreation,
   selectCreationDevice,
   selectCreationTool,
@@ -61,6 +67,21 @@ const titleInputRef = ref(null);
 const projectSelectRef = ref(null);
 
 const isRemoteMode = computed(() => Boolean(remoteHarnesses[creationMode.value]));
+const isForkMode = computed(() => creatingKind.value === 'conversation' && creationModeKind.value === 'fork');
+const isProgressActive = computed(() => Boolean(creationProgressStatus.value));
+const forkProjectLabel = computed(() => {
+  if (!creatingForProjectId.value) return '';
+  return (catalog?.projects || []).find(p => p.id === creatingForProjectId.value)?.title || creatingForProjectId.value;
+});
+const forkDeviceLabel = computed(() => {
+  const nodes = creationNodes.value || [];
+  const matched = nodes.find(n => n.id === creationConnectionId.value || nodeCreationKey(n.id) === creationDeviceId.value);
+  return matched ? nodeLabel(matched) : creationConnectionId.value || t('createHostNodeTag');
+});
+const forkPermissionLabel = computed(() => {
+  const opt = CREATION_PERMISSION_OPTIONS.find(o => o.value === creationApprovalMode.value);
+  return opt ? t(opt.labelKey) : creationApprovalMode.value;
+});
 
 function formatNodeMeta(node) {
   if (!node) return '';
@@ -81,7 +102,7 @@ function formatNodeMeta(node) {
 }
 
 const canSubmit = computed(() => {
-  if (creationBusy.value || creationLoading.value || creationNodeLoading.value) return false;
+  if (creationBusy.value || isProgressActive.value || creationLoading.value || creationNodeLoading.value) return false;
   if (creatingKind.value === 'project' && !newItemTitle.value.trim()) return false;
   const mode = creationMode.value;
   if (!['none', 'local'].includes(mode) && !Object.hasOwn(remoteHarnesses, mode)) return false;
@@ -128,8 +149,9 @@ function onBackdropClick() {
 }
 
 function submitLabelKey() {
-  if (creationBusy.value) return 'createItemPending';
+  if (creationBusy.value || isProgressActive.value) return 'createItemPending';
   if (remoteCreation.value) return 'createRetry';
+  if (isForkMode.value) return 'forkSubmitBtn';
   if (isRemoteMode.value && creationMode.value !== 'dsh') return 'createAndSend';
   return 'create';
 }
@@ -148,9 +170,9 @@ function submitLabelKey() {
       <form class="create-modal-card" @submit.prevent="submitCreateItem()">
         <header class="create-modal-header">
           <div class="create-modal-heading">
-            <h2>{{ t(creatingKind === 'project' ? 'createModalProjectTitle' : 'createModalConversationTitle') }}</h2>
+            <h2>{{ t(isForkMode ? 'forkModalTitle' : creatingKind === 'project' ? 'createModalProjectTitle' : 'createModalConversationTitle') }}</h2>
             <p class="create-modal-subtitle">
-              {{ t(creatingKind === 'project' ? 'createModalProjectSubtitle' : 'createModalConversationSubtitle') }}
+              {{ t(isForkMode ? 'forkModalSubtitle' : creatingKind === 'project' ? 'createModalProjectSubtitle' : 'createModalConversationSubtitle') }}
             </p>
           </div>
           <button
@@ -167,7 +189,32 @@ function submitLabelKey() {
         </header>
 
         <div class="create-modal-body">
-          <fieldset class="create-modal-fieldset" :disabled="creationBusy || !!remoteCreation">
+          <fieldset v-if="isForkMode" class="create-modal-fieldset fork-compact-body" :disabled="creationBusy || isProgressActive || !!remoteCreation">
+            <div class="fork-meta-pills">
+              <span v-if="forkProjectLabel" class="fork-pill">{{ forkProjectLabel }}</span>
+              <span class="fork-pill">{{ forkDeviceLabel }} · {{ creationMode }}</span>
+              <span v-if="creationModel" class="fork-pill">{{ creationModel }}<template v-if="creationEffort"> · {{ creationEffort }}</template></span>
+              <span class="fork-pill">{{ forkPermissionLabel }}</span>
+            </div>
+            <label class="field-label">
+              <span>{{ t('createStepWorkspaceTitle') }}</span>
+              <input v-model="creationWorkspace" type="text" class="modal-control" required />
+            </label>
+            <label class="field-label">
+              <span>{{ t('createFirstMessage') }}</span>
+              <textarea
+                v-model="firstSessionMessage"
+                rows="4"
+                class="modal-control modal-textarea"
+                :placeholder="t('createFirstMessageHint')"
+                required
+              />
+            </label>
+            <button v-if="!isProgressActive && !remoteCreation" type="button" class="fork-expand-link" @click="expandForkToFullForm">
+              {{ t('forkExpandFullForm') }}
+            </button>
+          </fieldset>
+          <fieldset v-else class="create-modal-fieldset" :disabled="creationBusy || !!remoteCreation">
             <!-- Step 1: Project association & Name -->
             <section class="create-step-block">
               <div class="create-step-title">
@@ -405,8 +452,12 @@ function submitLabelKey() {
             </section>
           </fieldset>
 
+          <div v-if="isProgressActive" class="create-progress" role="status" aria-live="polite">
+            <span class="create-progress-dot" aria-hidden="true" />
+            <span>{{ t(creationProgressStatus === 'persisting' ? 'createNativePersisting' : 'createNativeRunning') }}</span>
+          </div>
           <pre v-if="nativeSetupReply" class="setup-reply">{{ nativeSetupReply }}</pre>
-          <div v-if="creationError" class="create-error" role="status">
+          <div v-if="!isProgressActive && creationError" class="create-error" role="status">
             <div>{{ t(creationError) }}</div>
             <div v-if="creationErrorDetail && creationErrorDetail !== creationError" class="create-error-detail">
               {{ creationErrorDetail }}
@@ -416,7 +467,7 @@ function submitLabelKey() {
 
         <footer class="create-modal-footer">
           <button
-            v-if="remoteCreation"
+            v-if="remoteCreation && !isProgressActive"
             type="button"
             class="btn-secondary"
             :disabled="creationBusy"
@@ -424,7 +475,15 @@ function submitLabelKey() {
           >
             {{ t('createUnlockEdit') }}
           </button>
-          <button type="button" class="btn-secondary" :disabled="creationBusy" @click="cancelCreateItem">
+          <button
+            v-if="isProgressActive"
+            type="button"
+            class="btn-secondary"
+            @click="minimizeCreationToBackground"
+          >
+            {{ t('createMinimizeBackground') }}
+          </button>
+          <button v-else type="button" class="btn-secondary" :disabled="creationBusy" @click="cancelCreateItem">
             {{ t('cancelAction') }}
           </button>
           <button type="submit" class="btn-primary" :disabled="!canSubmit">
@@ -433,6 +492,23 @@ function submitLabelKey() {
         </footer>
       </form>
     </div>
+    <button
+      v-if="!creatingKind && creationBackground && remoteCreation"
+      type="button"
+      class="create-bg-pill"
+      :class="{ error: !isProgressActive && Boolean(creationError) }"
+      role="status"
+      @click="reopenBackgroundCreation"
+    >
+      <span class="create-progress-dot" :class="{ error: !isProgressActive && Boolean(creationError) }" aria-hidden="true" />
+      <span>
+        {{
+          isProgressActive
+            ? t(creationProgressStatus === 'persisting' ? 'createBackgroundPersisting' : 'createBackgroundRunning')
+            : t('createBackgroundError')
+        }}
+      </span>
+    </button>
   </Teleport>
 </template>
 
@@ -904,5 +980,98 @@ function submitLabelKey() {
   font-size: 0.72rem;
   opacity: 0.86;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.fork-compact-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.fork-meta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.fork-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  line-height: 1.25;
+}
+
+.fork-expand-link {
+  align-self: flex-start;
+  padding: 0.15rem 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.fork-expand-link:hover {
+  text-decoration: underline;
+}
+
+.create-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-sm, 10px);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, var(--border-color));
+  background: color-mix(in srgb, var(--accent-primary) 10%, var(--bg-secondary));
+  color: var(--text-primary);
+  font-size: 0.82rem;
+}
+
+.create-progress-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  flex-shrink: 0;
+  animation: forkPulse 1.4s ease-in-out infinite;
+}
+
+.create-progress-dot.error {
+  background: var(--color-error);
+  animation: none;
+}
+
+@keyframes forkPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+.create-bg-pill {
+  position: fixed;
+  right: 1rem;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  z-index: 85;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.52rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 40%, var(--border-color));
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-weight: 500;
+  box-shadow: var(--shadow-lg);
+  cursor: pointer;
+}
+
+.create-bg-pill.error {
+  border-color: color-mix(in srgb, var(--color-error) 50%, var(--border-color));
+  color: var(--error-text, var(--color-error));
 }
 </style>

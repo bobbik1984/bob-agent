@@ -1727,4 +1727,17 @@ class NativeTests(unittest.TestCase):
   finally:
    pipe.close()
 
+ def test_codex_read_session_page_prefers_turn_context_cwd_over_home(self):
+  root=Path(self.tmp.name)/'codex-ws';(root/'sessions').mkdir(parents=True)
+  real_proj=Path(self.tmp.name)/'real-sea2';real_proj.mkdir(parents=True)
+  home=str(Path.home())
+  records=[
+   {'type':'session_meta','payload':{'id':'ws-test','cwd':home}},
+   {'type':'turn_context','payload':{'turn_id':'t1','cwd':str(real_proj),'model':'gpt-6.3-astra'}},
+   {'type':'response_item','payload':{'role':'assistant','content':[{'type':'output_text','text':'ready'}]}},
+  ]
+  (root/'sessions'/'rollout-ws-test.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in records),encoding='utf-8')
+  page=p.read_session_page({'codexDataDir':str(root)},'codex:ws-test')
+  self.assertEqual(page['workspace'],str(real_proj))
+
 if __name__=='__main__':unittest.main()

@@ -177,6 +177,9 @@ const creationErrorDetail = ref('');
 const creationModel = ref('');
 const creationEffort = ref('');
 const creationApprovalMode = ref('full_auto');
+const creationModeKind = ref('standard');
+const creationProgressStatus = ref('');
+const creationBackground = ref(false);
 const showUnavailableTools = ref(false);
 const remoteCreation = ref(null);
 const directoryCreationRevision = ref(0);
@@ -1614,11 +1617,31 @@ function selectCreationTool(toolId) {
 }
 
 function startCreateProject() {
+  creationModeKind.value = 'standard';
+  creationProgressStatus.value = '';
+  creationBackground.value = false;
   beginCreateItem('project', null);
 }
 
 function startCreateConversation(projectId = null) {
+  creationModeKind.value = 'standard';
+  creationProgressStatus.value = '';
+  creationBackground.value = false;
   beginCreateItem('conversation', projectId);
+}
+
+function expandForkToFullForm() {
+  creationModeKind.value = 'standard';
+}
+
+function minimizeCreationToBackground() {
+  creatingKind.value = null;
+  creationBackground.value = true;
+}
+
+function reopenBackgroundCreation() {
+  creatingKind.value = 'conversation';
+  creationBackground.value = false;
 }
 
 function startHandoffConversation({
@@ -1630,12 +1653,16 @@ function startHandoffConversation({
   prompt = '',
   model = '',
   effort = '',
+  approvalMode = '',
 } = {}) {
   if (creationBusy.value) return;
   clearTimeout(nativeSetupTimer);
   clearTimeout(inventoryTimer);
   workspaceRead++;
   remoteCreation.value = null;
+  creationModeKind.value = 'fork';
+  creationProgressStatus.value = '';
+  creationBackground.value = false;
   creationError.value = '';
   creationErrorDetail.value = '';
   nativeSetupReply.value = '';
@@ -1648,7 +1675,7 @@ function startHandoffConversation({
   creationMode.value = String(harness || 'codex');
   creationModel.value = String(model || '');
   creationEffort.value = String(effort || '');
-  creationApprovalMode.value = 'full_auto';
+  creationApprovalMode.value = String(approvalMode || 'workspace_auto');
   const cleanWs = String(workspace || '').trim();
   creationWorkspace.value = cleanWs;
   creationWorkspaces.value = cleanWs ? [cleanWs] : [];
@@ -1665,9 +1692,16 @@ function startHandoffConversation({
 
 function cancelCreateItem() {
   if (creationBusy.value) return;
+  if (creationProgressStatus.value && remoteCreation.value) {
+    minimizeCreationToBackground();
+    return;
+  }
   clearTimeout(nativeSetupTimer);
   clearTimeout(inventoryTimer);
   workspaceRead++;
+  creationModeKind.value = 'standard';
+  creationProgressStatus.value = '';
+  creationBackground.value = false;
   creatingKind.value = null;
 }
 
@@ -1834,13 +1868,18 @@ async function submitRemoteCreation(title, checking) {
     if (result?.request_id !== attempt.requestId) throw Error(result?.error || 'HARNESS_IDENTITY_UNCONFIRMED');
     nativeSetupReply.value = result.reply || '';
     if (['accepted','running','persisting'].includes(result.status)) {
-      creationError.value = result.status === 'persisting' ? 'createNativePersisting' : 'createNativeRunning';
+      creationProgressStatus.value = result.status;
+      creationError.value = '';
+      creationErrorDetail.value = '';
       clearTimeout(nativeSetupTimer);
       nativeSetupTimer = setTimeout(() => {
-        if (creatingKind.value && remoteCreation.value?.requestId === attempt.requestId) void submitCreateItem(true);
+        if ((creatingKind.value || creationBackground.value) && remoteCreation.value?.requestId === attempt.requestId) {
+          void submitCreateItem(true);
+        }
       },result.status === 'persisting' ? 5000 : 2200);
       return;
     }
+    creationProgressStatus.value = '';
     if (result.status !== 'ready') {
       creationError.value = result.status === 'missing' && !remoteCreation.value?.sent ? 'createRemoteRetry' : 'createNativeUnconfirmed';
       return;
@@ -1884,6 +1923,9 @@ async function submitRemoteCreation(title, checking) {
   }
   localStorage.removeItem(creationJournalKey);
   remoteCreation.value = null;
+  creationModeKind.value = 'standard';
+  creationProgressStatus.value = '';
+  creationBackground.value = false;
   creationError.value = '';
   creationErrorDetail.value = '';
   creatingKind.value = null;
@@ -1894,12 +1936,13 @@ async function submitRemoteCreation(title, checking) {
 }
 
 async function submitCreateItem(checking = false) {
-  if (!available || !creatingKind.value || creationBusy.value) return;
+  const isBgPoll = checking === true && creationBackground.value && Boolean(remoteCreation.value);
+  if (!available || (!creatingKind.value && !isBgPoll) || creationBusy.value) return;
   const rawTitle = newItemTitle.value.trim();
-  const title = rawTitle || (creatingKind.value === 'conversation'
+  const title = rawTitle || ((creatingKind.value === 'conversation' || isBgPoll)
     ? deriveConversationTitle(firstSessionMessage.value, creationWorkspace.value)
     : '');
-  if (creatingKind.value === 'project' && !title) return;
+  if (!isBgPoll && creatingKind.value === 'project' && !title) return;
   if (!['none', 'local'].includes(creationMode.value) && !Object.hasOwn(remoteHarnesses, creationMode.value)) {
     creationError.value = 'createNoToolsOnDevice';
     return;
@@ -1915,6 +1958,7 @@ async function submitCreateItem(checking = false) {
     if (Object.hasOwn(remoteHarnesses,creationMode.value)) await submitRemoteCreation(title, checking === true);
     else await submitLocalCreation(title);
   } catch (err) {
+    creationProgressStatus.value = '';
     const mapped = mapCreationErrorKey(err);
     creationErrorDetail.value = mapped.detail;
     if (!creationError.value) {
@@ -2414,6 +2458,12 @@ const statusKeys = {
     creationSupportsEffort,
     creationModelOptions,
     creationEffortOptions,
+    creationModeKind,
+    creationProgressStatus,
+    creationBackground,
+    expandForkToFullForm,
+    minimizeCreationToBackground,
+    reopenBackgroundCreation,
     remoteCreation,
     remoteCreationEnabled,
     creationNodes,

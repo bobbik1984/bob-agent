@@ -1643,5 +1643,15 @@
   "sessionBloatNotice": "Session log reached {size} (tail-windowed); recommend compact handoff to a fresh session",
   "sessionBloatHandoffBtn": "Handoff to new session",
   "sessionBloatDismiss": "Dismiss",
-  "sessionHandoffTitleSuffix": "Continuation"
+  "sessionHandoffTitleSuffix": "Continuation",
+  "forkSessionBtn": "Fork",
+  "forkSessionAria": "Start a clean continuation inheriting project, workspace, model, and permissions",
+  "forkModalTitle": "Fork to clean session",
+  "forkModalSubtitle": "Inherited project, device, workspace, model, and permissions—confirm the handoff prompt to start",
+  "forkSubmitBtn": "Start continuation",
+  "forkExpandFullForm": "Adjust device, model, or permissions →",
+  "createMinimizeBackground": "Run in background",
+  "createBackgroundRunning": "Starting continuation in background…",
+  "createBackgroundPersisting": "First turn done, finalizing session…",
+  "createBackgroundError": "New session needs attention"
 }
