@@ -1604,9 +1604,21 @@ class NativeTests(unittest.TestCase):
   self.assertFalse(p._is_high_risk_tool_call('item/commandExecution/requestApproval',{'command':'cargo check','cwd':'/home/bobbik'},str(ws)))
   self.assertEqual(p._codex_turn_policies('full_auto',False,True),(True,'on-request','danger-full-access',{'type':'dangerFullAccess'}))
   self.assertEqual(p._codex_turn_policies('workspace_auto',False,True),(True,'on-request','danger-full-access',{'type':'dangerFullAccess'}))
+  self.assertEqual(p._codex_turn_policies('workspace_auto',False,False),(True,'on-request','workspace-write',{'type':'workspaceWrite'}))
   self.assertEqual(p._codex_turn_policies('interactive',False,True),(True,'untrusted','danger-full-access',{'type':'dangerFullAccess'}))
   self.assertEqual(p._codex_turn_policies('interactive',False,False),(True,'on-request','workspace-write',{'type':'workspaceWrite'}))
   self.assertEqual(p._codex_turn_policies('read_only',False,True),(False,'never','read-only',{'type':'readOnly'}))
+
+ def test_discover_codex_keeps_multiple_sessions_in_same_workspace(self):
+  root=Path(self.tmp.name);sdir=root/'sessions'/'2026'/'12'/'20';sdir.mkdir(parents=True)
+  ws='/home/bobbik/dsh_projects/games/sea2'
+  for sid,prompt in [('11111111-1111-4111-8111-111111111111','original task'),('22222222-2222-4222-8222-222222222222','forked continuation')]:
+   rows=[{'type':'session_meta','payload':{'id':sid,'cwd':ws}},{'type':'response_item','payload':{'role':'user','content':[{'type':'input_text','text':prompt}]}}]
+   (sdir/f'rollout-{sid}.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows),encoding='utf-8')
+  found=p.discover_codex(str(root))
+  ids={r['id'] for r in found}
+  self.assertIn('codex:11111111-1111-4111-8111-111111111111',ids)
+  self.assertIn('codex:22222222-2222-4222-8222-222222222222',ids)
 
  def test_codex_worker_over_32_approvals_and_decline_without_rpc_error(self):
   raw='12345678-1234-4234-8234-123456789abc';sid='codex:'+raw

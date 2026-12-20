@@ -276,6 +276,12 @@ function triggerSessionHandoff() {
   const msgs = Array.isArray(history.value?.messages) ? history.value.messages : [];
   const recentUsers = msgs.filter(m => m && m.role === 'user' && String(m.text || '').trim()).slice(-3);
   const lastAssistant = [...msgs].reverse().find(m => m && m.role === 'assistant' && String(m.text || '').trim());
+  const stripThinkingAndTools = (raw) => String(raw || '')
+    .replace(/```thinking[\s\S]*?```/gi, '')
+    .split('\n')
+    .filter(ln => !/^\s*(?:[-*]\s+)?`?\[(?:Tool|ToolResult|Thinking)(?::|\])/i.test(ln))
+    .join('\n')
+    .trim();
   const clip = (s, n) => {
     const txt = String(s || '').replace(/\s+/g, ' ').trim();
     return txt.length > n ? `${txt.slice(0, n)}...` : txt;
@@ -291,8 +297,9 @@ function triggerSessionHandoff() {
     lines.push('最近用户关注点：');
     latestUsers.forEach(m => lines.push(`- ${clip(m.text, 200)}`));
   }
-  if (lastAssistant) {
-    lines.push(`上一阶段最新回复摘要：${clip(lastAssistant.text, 300)}`);
+  const cleanSummary = lastAssistant ? clip(stripThinkingAndTools(lastAssistant.text), 300) : '';
+  if (cleanSummary) {
+    lines.push(`上一阶段最新回复摘要：${cleanSummary}`);
   }
   lines.push('确认现状后，请简述当前进度与下一步计划，准备继续推进。');
   const prompt = lines.filter(Boolean).join('\n');

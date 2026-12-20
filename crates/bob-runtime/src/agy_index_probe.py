@@ -551,11 +551,11 @@ def _is_internal_codex_thread(payload):
         return True
     return False
 
-def discover_codex(d, limit=20):
+def discover_codex(d, limit=30):
     sr = (Path(d) / 'sessions') if d else None
     if not sr or not sr.is_dir():
         return []
-    out, seen, seen_sids = [], set(), set()
+    out, seen_sids = [], set()
     for f in sorted(sr.glob('**/*.jsonl'), key=lambda p: p.stat().st_mtime, reverse=True):
         if len(out) >= limit:
             break
@@ -587,11 +587,7 @@ def discover_codex(d, limit=20):
             pm = re.search(r'(/home/(?:bobbik|ubuntu)/[A-Za-z0-9_./-]+)', u_prompt)
             if pm:
                 cwd = pm.group(1).rstrip('.,;:)')
-        if cwd and cwd not in ('/home/bobbik', '/home/ubuntu') and cwd in seen:
-            continue
         seen_sids.add(sid)
-        if cwd and cwd not in ('/home/bobbik', '/home/ubuntu'):
-            seen.add(cwd)
         wn = Path(cwd).name if cwd else 'codex'
         out.append(_mk_row(f'codex:{sid}', sid, 'codex', 'Codex', 'codex_native',
                            ut or fp or at or f'Codex · {wn}', cwd or str(f.parent), ms, max(cnt, 1), 'completed', False, fp or ut, ls or at))
@@ -3806,7 +3802,9 @@ def _codex_turn_policies(mode, creating=False, userns_restricted=None):
     if mode == 'full_auto':
         return True, 'on-request', 'danger-full-access', {'type': 'dangerFullAccess'}
     if mode == 'workspace_auto':
-        return True, 'on-request', 'danger-full-access', {'type': 'dangerFullAccess'}
+        if userns_restricted:
+            return True, 'on-request', 'danger-full-access', {'type': 'dangerFullAccess'}
+        return True, 'on-request', 'workspace-write', {'type': 'workspaceWrite'}
     if userns_restricted:
         return True, 'untrusted', 'danger-full-access', {'type': 'dangerFullAccess'}
     return True, 'on-request', 'workspace-write', {'type': 'workspaceWrite'}
