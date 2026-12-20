@@ -12,7 +12,7 @@ import DshFilePreview from './DshFilePreview.vue';
 import HarnessIcon from './HarnessIcon.vue';
 import CustomSelect from './CustomSelect.vue';
 import {readingCache,readingKey,connectionPrefix} from '../reading-cache.mjs';
-import {isTestOrScratchSession} from '../conversation-directory.mjs';
+import {isTestOrScratchSession, resolveRemoteSessionTitle} from '../conversation-directory.mjs';
 import {createPersistentPreviewCache} from '../persistent-preview-cache.mjs';
 import {CHUNK_UPLOAD_THRESHOLD,MAX_ATTACHMENT_BYTES,bytesToBase64,prepareAttachmentBinary,uploadAttachmentChunks} from '../attachment-upload.mjs';
 import { buildHarnessEffortOptions, buildHarnessModelOptions, resolveModelLabel, resolveEffortLabel } from '../harness-models.mjs';
@@ -349,7 +349,7 @@ function loadCustomSessionTitle() {
   if (cid && sid && typeof kernelBridge.remoteSessionTitles === 'function') {
     Promise.resolve().then(() => kernelBridge.remoteSessionTitles()).then(res => {
       if ((connection.value || '') !== cid || (selected.value?.id || '') !== sid) return;
-      const serverTitle = String(res?.titles?.[`${cid}::${sid}`] || '').trim();
+      const serverTitle = resolveRemoteSessionTitle(res?.titles, cid, sid);
       if (serverTitle) {
         customSessionTitle.value = serverTitle;
         remoteSessionTitleOverride.value = serverTitle;

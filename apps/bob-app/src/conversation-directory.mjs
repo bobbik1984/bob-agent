@@ -18,6 +18,24 @@ export function directoryAssociation(links, session) {
 
 export const directoryStamp=s=>{const raw=s.updated_at;const n=Number(raw);return Number.isFinite(n)?(n<1e12?n*1000:n):(Date.parse(raw)||0)};
 
+export function resolveRemoteSessionTitle(remoteTitles, connectionId, sessionId) {
+  if (!remoteTitles || typeof remoteTitles !== 'object') return '';
+  const sid = String(sessionId || '').trim();
+  if (!sid) return '';
+  const exact = String(remoteTitles[`${connectionId || ''}::${sid}`] || '').trim();
+  if (exact) return exact;
+  if (/^(?:codex|claude-jsonl|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose):[A-Za-z0-9_-]{8,}$|^session-[0-9a-f-]{16,}$/.test(sid)) {
+    const suffix = `::${sid}`;
+    for (const [key, value] of Object.entries(remoteTitles)) {
+      if (key.endsWith(suffix)) {
+        const clean = String(value || '').trim();
+        if (clean) return clean;
+      }
+    }
+  }
+  return '';
+}
+
 export function projectDirectorySnapshot({
   catalog = {}, remote = [], remoteTitles = {}, associations = { links: [] },
   search = '', mode = 'project', pinnedUids = [], filters = {}, recentIds = [],
@@ -47,7 +65,7 @@ export function projectDirectorySnapshot({
       device: device?.label || translate('sidebarLocal') };
   });
   const linkedRemote = remote.map(session => {
-    const customTitle = String(remoteTitles[session.node.id + '::' + session.id] || '').trim();
+    const customTitle = resolveRemoteSessionTitle(remoteTitles, session.node.id, session.id);
     const row = { ...session, remote: true, uid: session.node.id + ':' + session.id };
     if (customTitle) Object.assign(row, { rawTitle: session.rawTitle || session.title, title: customTitle, customTitle });
     const link = directoryAssociation(associations.links, session);

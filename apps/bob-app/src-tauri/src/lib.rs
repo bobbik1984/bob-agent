@@ -761,6 +761,17 @@ async fn app_project_links(state: State<'_, AppState>) -> Result<serde_json::Val
     .map_err(|_| "PROJECT_LINK_READ_FAILED")?
 }
 
+fn parse_remote_titles_value(val: &serde_json::Value) -> Option<std::collections::BTreeMap<String, String>> {
+    let obj = val.get("titles")?.as_object()?;
+    let mut out = std::collections::BTreeMap::new();
+    for (k, v) in obj {
+        if let Some(title) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert(k.clone(), title.to_owned());
+        }
+    }
+    Some(out)
+}
+
 #[tauri::command]
 async fn app_conversation_remote_titles<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -770,6 +781,27 @@ async fn app_conversation_remote_titles<R: tauri::Runtime>(
         .app_data_dir()
         .map_err(|_| "SESSION_TITLE_READ_FAILED")?;
     let _ = std::fs::create_dir_all(&dir);
+    if let Some((endpoint, token)) = direct_llm::paired_web_host_endpoint_and_token(&app, &dir).await {
+        let remote = tauri::async_runtime::spawn_blocking(move || {
+            bob_runtime::node_pairing::forward_dsh_rpc_to_endpoint_with_target(
+                &endpoint,
+                Some(token.as_str()),
+                "local",
+                "local",
+                "app_conversation_remote_titles",
+                &serde_json::json!({}),
+            )
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok());
+        if let Some(val) = remote {
+            if let Some(remote_map) = parse_remote_titles_value(&val) {
+                let _ = bob_runtime::write_remote_session_titles(&dir, &remote_map);
+                return Ok(serde_json::json!({ "titles": remote_map }));
+            }
+        }
+    }
     Ok(serde_json::json!({
         "titles": bob_runtime::read_remote_session_titles(&dir),
     }))
@@ -787,13 +819,39 @@ async fn app_conversation_remote_title_set<R: tauri::Runtime>(
         .app_data_dir()
         .map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
     let _ = std::fs::create_dir_all(&dir);
-    let titles = bob_runtime::set_remote_session_title(
+    let local_titles = bob_runtime::set_remote_session_title(
         &dir,
         &target_connection_id,
         &session_id,
         &title,
     )?;
-    Ok(serde_json::json!({ "titles": titles }))
+    if let Some((endpoint, token)) = direct_llm::paired_web_host_endpoint_and_token(&app, &dir).await {
+        let args = serde_json::json!({
+            "targetConnectionId": target_connection_id,
+            "sessionId": session_id,
+            "title": title,
+        });
+        let remote = tauri::async_runtime::spawn_blocking(move || {
+            bob_runtime::node_pairing::forward_dsh_rpc_to_endpoint_with_target(
+                &endpoint,
+                Some(token.as_str()),
+                "local",
+                "local",
+                "app_conversation_remote_title_set",
+                &args,
+            )
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok());
+        if let Some(val) = remote {
+            if let Some(remote_map) = parse_remote_titles_value(&val) {
+                let _ = bob_runtime::write_remote_session_titles(&dir, &remote_map);
+                return Ok(serde_json::json!({ "titles": remote_map }));
+            }
+        }
+    }
+    Ok(serde_json::json!({ "titles": local_titles }))
 }
 
 #[tauri::command]

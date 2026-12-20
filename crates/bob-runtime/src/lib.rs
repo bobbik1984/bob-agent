@@ -4043,6 +4043,15 @@ mod tests {
         assert!(!cleared.contains_key("node-x1t::sess-1"));
         assert!(read_remote_session_titles(dir.path()).is_empty());
         assert!(set_remote_session_title(dir.path(), "", "sess-1", "Bad").is_err());
+
+        let sid = "codex:01a29159-529a-7e71-a89d-22f3d4b794b2";
+        set_remote_session_title(dir.path(), "node-vps2", sid, "Old Name").unwrap();
+        let renamed = set_remote_session_title(dir.path(), "node-phone", sid, "New Name").unwrap();
+        assert_eq!(renamed.len(), 1);
+        assert_eq!(renamed.get(&format!("node-phone::{sid}")).map(String::as_str), Some("New Name"));
+        assert!(!renamed.contains_key(&format!("node-vps2::{sid}")));
+        let cleared_cross = set_remote_session_title(dir.path(), "node-desktop", sid, "").unwrap();
+        assert!(cleared_cross.is_empty());
     }
 
     #[test]
@@ -4369,6 +4378,27 @@ mod tests {
     }
 }
 
+fn is_globally_unique_native_session_id(sid: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "codex:",
+        "claude-jsonl:",
+        "agy:",
+        "pi:",
+        "copilot:",
+        "kimi:",
+        "qoder:",
+        "zcode:",
+        "workbuddy:",
+        "goose:",
+    ];
+    for prefix in PREFIXES {
+        if let Some(rest) = sid.strip_prefix(prefix) {
+            return rest.len() >= 8;
+        }
+    }
+    sid.starts_with("session-") && sid.len() >= 16
+}
+
 pub fn read_remote_session_titles(data_dir: &Path) -> std::collections::BTreeMap<String, String> {
     let path = data_dir.join("session_titles.json");
     let Ok(raw) = std::fs::read_to_string(path) else {
@@ -4387,6 +4417,44 @@ pub fn read_remote_session_titles(data_dir: &Path) -> std::collections::BTreeMap
         }
     }
     out
+}
+
+pub fn write_remote_session_titles(
+    data_dir: &Path,
+    titles: &std::collections::BTreeMap<String, String>,
+) -> Result<(), &'static str> {
+    let payload = json!({
+        "version": 1,
+        "titles": titles,
+    });
+    let encoded = serde_json::to_string_pretty(&payload).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
+    let path = data_dir.join("session_titles.json");
+    let tmp = data_dir.join("session_titles.json.tmp");
+    std::fs::write(&tmp, encoded).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
+    std::fs::rename(&tmp, &path).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
+    Ok(())
+}
+
+pub fn merge_remote_session_titles(
+    data_dir: &Path,
+    incoming: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut titles = read_remote_session_titles(data_dir);
+    for (k, v) in incoming {
+        let clean = v.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if let Some((_, sid)) = k.split_once("::") {
+            if is_globally_unique_native_session_id(sid) {
+                let suffix = format!("::{sid}");
+                titles.retain(|existing, _| !existing.ends_with(&suffix));
+            }
+        }
+        titles.insert(k.clone(), clean.to_owned());
+    }
+    let _ = write_remote_session_titles(data_dir, &titles);
+    titles
 }
 
 pub fn set_remote_session_title(
@@ -4411,21 +4479,17 @@ pub fn set_remote_session_title(
         return Err("SESSION_TITLE_INVALID");
     }
     let mut titles = read_remote_session_titles(data_dir);
+    if is_globally_unique_native_session_id(sid) {
+        let suffix = format!("::{sid}");
+        titles.retain(|k, _| !k.ends_with(&suffix));
+    }
     let key = format!("{cid}::{sid}");
     if clean.is_empty() {
         titles.remove(&key);
     } else {
         titles.insert(key, clean.to_owned());
     }
-    let payload = json!({
-        "version": 1,
-        "titles": titles,
-    });
-    let encoded = serde_json::to_string_pretty(&payload).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
-    let path = data_dir.join("session_titles.json");
-    let tmp = data_dir.join("session_titles.json.tmp");
-    std::fs::write(&tmp, encoded).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
-    std::fs::rename(&tmp, &path).map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
+    write_remote_session_titles(data_dir, &titles)?;
     Ok(titles)
 }
 

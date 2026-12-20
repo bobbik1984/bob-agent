@@ -4698,6 +4698,44 @@ pub(crate) async fn app_dsh_preview<R: Runtime>(host: AppHandle<R>, connection_i
  native_dsh(host,connection_id,"preview",session_id,path,json!({"known":known,"messageSequence":message_sequence}).to_string(),None).await
 }
 
+pub(crate) async fn paired_web_host_endpoint_and_token<R: Runtime>(
+    host: &AppHandle<R>,
+    dir: &std::path::Path,
+) -> Option<(String, String)> {
+    let hub = load_hub_state(dir);
+    let owner = hub["remoteNodes"].as_array()?.iter().find(|node| {
+        node["enabled"] != false
+            && (node["remark"] == "web_host" || node["selectedProjectId"] == "web_host")
+    })?;
+    let owner_id = owner["id"].as_str()?.trim();
+    if owner_id.is_empty() {
+        return None;
+    }
+    let endpoint = owner["url"]
+        .as_str()
+        .or_else(|| owner["baseUrl"].as_str())?
+        .trim()
+        .to_owned();
+    let parsed = tauri::Url::parse(&endpoint).ok()?;
+    let is_local_http = parsed.scheme() == "http"
+        && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"));
+    if (parsed.scheme() != "https" && !is_local_http)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let token = read_api_key(host, &remote_node_token_slot(owner_id))
+        .await
+        .ok()?;
+    if token.trim().is_empty() {
+        return None;
+    }
+    Some((endpoint, token))
+}
+
 /// The paired Web owner creates and associates sessions for a replica.
 #[tauri::command]
 pub(crate) async fn app_paired_session_setup<R: Runtime>(
