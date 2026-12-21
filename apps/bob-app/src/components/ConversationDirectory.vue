@@ -291,9 +291,8 @@ const rowTooltip = s => {
       :title="rowTooltip(s)"
       @click="select(s)"
      >
-      <span class="dir-row-ico">
-       <HarnessIcon v-if="s.remote && toolLabel(s)" :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" />
-       <svg v-else viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <span v-if="s.remote && toolLabel(s)" class="dir-row-ico">
+       <HarnessIcon :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" />
       </span>
       <span class="dir-row-title">{{ s.title }}</span>
       <span v-if="isSessionRunning(s)" class="session-live-dot" :title="t('sessionRunningShort')" aria-hidden="true"></span>
@@ -331,9 +330,8 @@ const rowTooltip = s => {
      :title="rowTooltip(s)"
      @click="select(s)"
     >
-     <span class="dir-row-ico">
-      <HarnessIcon v-if="s.remote && toolLabel(s)" :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" />
-      <svg v-else viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+     <span v-if="s.remote && toolLabel(s)" class="dir-row-ico">
+      <HarnessIcon :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" />
      </span>
      <span class="dir-row-title">{{ s.title }}</span>
      <span v-if="isSessionRunning(s)" class="session-live-dot" :title="t('sessionRunningShort')" aria-hidden="true"></span>
@@ -456,7 +454,7 @@ const rowTooltip = s => {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  margin-bottom: 4px;
+  margin-bottom: 8px;
 }
 .directory-filter-bar, .directory-refresh-bar {
   display: inline-flex;
@@ -557,32 +555,46 @@ const rowTooltip = s => {
   overflow-wrap: anywhere;
 }
 
-/* Compact Project / Device Groups */
-.directory-group { margin-top: 1px; }
-.directory-group + .directory-group { margin-top: 1px; }
+/* Unified Visual Hierarchy: Project Groups (outer rhythm) > Session Rows (inner rhythm) */
+.directory-group { margin-top: 2px; }
+.directory-group + .directory-group { margin-top: 6px; }
+.directory-group[open] { margin-bottom: 6px; }
 .directory-group > summary {
   cursor: pointer;
-  padding: 2px 4px;
-  min-height: 28px;
-  border-radius: 6px;
+  padding: 4px 6px;
+  min-height: 34px;
+  border-radius: 8px;
   color: var(--text-secondary);
-  list-style-position: inside;
-  transition: background-color 0.12s;
-}
-.directory-group > summary:hover { background: var(--bg-secondary); }
-.directory-heading {
-  display: inline-flex;
+  list-style: none;
+  display: flex;
   align-items: center;
-  gap: 5px;
-  width: calc(100% - 16px);
-  min-height: 24px;
-  vertical-align: middle;
-  min-width: 0;
-  font-size: 12px;
-  font-weight: 600;
+  transition: background-color 0.12s, color 0.12s;
+}
+.directory-group > summary::-webkit-details-marker { display: none; }
+.directory-group > summary::marker { content: ''; }
+.directory-group > summary:hover {
+  background: var(--bg-secondary);
   color: var(--text-primary);
 }
-.directory-heading svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--text-secondary); }
+.directory-group[open] > summary .directory-heading {
+  color: var(--text-primary);
+}
+.directory-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 24px;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: color 0.12s;
+}
+.directory-group > summary:hover .directory-heading {
+  color: var(--text-primary);
+}
+.directory-heading svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--text-secondary); }
 .directory-heading-name {
   min-width: 0;
   flex: 1;
@@ -592,15 +604,16 @@ const rowTooltip = s => {
 }
 .directory-heading-count {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 400;
   color: var(--text-tertiary, var(--text-secondary));
+  opacity: 0.72;
   font-variant-numeric: tabular-nums;
 }
 .directory-group-actions {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   flex-shrink: 0;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -608,29 +621,29 @@ const rowTooltip = s => {
   .directory-group > summary:hover .directory-group-actions,
   .directory-group > summary:focus-within .directory-group-actions { opacity: 1; }
 }
-.directory-test-group > summary { opacity: 0.8; }
+.directory-test-group > summary { opacity: 0.78; }
 .directory-test-group > summary:hover { opacity: 1; }
 
 .directory-children {
-  margin-inline-start: 9px;
-  padding-inline-start: 8px;
-  padding-bottom: 3px;
-  margin-top: 1px;
-  border-inline-start: 1px solid var(--border-color);
+  margin-inline-start: 0;
+  padding-inline-start: 16px;
+  padding-bottom: 4px;
+  margin-top: 2px;
+  border-inline-start: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
 }
 
-/* Compact Single-Line Session Row (~32px desktop, ~38px touch) */
+/* Session Row: crisp 13.5px desktop / 14px touch, tighter pitch than project groups */
 .directory-compact-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   height: 32px;
-  padding: 0 6px;
-  border-radius: 7px;
+  padding: 0 8px;
+  border-radius: 8px;
   cursor: pointer;
   color: var(--text-primary);
   background: transparent;
@@ -640,10 +653,10 @@ const rowTooltip = s => {
 .directory-compact-row.standalone-row { margin-top: 2px; }
 .directory-compact-row:hover { background: var(--bg-secondary); }
 .directory-compact-row.active {
-  background: var(--accent-soft, var(--bg-secondary));
+  background: var(--bg-tertiary, var(--accent-soft, var(--bg-secondary)));
 }
 .directory-compact-row.active .dir-row-title {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
 }
 .dir-row-ico {
@@ -663,8 +676,8 @@ const rowTooltip = s => {
 .dir-row-title {
   flex: 1;
   min-width: 0;
-  font-size: 12.5px;
-  line-height: 1.3;
+  font-size: 13.5px;
+  line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -678,40 +691,42 @@ const rowTooltip = s => {
 .dir-row-meta {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
   font-size: 11px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 .dir-row-date {
-  opacity: 0.78;
+  opacity: 0.65;
 }
 .node-tag-pill {
   display: inline-flex;
   align-items: center;
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 4px;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.25;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.3;
   background: var(--bg-secondary);
   color: var(--text-secondary);
+  opacity: 0.85;
   flex-shrink: 0;
 }
 .directory-compact-row:hover .node-tag-pill,
 .directory-compact-row.active .node-tag-pill {
-  background: var(--bg-tertiary, var(--bg-primary));
+  background: var(--bg-primary);
+  opacity: 1;
 }
 
 .dir-ghost-btn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   min-width: 0;
   min-height: 0;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
   display: inline-flex;
@@ -734,8 +749,8 @@ const rowTooltip = s => {
 }
 .dir-touch-more {
   display: none;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   min-width: 0;
   min-height: 0;
   padding: 0;
@@ -756,7 +771,14 @@ const rowTooltip = s => {
   .directory-compact-row.menu-open .dir-hover-actions { display: inline-flex; }
 }
 @media (hover: none), (pointer: coarse), (max-width: 767px) {
-  .directory-compact-row { height: 38px; padding: 0 7px; }
+  .directory-group + .directory-group { margin-top: 8px; }
+  .directory-group[open] { margin-bottom: 8px; }
+  .directory-group > summary { min-height: 40px; padding: 5px 6px; }
+  .directory-heading { font-size: 14px; }
+  .directory-children { gap: 2px; padding-inline-start: 14px; }
+  .directory-compact-row { height: 36px; padding: 0 8px; }
+  .dir-row-title { font-size: 14px; }
+  .dir-row-date { display: none; }
   .dir-touch-more { display: inline-flex; }
   .dir-hover-actions { display: none !important; }
 }
