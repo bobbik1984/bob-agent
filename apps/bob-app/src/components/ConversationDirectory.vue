@@ -468,6 +468,7 @@ const rowTooltip = s => {
   align-items: center;
   gap: 4px;
   height: 24px;
+  min-height: 0;
   padding: 0 7px;
   border-radius: 6px;
   border: 1px solid var(--border-color);
@@ -500,6 +501,7 @@ const rowTooltip = s => {
 }
 .directory-filter-reset {
   padding: 2px 6px;
+  min-height: 0;
   font-size: 11px;
   border: 0;
   color: var(--text-secondary);
@@ -556,11 +558,12 @@ const rowTooltip = s => {
 }
 
 /* Compact Project / Device Groups */
-.directory-group { margin-top: 2px; }
-.directory-group + .directory-group { margin-top: 4px; }
+.directory-group { margin-top: 1px; }
+.directory-group + .directory-group { margin-top: 1px; }
 .directory-group > summary {
   cursor: pointer;
-  padding: 3px 4px;
+  padding: 2px 4px;
+  min-height: 28px;
   border-radius: 6px;
   color: var(--text-secondary);
   list-style-position: inside;
@@ -572,6 +575,7 @@ const rowTooltip = s => {
   align-items: center;
   gap: 5px;
   width: calc(100% - 16px);
+  min-height: 24px;
   vertical-align: middle;
   min-width: 0;
   font-size: 12px;
@@ -703,6 +707,8 @@ const rowTooltip = s => {
 .dir-ghost-btn {
   width: 22px;
   height: 22px;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 5px;
@@ -730,6 +736,8 @@ const rowTooltip = s => {
   display: none;
   width: 26px;
   height: 26px;
+  min-width: 0;
+  min-height: 0;
   padding: 0;
   border: 0;
   border-radius: 6px;
