@@ -62,7 +62,12 @@ function formatTime(ts) {
   if (!ts) return '';
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const pad = n => String(n).padStart(2, '0');
+  const now = new Date();
+  const md = `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.getFullYear() !== now.getFullYear()) return `${d.getFullYear()}/${md} ${hm}`;
+  return `${md} ${hm}`;
 }
 
 function onOpenArtifact(item) {
