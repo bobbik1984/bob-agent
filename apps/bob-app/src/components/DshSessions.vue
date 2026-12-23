@@ -9,6 +9,8 @@ import { kernelBridge } from '../native-bridge.mjs';
 import MessageContent from './MessageContent.vue';
 import {createChatScroll} from '../chat-scroll.mjs';
 import DshFilePreview from './DshFilePreview.vue';
+import SessionArtifactsPanel from './SessionArtifactsPanel.vue';
+import { extractSessionArtifacts } from '../session-artifacts.mjs';
 import HarnessIcon from './HarnessIcon.vue';
 import CustomSelect from './CustomSelect.vue';
 import {readingCache,readingKey,connectionPrefix} from '../reading-cache.mjs';
@@ -1178,6 +1180,43 @@ const sessionVisualAssets = computed(() => {
   }
   return Array.from(assetsMap.values());
 });
+const sessionArtifacts = computed(() => extractSessionArtifacts(displayMessages.value));
+const isWideDesktop = ref(typeof window !== 'undefined' ? window.innerWidth >= 1280 : false);
+function onWindowResizeForArtifacts() {
+  if (typeof window !== 'undefined') isWideDesktop.value = window.innerWidth >= 1280;
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', onWindowResizeForArtifacts);
+  onUnmounted(() => window.removeEventListener('resize', onWindowResizeForArtifacts));
+}
+const artifactsPanelPref = ref((() => {
+  try { return typeof localStorage !== 'undefined' ? (localStorage.getItem('bob.artifactsPanel') || '') : ''; }
+  catch { return ''; }
+})());
+const artifactsPanelOpen = computed(() => {
+  if (!selected.value || !sessionArtifacts.value.length) return false;
+  if (artifactsPanelPref.value === 'open') return true;
+  if (artifactsPanelPref.value === 'closed') return false;
+  return isWideDesktop.value;
+});
+function setArtifactsPanelOpen(nextOpen) {
+  artifactsPanelPref.value = nextOpen ? 'open' : 'closed';
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem('bob.artifactsPanel', artifactsPanelPref.value); } catch {}
+}
+function toggleArtifactsPanel() {
+  setArtifactsPanelOpen(!artifactsPanelOpen.value);
+}
+function jumpToArtifactMessage(seq) {
+  if (seq == null || !reader.value) return;
+  const el = reader.value.querySelector(`article[data-sequence="${seq}"]`);
+  if (!el) return;
+  if (!isWideDesktop.value) setArtifactsPanelOpen(false);
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.remove('artifact-jump-highlight');
+  void el.offsetWidth;
+  el.classList.add('artifact-jump-highlight');
+  setTimeout(() => el.classList.remove('artifact-jump-highlight'), 1800);
+}
 const fileCache=createPersistentPreviewCache((a,known)=>kernelBridge.dshPreview(a.connectionId,a.sessionId,a.path,known,a.messageSequence));
 const fileAddress=(path,messageSequence=null)=>({messageSequence,connectionId:connection.value,sessionId:selected.value.id,endpoint:nodes.value.find(n=>n.id===connection.value)?.baseUrl||nodes.value.find(n=>n.id===connection.value)?.url||'',path:artifactPath(path),cursor:history.value?.cursor});
 let artifactQueue=[],artifactTimer,artifactRunning=false,artifactCount=0;
@@ -1650,6 +1689,7 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
 </script>
 <template>
  <DshFilePreview v-if="preview" :address="preview" @close="closePreview" @quote="onQuoteToPrompt" />
+ <div class="dsh-shell" :class="{embedded:!!target}">
  <section class="dsh-sessions" :class="{embedded:!!target}" :aria-label="t('dshTitle')">
   <div ref="reader" class="dsh-reader" tabindex="0" @scroll.passive="onScroll" @touchstart.passive="onReaderTouchStart" @touchmove.passive="onReaderTouchMove" @touchend.passive="onReaderTouchEnd" @touchcancel.passive="onReaderTouchEnd" @wheel.passive="onReaderWheel">
   <div ref="chatContent" data-chat-content>
@@ -1696,7 +1736,7 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
      </div>
     </div>
    </div>
-   <div class="dsh-tools"><button v-if="!target" :disabled="sending" @click="back">{{ t('dshBack') }}</button><h4 v-if="!target"><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ selected.title }}</h4><small v-else><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ target.node.label || target.node.name }} · {{ agentLabel }}</small><span v-if="isExternalHolderBusy" class="dsh-holder-pill" role="status"><span>{{ t(holderBusyBadgeKey, {pid: activeTerminalHolder?.pid || '?'}) }}</span><button type="button" class="dsh-holder-takeover-btn" @click="takeoverPrompt = activeTerminalHolder">{{ t('claudeTakeoverBtn') }}</button></span><span v-if="isBobBackgroundIdleHeld" class="dsh-bob-holder-pill" role="status"><span>{{ t('bobHolderActiveBadge') }}</span><button type="button" class="dsh-bob-release-btn" :disabled="releasingHolder" @click="handoffToTerminal">{{ t('bobHolderReleaseBtn') }}</button></span><button v-if="supportsTerminalHandoff" type="button" class="dsh-terminal-cmd-btn" :class="{active: handoffCardOpen}" @click="handoffCardOpen = !handoffCardOpen">{{ t('terminalHandoffBtn') }}</button><button v-if="bobAppShell?.startHandoffConversation && !sending" type="button" class="dsh-terminal-cmd-btn dsh-fork-btn" :title="t('forkSessionAria')" :aria-label="t('forkSessionAria')" @click="triggerSessionHandoff"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg><span>{{ t('forkSessionBtn') }}</span></button><button type="button" class="dsh-search-toggle-btn" :class="{active:inSessionSearchOpen}" :title="t('dshSearchInSession')" :aria-label="t('dshSearchInSession')" @click="toggleInSessionSearch"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button><button v-if="sessionVisualAssets.length" type="button" class="dsh-visual-reel-toggle-btn" :class="{active: visualReelOpen}" :title="t('visualAssetsCount', {count: sessionVisualAssets.length})" :aria-label="t('visualAssets')" @click="visualReelOpen = !visualReelOpen"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>{{ sessionVisualAssets.length }}</span></button>
+   <div class="dsh-tools"><button v-if="!target" :disabled="sending" @click="back">{{ t('dshBack') }}</button><h4 v-if="!target"><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ selected.title }}</h4><small v-else><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ target.node.label || target.node.name }} · {{ agentLabel }}</small><span v-if="isExternalHolderBusy" class="dsh-holder-pill" role="status"><span>{{ t(holderBusyBadgeKey, {pid: activeTerminalHolder?.pid || '?'}) }}</span><button type="button" class="dsh-holder-takeover-btn" @click="takeoverPrompt = activeTerminalHolder">{{ t('claudeTakeoverBtn') }}</button></span><span v-if="isBobBackgroundIdleHeld" class="dsh-bob-holder-pill" role="status"><span>{{ t('bobHolderActiveBadge') }}</span><button type="button" class="dsh-bob-release-btn" :disabled="releasingHolder" @click="handoffToTerminal">{{ t('bobHolderReleaseBtn') }}</button></span><button v-if="supportsTerminalHandoff" type="button" class="dsh-terminal-cmd-btn" :class="{active: handoffCardOpen}" @click="handoffCardOpen = !handoffCardOpen">{{ t('terminalHandoffBtn') }}</button><button v-if="bobAppShell?.startHandoffConversation && !sending" type="button" class="dsh-terminal-cmd-btn dsh-fork-btn" :title="t('forkSessionAria')" :aria-label="t('forkSessionAria')" @click="triggerSessionHandoff"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg><span>{{ t('forkSessionBtn') }}</span></button><button type="button" class="dsh-search-toggle-btn" :class="{active:inSessionSearchOpen}" :title="t('dshSearchInSession')" :aria-label="t('dshSearchInSession')" @click="toggleInSessionSearch"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button><button v-if="sessionArtifacts.length" type="button" class="dsh-artifacts-toggle-btn" :class="{active: artifactsPanelOpen}" :title="t('artifactsToggleTitle', {count: sessionArtifacts.length})" :aria-label="t('artifactsPanelTitle')" :aria-expanded="artifactsPanelOpen" @click="toggleArtifactsPanel"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span>{{ t('artifactsPanelTitle') }}</span><small>{{ sessionArtifacts.length }}</small></button><button v-if="sessionVisualAssets.length" type="button" class="dsh-visual-reel-toggle-btn" :class="{active: visualReelOpen}" :title="t('visualAssetsCount', {count: sessionVisualAssets.length})" :aria-label="t('visualAssets')" @click="visualReelOpen = !visualReelOpen"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>{{ sessionVisualAssets.length }}</span></button>
     <span v-if="syncStatus==='offline_cached' && syncStatusLabel" class="dsh-sync-pill" :class="{active:syncStatus==='checking'||syncStatus==='syncing'}" role="status" aria-live="polite"><span v-if="syncStatus==='checking'||syncStatus==='syncing'" class="terminal-rod" aria-hidden="true">[{{ rodFrame }}]</span><span>{{ syncStatusLabel }}</span><span v-if="syncStatus==='checking'||syncStatus==='syncing'" class="terminal-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></span></div>
    <div v-if="showSessionBloatBanner" class="dsh-bloat-banner" role="status" aria-live="polite">
     <span class="dsh-bloat-text">{{ t('sessionBloatNotice', { size: sessionLogSizeLabel }) }}</span>
@@ -1965,6 +2005,15 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
    <p v-if="pending && !sending" role="status">{{ t('dshUncertain') }} <button type="button" @click="checkReceipt">{{ t('dshCheckReceipt') }}</button> <button type="button" @click="dismissPending">{{ t('dshUnlockEdit') }}</button></p>
   </form>
  </section>
+ <SessionArtifactsPanel
+   :artifacts="sessionArtifacts"
+   :open="artifactsPanelOpen"
+   @close="setArtifactsPanelOpen(false)"
+   @preview-file="({ path, messageSequence }) => openAssetPreview(path, messageSequence)"
+   @jump-message="jumpToArtifactMessage"
+   @quote-file="onQuoteToPrompt"
+ />
+ </div>
 </template>
 <style scoped>
 .dsh-question-notice{max-height:46vh;overflow:auto;padding:12px 14px;border:1px solid var(--accent-primary);border-radius:var(--radius-card);background:var(--bg-secondary);overflow-wrap:anywhere;display:flex;flex-direction:column;gap:8px}
