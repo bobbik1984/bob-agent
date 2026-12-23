@@ -2195,10 +2195,14 @@ class NativePipe:
         try: self.p.wait(timeout=3)
         except subprocess.TimeoutExpired:
             if hasattr(os, 'killpg'):
-                os.killpg(self.p.pid, signal.SIGTERM)
+                try: os.killpg(self.p.pid, signal.SIGTERM)
+                except ProcessLookupError: pass
                 try: self.p.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    os.killpg(self.p.pid, signal.SIGKILL); self.p.wait(timeout=3)
+                    try: os.killpg(self.p.pid, signal.SIGKILL)
+                    except ProcessLookupError: pass
+                    try: self.p.wait(timeout=3)
+                    except subprocess.TimeoutExpired: pass
             else:
                 try: self.p.terminate()
                 except OSError: pass
@@ -3825,7 +3829,7 @@ def _native_worker(cfg):
     env = _augment_user_path()
     exe = (_resolve_acp_command(tool, env)[0] if tool in GENERIC_ACP_SPECS else shutil.which(tool, path=env['PATH'])); pipe = None
     reply = ''; terminal = False; identity = False; cancel_sent = False; cancelled = False
-    claude_cancel_ack=False;claude_cancel_terminal=False;claude_cancel_deadline=None
+    claude_cancel_ack=False;claude_cancel_terminal=False;claude_cancel_deadline=None;soft_cancel_deadline=None
     codex_stream = CodexTurnStream(raw)
     pending_frames = deque(); ready_frames = deque(); pending_bytes = 0
     try:
@@ -3931,14 +3935,27 @@ def _native_worker(cfg):
             if not confirmed and time.monotonic() >= startup_deadline:
                 raise ValueError('HARNESS_TIMEOUT')
             if claude_cancel_deadline and time.monotonic()>claude_cancel_deadline:raise ValueError('HARNESS_CANCEL_UNCONFIRMED')
-            if not cancel_sent and identity and tool in ('codex','pi','claude') and _cancel_requested(rid):
-                if tool=='pi':
-                    pipe.send({'id':'bob-cancel','type':'abort'});cancel_sent=True
-                elif tool=='claude':
-                    pipe.send({'type':'control_request','request_id':'bob-cancel-'+rid,'request':{'subtype':'interrupt'}});cancel_sent=True
-                elif codex_stream.turn_id:
-                    pipe.send({'id':4,'method':'turn/interrupt','params':{'threadId':raw,'turnId':codex_stream.turn_id}});cancel_sent=True
-                if cancel_sent: _stream_update(rid,cancel_dispatched_at=_now())
+            if soft_cancel_deadline and time.monotonic() >= soft_cancel_deadline:
+                if pipe:
+                    pipe.close()
+                    pipe = None
+                _stream_update(rid, execution_status='cancelled', ended_at=_now(), native_session_id=raw, cancel_confirmed_by='process_terminated')
+                _stream_event(cfg, 'cancelled')
+                return
+            if not cancel_sent and tool in ('codex','pi','claude') and _cancel_requested(rid):
+                if identity:
+                    if tool=='pi':
+                        pipe.send({'id':'bob-cancel','type':'abort'});cancel_sent=True
+                    elif tool=='claude':
+                        pipe.send({'type':'control_request','request_id':'bob-cancel-'+rid,'request':{'subtype':'interrupt'}});cancel_sent=True
+                    elif codex_stream.turn_id:
+                        pipe.send({'id':4,'method':'turn/interrupt','params':{'threadId':raw,'turnId':codex_stream.turn_id}});cancel_sent=True
+                    if cancel_sent:
+                        _stream_update(rid,cancel_dispatched_at=_now())
+                        if tool in ('codex','pi') and soft_cancel_deadline is None:
+                            soft_cancel_deadline = time.monotonic() + max(1.0, float(os.environ.get('BOB_NATIVE_CANCEL_GRACE_SECS', '8')))
+                elif tool in ('codex','pi') and soft_cancel_deadline is None:
+                    soft_cancel_deadline = time.monotonic() + max(1.0, float(os.environ.get('BOB_NATIVE_CANCEL_GRACE_SECS', '8')))
             if tool in ('claude','codex') and cfg.get('approval_mode') in ('interactive','workspace_auto','full_auto','read_only'):_flush_native_permissions(cfg,pipe)
             frame, already_answered = ready_frames.popleft() if ready_frames else (pipe.receive(timeout=0.5), False)
             if frame is None: continue
@@ -4118,7 +4135,10 @@ def _native_worker(cfg):
         _stream_update(rid,execution_status=state,ended_at=_now(),native_session_id=raw)
     except Exception as exc:
         code=str(exc) if isinstance(exc,ValueError) and str(exc).startswith('HARNESS_') else 'HARNESS_TRANSPORT_FAILED'
-        if tool=='codex' and not identity and code=='HARNESS_TIMEOUT':
+        if cancel_sent and code=='HARNESS_PROCESS_EXITED':
+            _stream_event(cfg,'cancelled')
+            _stream_update(rid,execution_status='cancelled',ended_at=_now(),native_session_id=raw,cancel_confirmed_by='process_exited_after_cancel')
+        elif tool=='codex' and not identity and code=='HARNESS_TIMEOUT':
             _stream_event(cfg,'error',{'code':'HARNESS_NOT_ACCEPTED'})
             _stream_update(rid,execution_status='not_accepted',error_code=code,ended_at=_now())
         else:
