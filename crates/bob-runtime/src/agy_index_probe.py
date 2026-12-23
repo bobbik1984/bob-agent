@@ -1716,17 +1716,26 @@ import signal
 import threading
 
 
+_STREAM_SCHEMA_DONE = set()
+
+
 def _stream_db():
     root = Path.home() / '.local/share/bob-native'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db = sqlite3.connect(root / 'receipts.sqlite', timeout=10)
-    db.execute('PRAGMA journal_mode=WAL')
-    db.execute('CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, input_hash TEXT NOT NULL, body TEXT NOT NULL)')
-    db.execute('CREATE TABLE IF NOT EXISTS events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, at INTEGER NOT NULL)')
-    db.execute('CREATE INDEX IF NOT EXISTS events_session ON events(session,sequence)')
-    db.execute('CREATE TABLE IF NOT EXISTS acp_sessions (session_id TEXT PRIMARY KEY, harness TEXT NOT NULL, workspace TEXT NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL)')
-    _journal_schema(db)
-    db.commit()
+    db_path = root / 'receipts.sqlite'
+    db = sqlite3.connect(db_path, timeout=10)
+    db.execute('PRAGMA synchronous=NORMAL')
+    db.execute('PRAGMA busy_timeout=10000')
+    key = str(db_path)
+    if key not in _STREAM_SCHEMA_DONE:
+        db.execute('PRAGMA journal_mode=WAL')
+        db.execute('CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, input_hash TEXT NOT NULL, body TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS events (sequence INTEGER PRIMARY KEY AUTOINCREMENT, request TEXT NOT NULL, session TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, at INTEGER NOT NULL)')
+        db.execute('CREATE INDEX IF NOT EXISTS events_session ON events(session,sequence)')
+        db.execute('CREATE TABLE IF NOT EXISTS acp_sessions (session_id TEXT PRIMARY KEY, harness TEXT NOT NULL, workspace TEXT NOT NULL, title TEXT NOT NULL, updated_at INTEGER NOT NULL)')
+        _journal_schema(db)
+        db.commit()
+        _STREAM_SCHEMA_DONE.add(key)
     return db
 
 
@@ -3830,6 +3839,16 @@ def _native_worker(cfg):
     exe = (_resolve_acp_command(tool, env)[0] if tool in GENERIC_ACP_SPECS else shutil.which(tool, path=env['PATH'])); pipe = None
     reply = ''; terminal = False; identity = False; cancel_sent = False; cancelled = False
     claude_cancel_ack=False;claude_cancel_terminal=False;claude_cancel_deadline=None;soft_cancel_deadline=None
+    pending_delta = ''; last_delta_flush = 0.0; last_recorded_frame = None
+    def _flush_pending_delta():
+        nonlocal pending_delta, last_delta_flush
+        if not pending_delta:
+            return
+        chunk = pending_delta
+        pending_delta = ''
+        last_delta_flush = time.monotonic()
+        _stream_event(cfg, 'text_delta', {'text': chunk})
+        _stream_update(rid, reply_text=reply)
     codex_stream = CodexTurnStream(raw)
     pending_frames = deque(); ready_frames = deque(); pending_bytes = 0
     try:
@@ -3936,6 +3955,7 @@ def _native_worker(cfg):
                 raise ValueError('HARNESS_TIMEOUT')
             if claude_cancel_deadline and time.monotonic()>claude_cancel_deadline:raise ValueError('HARNESS_CANCEL_UNCONFIRMED')
             if soft_cancel_deadline and time.monotonic() >= soft_cancel_deadline:
+                _flush_pending_delta()
                 if pipe:
                     pipe.close()
                     pipe = None
@@ -3957,9 +3977,14 @@ def _native_worker(cfg):
                 elif tool in ('codex','pi') and soft_cancel_deadline is None:
                     soft_cancel_deadline = time.monotonic() + max(1.0, float(os.environ.get('BOB_NATIVE_CANCEL_GRACE_SECS', '8')))
             if tool in ('claude','codex') and cfg.get('approval_mode') in ('interactive','workspace_auto','full_auto','read_only'):_flush_native_permissions(cfg,pipe)
-            frame, already_answered = ready_frames.popleft() if ready_frames else (pipe.receive(timeout=0.5), False)
-            if frame is None: continue
-            _stream_update(rid,last_protocol_frame=str(frame.get('method') or frame.get('event') or frame.get('type') or frame.get('id'))[:100])
+            frame, already_answered = ready_frames.popleft() if ready_frames else (pipe.receive(timeout=0.15 if pending_delta else 0.5), False)
+            if frame is None:
+                _flush_pending_delta()
+                continue
+            frame_name = str(frame.get('method') or frame.get('event') or frame.get('type') or frame.get('id'))[:100]
+            if frame_name != last_recorded_frame:
+                last_recorded_frame = frame_name
+                _stream_update(rid,last_protocol_frame=frame_name)
             delta = ''; snapshot = None
             if tool == 'codex':
                 # Server requests have their own ID namespace. Never treat an
@@ -4048,7 +4073,8 @@ def _native_worker(cfg):
                             raise ValueError('HARNESS_TRANSPORT_FAILED')
                         pending_frames.append((frame,False))
                         continue
-                    _capture_codex_event(sid,raw,frame,'worker:'+rid,rid,codex_stream.turn_id)
+                    if not (method.endswith('/delta') or method.endswith('Delta')):
+                        _capture_codex_event(sid,raw,frame,'worker:'+rid,rid,codex_stream.turn_id)
                 if method in ('item/agentMessage/delta','item/completed','turn/completed'):
                     if p.get('threadId') != raw: continue
                     if method=='turn/completed' and p.get('threadId')==raw and (p.get('turn') or {}).get('id')==codex_stream.turn_id and (p.get('turn') or {}).get('status')=='interrupted':
@@ -4120,13 +4146,17 @@ def _native_worker(cfg):
             if delta:
                 reply+=delta
                 if len(reply)>262144: raise ValueError('HARNESS_OUTPUT_LIMIT')
-                _stream_event(cfg,'text_delta',{'text':delta})
-                _stream_update(rid,reply_text=reply)
+                pending_delta += delta
+                if terminal or len(pending_delta) >= 256 or (time.monotonic() - last_delta_flush) >= 0.12:
+                    _flush_pending_delta()
             elif snapshot!=reply and (snapshot or (tool=='codex' and snapshot is not None)):
+                _flush_pending_delta()
                 reply=snapshot[:262144]
                 _stream_event(cfg,'message_snapshot',{'text':reply})
                 _stream_update(rid,reply_text=reply)
-            if terminal: break
+            if terminal:
+                _flush_pending_delta()
+                break
         if not terminal: raise ValueError('HARNESS_TIMEOUT')
         if not identity: raise ValueError('HARNESS_IDENTITY_UNCONFIRMED')
         if not reply.strip() and not cancelled: raise ValueError('HARNESS_EMPTY_REPLY')
