@@ -22,6 +22,7 @@ pub mod onboarding;
 pub mod jarvis;
 pub mod push_channels;
 pub mod browser_ws;
+pub mod gdrive_relay;
 pub mod orchestration;
 mod quota_sync;
 mod external_todos;
@@ -3775,14 +3776,21 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
     let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
 
     let mut auth_header: Option<String> = None;
+    let mut range_header: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             if k.trim().eq_ignore_ascii_case("authorization") {
                 auth_header = Some(v.trim().to_owned());
+            } else if k.trim().eq_ignore_ascii_case("range") {
+                range_header = Some(v.trim().to_owned());
             }
         }
     }
-    if auth_header.is_none() && path == "/api/ws/browser-takeover" {
+    if auth_header.is_none()
+        && (path == "/api/ws/browser-takeover"
+            || path == "/api/gdrive/thumb"
+            || path == "/api/gdrive/stream")
+    {
         if let Some(token) = crate::browser_ws::extract_query_param(query, "token") {
             auth_header = Some(format!("Bearer {token}"));
         }
@@ -3917,7 +3925,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let scope=node_access::authorize(&access_dir,auth_header.as_deref(),now_millis());
             let allowed=match scope {
                 Ok(ref role) if role=="owner" => !path.starts_with("/api/client/v1/"),
-                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
+                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
                     "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|
                     "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
                     "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
@@ -4004,6 +4012,24 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         }
         let parsed_body: Value = serde_json::from_str(&body_str).unwrap_or_else(|_| json!({}));
         jarvis::handle_http_stream(stream, &state, &parsed_body);
+        return;
+    }
+
+    if path == "/api/gdrive/thumb" {
+        if method != "GET" {
+            write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        crate::gdrive_relay::handle_thumb(stream, &access_dir, query);
+        return;
+    }
+
+    if path == "/api/gdrive/stream" {
+        if method != "GET" {
+            write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        crate::gdrive_relay::handle_stream(stream, &access_dir, query, range_header.as_deref());
         return;
     }
 

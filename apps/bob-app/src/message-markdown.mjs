@@ -1,4 +1,19 @@
 // Deliberately bounded Markdown subset. Never produce or accept raw HTML.
+export function extractGdriveFileId(value) {
+  if (!value || !/^https?:\/\//i.test(value)) return null;
+  try {
+    const u = new URL(value);
+    const host = u.hostname.toLowerCase();
+    if (host !== 'drive.google.com' && host !== 'drive.usercontent.google.com') return null;
+    const m = /^\/file\/d\/([A-Za-z0-9_-]{10,128})(?:\/|$)/.exec(u.pathname);
+    if (m) return m[1];
+    if (u.pathname === '/open' || u.pathname === '/uc' || u.pathname === '/download') {
+      const id = (u.searchParams.get('id') || '').trim();
+      if (/^[A-Za-z0-9_-]{10,128}$/.test(id)) return id;
+    }
+  } catch {}
+  return null;
+}
 export function safeMessageUrl(value) {
   if (!/^https?:\/\//i.test(value) || /[\s\u0000-\u001f]/.test(value)) return null;
   try { const u = new URL(value); return u.username || u.password ? null : u.href; }
@@ -7,13 +22,18 @@ export function safeMessageUrl(value) {
 export function inlineMarkdown(text, depth = 0) {
   if (depth > 12) return [text];
   const out = []; let cursor = 0;
-  const pattern = /(`+)([^`]*?)\1|(!?)\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^\s)]*))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|~~([^~\n]+)~~/g;
+  const pattern = /(`+)([^`]*?)\1|(!?)\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^\s)]*))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*|~~([^~\n]+)~~|(https?:\/\/drive(?:\.usercontent)?\.google\.com\/(?:file\/d\/[A-Za-z0-9_-]{10,128}(?:\/[^\s)<]*)?|(?:open|uc|download)\?[^\s)<]+))/g;
   for (const m of text.matchAll(pattern)) {
     if (m.index > cursor) out.push(text.slice(cursor, m.index));
     if (m[1]) out.push({tag:'code', children:[m[2]]});
     else if (m[4] !== undefined) {
       const rawUrl = (m[5] !== undefined ? m[5] : m[6] || '').trim();
       out.push({tag:m[3] ? 'image-reference' : 'reference', label:m[4], url:rawUrl, href:safeMessageUrl(rawUrl)});
+    } else if (m[11]) {
+      const rawUrl = m[11].replace(/[.,;!?，。；！？]+$/, '');
+      out.push({tag:'reference', label:'', url:rawUrl, href:safeMessageUrl(rawUrl)});
+      cursor = m.index + rawUrl.length;
+      continue;
     }
     else out.push({tag:m[7] || m[8] ? 'strong' : m[9] ? 'em' : 's', children:inlineMarkdown(m[7] || m[8] || m[9] || m[10], depth + 1)});
     cursor = m.index + m[0].length;

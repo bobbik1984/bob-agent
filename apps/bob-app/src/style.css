@@ -5327,3 +5327,17 @@ svg {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--line));
 }
+
+/* Google Drive instant thumbnail + zero-disk streaming relay card */
+.gdrive-media-card{display:inline-flex;flex-direction:column;width:min(100%,380px);margin:6px 0;border-radius:12px;overflow:hidden;border:1px solid var(--border-color);background:var(--bg-secondary);vertical-align:top}
+.gdrive-thumb-wrap{display:block;width:100%;max-height:240px;overflow:hidden;background:var(--bg-tertiary);border-bottom:1px solid var(--border-color);text-decoration:none}
+.gdrive-thumb-img{display:block;width:100%;max-height:240px;object-fit:cover}
+.gdrive-card-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px}
+.gdrive-card-meta{display:flex;flex-direction:column;min-width:0;gap:2px}
+.gdrive-card-title{font-size:.82rem;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gdrive-card-sub{font-size:.7rem;color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gdrive-card-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.gdrive-card-btn{display:inline-flex;align-items:center;justify-content:center;padding:4px 9px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:.74rem;font-weight:500;text-decoration:none;white-space:nowrap}
+.gdrive-card-btn:hover{border-color:var(--accent-primary);color:var(--accent-primary)}
+.gdrive-card-btn.primary{background:var(--accent-primary);border-color:var(--accent-primary);color:var(--bg-primary)}
+.gdrive-card-btn.primary:hover{opacity:.9;color:var(--bg-primary)}

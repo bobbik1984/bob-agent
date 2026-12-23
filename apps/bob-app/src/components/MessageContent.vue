@@ -2,7 +2,8 @@
 import { defineComponent, h, inject, ref, watch, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import DshArtifactLink from './DshArtifactLink.vue';
-import { parseMessageMarkdown, inlineMarkdown } from '../message-markdown.mjs';
+import { parseMessageMarkdown, inlineMarkdown, extractGdriveFileId } from '../message-markdown.mjs';
+import { getBobNodeSessionToken, isBobNodeRuntime } from '../http-bridge.mjs';
 import {
   extractThinkingAndBody,
   parseMessageSegments,
@@ -104,16 +105,105 @@ export default defineComponent({
 
     onUnmounted(stopTimer);
 
+    function buildGdriveRelayUrls(fileId) {
+      if (!isBrowser || !fileId) return null;
+      const token = getBobNodeSessionToken();
+      let origin = '';
+      if (isBobNodeRuntime()) {
+        origin = window.location.origin;
+      } else {
+        try {
+          const saved = localStorage.getItem('bob_web_host_url') || localStorage.getItem('bob_online_base_url') || '';
+          if (/^https?:\/\//i.test(saved)) origin = saved.replace(/\/+$/, '');
+        } catch {}
+      }
+      if (!origin && isBobNodeRuntime()) origin = '';
+      if (!isBobNodeRuntime() && !origin) return null;
+      const qs = `id=${encodeURIComponent(fileId)}` + (token ? `&token=${encodeURIComponent(token)}` : '');
+      return {
+        thumb: `${origin}/api/gdrive/thumb?${qs}`,
+        stream: `${origin}/api/gdrive/stream?${qs}`,
+        download: `${origin}/api/gdrive/stream?${qs}&download=1`,
+      };
+    }
+
+    function renderGdriveCard(fileId, label, fallbackHref) {
+      const urls = buildGdriveRelayUrls(fileId);
+      if (!urls) {
+        return h(
+          'a',
+          { href: fallbackHref, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' },
+          label || fallbackHref,
+        );
+      }
+      const displayTitle = label && label !== fallbackHref ? label : `Google Drive · ${fileId.slice(0, 8)}`;
+      return h('span', { class: 'gdrive-media-card' }, [
+        h(
+          'a',
+          {
+            class: 'gdrive-thumb-wrap',
+            href: urls.stream,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            title: t('gdrivePreviewOriginal'),
+          },
+          [
+            h('img', {
+              class: 'gdrive-thumb-img',
+              src: urls.thumb,
+              alt: displayTitle,
+              loading: 'lazy',
+              onError: ev => {
+                const wrap = ev?.target?.parentElement;
+                if (wrap) wrap.style.display = 'none';
+              },
+            }),
+          ],
+        ),
+        h('span', { class: 'gdrive-card-bar' }, [
+          h('span', { class: 'gdrive-card-meta' }, [
+            h('span', { class: 'gdrive-card-title', title: displayTitle }, displayTitle),
+            h('span', { class: 'gdrive-card-sub' }, t('gdriveRelaySub')),
+          ]),
+          h('span', { class: 'gdrive-card-actions' }, [
+            h(
+              'a',
+              {
+                class: 'gdrive-card-btn',
+                href: urls.stream,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              },
+              t('gdrivePreviewOriginal'),
+            ),
+            h(
+              'a',
+              {
+                class: 'gdrive-card-btn primary',
+                href: urls.download,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              },
+              t('gdriveDownloadOriginal'),
+            ),
+          ]),
+        ]),
+      ]);
+    }
+
     function renderNode(node) {
       if (typeof node === 'string') return node;
       if (node.tag === 'reference' || node.tag === 'image-reference') {
         const label = node.label || node.url;
-        if (node.href)
+        if (node.href) {
+          const gdriveId = extractGdriveFileId(node.href);
+          if (gdriveId) return renderGdriveCard(gdriveId, node.label || '', node.href);
           return h(
             'a',
             { href: node.href, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' },
             node.tag === 'image-reference' ? t('messageImageLink', { name: label }) : label,
           );
+        }
         if (openFile) return h(DshArtifactLink, { path: node.url, label, messageSequence: props.messageSequence });
         return h('span', { class: 'message-file-reference', title: node.url }, [
           label,
