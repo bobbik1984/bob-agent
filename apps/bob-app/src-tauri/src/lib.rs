@@ -1424,7 +1424,13 @@ pub fn run() {
                 if let Ok(dir) = handle.path().app_data_dir() {
                     tauri::async_runtime::spawn(async move {
                         let _ = std::fs::create_dir_all(&dir);
-                        let _ = direct_llm::sync_local_registry_from_curated_catalog(&handle, &dir).await;
+                        if direct_llm::sync_local_registry_from_curated_catalog(&handle, &dir).await {
+                            let _ = tauri::Emitter::emit(
+                                &handle,
+                                "model-hub-updated",
+                                serde_json::json!({ "source": "curated_catalog" }),
+                            );
+                        }
                     });
                 }
             }

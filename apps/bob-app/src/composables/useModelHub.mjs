@@ -481,13 +481,41 @@ function applyModelHubSnapshot(snap, { preserveRemoteNodes = false } = {}) {
   }
 }
 
-const MODEL_DISCOVER_TTL_MS = 24 * 60 * 60 * 1000;
+const MODEL_DISCOVER_TTL_MS = 15 * 60 * 1000;
 const MODEL_DISCOVER_KEY = 'bob-models-last-discover-at-v2';
 let autoDiscoverTimer = null;
+let unlistenModelHubUpdated = null;
+let modelHubUnmounted = false;
+
+onMounted(() => {
+  if (isBobNodeRuntime() || typeof window === 'undefined' || !window.__TAURI_INTERNALS__) return;
+  import('@tauri-apps/api/event')
+    .then(({ listen }) =>
+      listen('model-hub-updated', () => {
+        if (!modelHubUnmounted) {
+          void loadModelHub({ skipAutoDiscover: true });
+        }
+      }),
+    )
+    .then(unlisten => {
+      if (modelHubUnmounted) {
+        try { unlisten(); } catch {}
+      } else {
+        unlistenModelHubUpdated = unlisten;
+      }
+    })
+    .catch(() => {});
+});
+
 onUnmounted(() => {
+  modelHubUnmounted = true;
   if (autoDiscoverTimer) {
     clearTimeout(autoDiscoverTimer);
     autoDiscoverTimer = null;
+  }
+  if (unlistenModelHubUpdated) {
+    try { unlistenModelHubUpdated(); } catch {}
+    unlistenModelHubUpdated = null;
   }
 });
 
@@ -505,7 +533,7 @@ function maybeAutoDiscoverModels() {
     if (!discoveringModels.value) {
       discoverLatestModels(null).catch(() => {});
     }
-  }, 4000);
+  }, 1500);
 }
 
 async function loadModelHub({ skipAutoDiscover = false } = {}) {

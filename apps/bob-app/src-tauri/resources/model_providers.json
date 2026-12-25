@@ -1,6 +1,6 @@
 {
-  "$schema_version": 5,
-  "last_updated": "2026-12-18",
+  "$schema_version": 6,
+  "last_updated": "2026-12-26",
   "providers": [
     {
       "base_url": "https://api.deepseek.com",
@@ -351,9 +351,9 @@
           "max_tokens": 65536
         },
         {
-          "id": "gemini-4-hydrogen",
-          "name": "Gemini 4 Hydrogen",
-          "label": "Gemini 4 Hydrogen",
+          "id": "gemini-helium",
+          "name": "Gemini Helium",
+          "label": "Gemini Helium",
           "tier": "flash",
           "visible": true,
           "vision": true,
