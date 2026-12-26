@@ -383,6 +383,19 @@ def _seek_digest(f, harness):
         pass
     return fp[:110], ls[:110]
 
+def _is_generic_home_dir(path_str):
+    if not path_str:
+        return True
+    norm = str(path_str).rstrip('/\\')
+    if not norm:
+        return True
+    try:
+        if norm == str(Path.home()).rstrip('/\\'):
+            return True
+    except Exception:
+        pass
+    return bool(re.match(r'^/(?:home|Users)/[^/]+$', norm))
+
 def discover_claude(d, limit=30):
     pr = Path(d) / 'projects' if d else None
     if not pr or not pr.is_dir():
@@ -395,7 +408,7 @@ def discover_claude(d, limit=30):
         for i, o in _iter_jsonl(f, 250):
             if title and cwd and i > 60:
                 break
-            if o.get('cwd') and (not cwd or cwd in ('/home/bobbik', '/home/ubuntu')):
+            if o.get('cwd') and _is_generic_home_dir(cwd):
                 cwd = o['cwd']
             t = o.get('type')
             if t == 'ai-title' and o.get('aiTitle'):
@@ -583,8 +596,8 @@ def discover_codex(d, limit=30):
             continue
         fp, ls = _seek_digest(f, 'codex')
         u_prompt = ut or fp or ''
-        if cwd in ('/home/bobbik', '/home/ubuntu', '') and u_prompt:
-            pm = re.search(r'(/home/(?:bobbik|ubuntu)/[A-Za-z0-9_./-]+)', u_prompt)
+        if _is_generic_home_dir(cwd) and u_prompt:
+            pm = re.search(r'(/(?:home|Users)/[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)', u_prompt)
             if pm:
                 cwd = pm.group(1).rstrip('.,;:)')
         seen_sids.add(sid)
@@ -989,7 +1002,7 @@ def read_session_page(cfg, sid):
             seen_uuids = set()
             skip_ping = False
             for _, o in _iter_jsonl_windowed(m[0]):
-                if o.get('cwd') and (not ws or ws in ('/home/bobbik', '/home/ubuntu')):
+                if o.get('cwd') and _is_generic_home_dir(ws):
                     ws = o['cwd']
                 if o.get('subtype') == 'compact_boundary':
                     compaction_count += 1

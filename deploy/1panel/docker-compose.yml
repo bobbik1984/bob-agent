@@ -1,0 +1,22 @@
+# 1Panel / CasaOS / NAS One-Click Template for Bob Cloud Hub (Zero-Terminal Setup)
+# Deploy and open http://<server-ip>:8787 directly in your phone or desktop browser.
+services:
+  bob-node:
+    image: ${BOB_IMAGE:-ghcr.io/bobbik1984/bob-node:latest}
+    container_name: ${CONTAINER_NAME:-bob-hub}
+    restart: unless-stopped
+    shm_size: "1gb"
+    environment:
+      - BOB_NODE_BIND=0.0.0.0:8787
+      - BOB_NODE_DATA_DIR=/var/lib/bob-node
+      - BOB_NODE_STATIC_DIR=/usr/share/bob-app/dist
+      - BOB_NODE_LABEL=${BOB_NODE_LABEL:-My Bob Hub}
+    volumes:
+      - ./data:/var/lib/bob-node
+    ports:
+      - "${PANEL_APP_PORT_HTTP:-8787}:8787"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/capabilities"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

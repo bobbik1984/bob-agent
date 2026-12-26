@@ -40,6 +40,54 @@ const ruleDraft = reactive({
   promote_to_project: false,
 });
 
+const BLANK_RULE_TEMPLATES = [
+  {
+    id: 'tmpl-event-launch',
+    labelKey: 'htmlGuardTmplEventLaunch',
+    title: '活动页发布前核心检查（脱敏模板）',
+    target_hint: '报名 / 预约区',
+    anchor_text: '预约意向登记',
+    forbidden_text: '暂定日期, TBD, 待确认时间, 周六正式开放',
+    required_text: '预约',
+    customer_quote: '',
+    expires_condition: '收到活动主办方书面确认最终时间后失效',
+  },
+  {
+    id: 'tmpl-corp-redesign',
+    labelKey: 'htmlGuardTmplCorpRedesign',
+    title: '企业官网改版防回退检查（脱敏模板）',
+    target_hint: '联系我们 / 页脚声明',
+    anchor_text: '联系我们',
+    forbidden_text: 'Lorem ipsum, 占位文案, 旧版资费, 2024 版权',
+    required_text: '联系',
+    customer_quote: '',
+    expires_condition: '新一轮品牌口径发布时替换',
+  },
+  {
+    id: 'tmpl-proposal-html',
+    labelKey: 'htmlGuardTmplProposalHtml',
+    title: '客户方案 / 报价 HTML 口径检查（脱敏模板）',
+    target_hint: '报价与交付范围',
+    anchor_text: '交付范围',
+    forbidden_text: '内部草稿, 仅供参考切勿外传, 待补报价, TODO',
+    required_text: '交付',
+    customer_quote: '',
+    expires_condition: '客户签字确认正式合同后归档',
+  },
+];
+
+function applyBlankTemplate(tmpl) {
+  ruleDraft.title = tmpl.title;
+  ruleDraft.target_hint = tmpl.target_hint;
+  ruleDraft.anchor_text = tmpl.anchor_text;
+  ruleDraft.forbidden_text = tmpl.forbidden_text;
+  ruleDraft.required_text = tmpl.required_text;
+  ruleDraft.customer_quote = '';
+  ruleDraft.source_version_id = 'TEMPLATE';
+  ruleDraft.expires_condition = tmpl.expires_condition;
+  ruleDraft.promote_to_project = false;
+}
+
 const canApprove = computed(() => {
   if (!report.value) return false;
   return Boolean(report.value.can_approve) && !report.value.stale_version;
@@ -428,6 +476,17 @@ onMounted(() => {
 
           <details class="rule-draft-box">
             <summary>{{ t('htmlGuardAddRuleSummary') }}</summary>
+            <div class="html-guard-presets" style="margin-top:8px">
+              <button
+                v-for="tmpl in BLANK_RULE_TEMPLATES"
+                :key="tmpl.id"
+                type="button"
+                class="mini-ghost-btn"
+                @click="applyBlankTemplate(tmpl)"
+              >
+                {{ t(tmpl.labelKey) }}
+              </button>
+            </div>
             <div class="rule-draft-grid">
               <input v-model="ruleDraft.title" type="text" class="html-guard-input" :placeholder="t('htmlGuardRuleTitlePh')" />
               <input v-model="ruleDraft.anchor_text" type="text" class="html-guard-input" :placeholder="t('htmlGuardRuleAnchorPh')" />

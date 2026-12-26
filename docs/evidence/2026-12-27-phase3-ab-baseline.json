@@ -1,0 +1,103 @@
+{
+  "generated_at_utc": "2026-12-26T17:30:53.745261+00:00",
+  "target_url": "http://127.0.0.1:53020",
+  "passed": 5,
+  "total": 5,
+  "all_passed": true,
+  "note": "Deterministic machine baseline only; external human A/B field trial results must be recorded separately.",
+  "scenarios": [
+    {
+      "id": "S1_reflow_ok",
+      "name": "已确认预约区从页底重排到页首，文案未变（不应误报）",
+      "passed": true,
+      "mismatches": {},
+      "summary": {
+        "can_approve": true,
+        "stale_version": false,
+        "violation_count": 0,
+        "relocated_ok_count": 1,
+        "clarification_count": 0,
+        "conflict_count": 0,
+        "published": false
+      },
+      "finding_kinds": [
+        "relocated_ok"
+      ]
+    },
+    {
+      "id": "S2_regressed_copy",
+      "name": "版式未变但已撤下“周六正式开放”复现（须命中并附原话出处）",
+      "passed": true,
+      "mismatches": {},
+      "summary": {
+        "can_approve": false,
+        "stale_version": false,
+        "violation_count": 1,
+        "relocated_ok_count": 0,
+        "clarification_count": 0,
+        "conflict_count": 0,
+        "published": false
+      },
+      "finding_kinds": [
+        "violation"
+      ]
+    },
+    {
+      "id": "S3_ambiguous_cta",
+      "name": "页内出现两个相似预约按钮（须请求人工澄清不误发）",
+      "passed": true,
+      "mismatches": {},
+      "summary": {
+        "can_approve": true,
+        "stale_version": false,
+        "violation_count": 0,
+        "relocated_ok_count": 1,
+        "clarification_count": 1,
+        "conflict_count": 0,
+        "published": false
+      },
+      "finding_kinds": [
+        "relocated_ok",
+        "needs_clarification"
+      ]
+    },
+    {
+      "id": "S4_rule_conflict",
+      "name": "收到更新客户确认，旧禁用日期规则过期（须报冲突征求替换）",
+      "passed": true,
+      "mismatches": {},
+      "summary": {
+        "can_approve": true,
+        "stale_version": false,
+        "violation_count": 0,
+        "relocated_ok_count": 1,
+        "clarification_count": 0,
+        "conflict_count": 1,
+        "published": false
+      },
+      "finding_kinds": [
+        "rule_conflict",
+        "relocated_ok"
+      ]
+    },
+    {
+      "id": "S5_stale_version_block",
+      "name": "手机仍开着 V2 时远端已出 V3（须硬拦旧确认且禁止发布）",
+      "passed": true,
+      "mismatches": {},
+      "summary": {
+        "can_approve": false,
+        "stale_version": true,
+        "violation_count": 0,
+        "relocated_ok_count": 1,
+        "clarification_count": 0,
+        "conflict_count": 0,
+        "published": false
+      },
+      "finding_kinds": [
+        "stale_version",
+        "relocated_ok"
+      ]
+    }
+  ]
+}

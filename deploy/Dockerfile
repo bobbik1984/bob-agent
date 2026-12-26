@@ -23,7 +23,6 @@ RUN cargo build --release -p bob-node
 # Stage 3: Minimal Production Runtime Image (Debian + Chromium headless + bob-node, Zero Node.js)
 FROM debian:bookworm-slim AS runtime
 
-# Install CA certificates, curl for healthchecks, CJK/Emoji/Liberation fonts, and Chromium for bob-browser engine
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     chromium \
@@ -35,7 +34,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
-# Create non-root bob user and secure private state directories (0700 per AEAD vault & Chromium isolation)
 RUN groupadd -g 10001 bob && \
     useradd -u 10001 -g bob -m -s /bin/bash bob && \
     mkdir -p /var/lib/bob-node/browser_profile /data/browser_profile /usr/share/bob-app/dist && \
@@ -43,17 +41,13 @@ RUN groupadd -g 10001 bob && \
     chmod 700 /var/lib/bob-node /var/lib/bob-node/browser_profile && \
     chmod 700 /data /data/browser_profile
 
-# Copy compiled Rust server binary
 COPY --from=rust-builder /build/target/release/bob-node /usr/local/bin/bob-node
-
-# Copy compiled frontend SPA
 COPY --from=frontend-builder /build/apps/bob-app/dist /usr/share/bob-app/dist
 
-# Default runtime configuration
-ENV LANG=C.UTF-8
-ENV BOB_CHROMIUM_BIN=/usr/bin/chromium
-ENV CHROME_BIN=/usr/bin/chromium
-ENV BOB_NODE_BIND=0.0.0.0:8787 \
+ENV LANG=C.UTF-8 \
+    BOB_CHROMIUM_BIN=/usr/bin/chromium \
+    CHROME_BIN=/usr/bin/chromium \
+    BOB_NODE_BIND=0.0.0.0:8787 \
     BOB_NODE_DATA_DIR=/var/lib/bob-node \
     BOB_NODE_STATIC_DIR=/usr/share/bob-app/dist
 

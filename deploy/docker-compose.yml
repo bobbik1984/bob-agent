@@ -1,3 +1,5 @@
+# Zero-terminal default: run `docker compose up -d` and open http://<your-host>:8787 in any browser.
+# Optional custom domain + automatic HTTPS: run `BOB_PUBLIC_DOMAIN=bob.yourdomain.com docker compose --profile domain up -d`.
 services:
   bob-node:
     build:
@@ -6,23 +8,22 @@ services:
     image: bob-node:latest
     container_name: bob-node
     restart: unless-stopped
-    shm_size: '1gb'
+    shm_size: "1gb"
     environment:
       - BOB_NODE_BIND=0.0.0.0:8787
       - BOB_NODE_DATA_DIR=/var/lib/bob-node
       - BOB_NODE_STATIC_DIR=/usr/share/bob-app/dist
-      - BOB_NODE_PUBLIC_URL=https://${BOB_PUBLIC_DOMAIN:-bob.example.com}
-      - BOB_NODE_LABEL=${BOB_NODE_LABEL:-Cloud Node}
+      - BOB_NODE_PUBLIC_URL=${BOB_NODE_PUBLIC_URL:-http://127.0.0.1:8787}
+      - BOB_NODE_LABEL=${BOB_NODE_LABEL:-Cloud Hub}
     volumes:
       - bob_data:/var/lib/bob-node
-    expose:
-      - "8787"
     ports:
-      - "${BOB_BIND_ADDR:-127.0.0.1:8787}:8787"
+      - "${BOB_BIND_ADDR:-0.0.0.0:8787}:8787"
     networks:
       - bob_net
 
   caddy:
+    profiles: ["domain"]
     image: caddy:2.9-alpine
     container_name: bob-caddy
     restart: unless-stopped

@@ -1,0 +1,32 @@
+{
+  "desensitized": false,
+  "exported_at": 1798306253737,
+  "markdown": "# Delivery Review Rules · ab-trial-qian\n\n## 1. 未确认开放日期须改为预约登记 [project · ENABLED]\n- Target: `预约登记`\n- Confirmed Copy: `开放日 · 预约意向登记`\n- Forbidden Regressions: `周六正式开放`, `周六 10:00`, `周日 10:00 · 正式开放`\n- Required Copy: `预约意向登记`\n- Customer Quote: > 周六只是暂定，消防验收后再确认。\n- Source Version: `V2`\n- Expires When: 消防验收通过并收到场地方正式确认后失效\n\n",
+  "project_id": "ab-trial-qian",
+  "rules": [
+    {
+      "anchor_text": "开放日 · 预约意向登记",
+      "confirmed_at": 1766700000000,
+      "customer_quote": "周六只是暂定，消防验收后再确认。",
+      "enabled": true,
+      "expires_condition": "消防验收通过并收到场地方正式确认后失效",
+      "forbidden_phrases": [
+        "周六正式开放",
+        "周六 10:00",
+        "周日 10:00 · 正式开放"
+      ],
+      "id": "rule-open-day-date",
+      "project_id": "ab-trial-qian",
+      "required_phrases": [
+        "预约意向登记"
+      ],
+      "scope": "project",
+      "source_version_id": "V2",
+      "target_hint": "预约登记",
+      "task_id": "task-open-day",
+      "title": "未确认开放日期须改为预约登记",
+      "updated_at": 1798306253735
+    }
+  ],
+  "schema": "bob.review-rules/v1"
+}
