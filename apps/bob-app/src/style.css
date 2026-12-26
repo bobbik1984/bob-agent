@@ -5397,3 +5397,9 @@ svg {
 .discover-feedback-banner.tone-success{border-color:color-mix(in srgb,var(--color-success) 45%,var(--border-color));background:var(--success-soft);color:var(--success-text)}
 .discover-feedback-banner.tone-warn{border-color:color-mix(in srgb,var(--color-warning) 45%,var(--border-color));background:var(--warning-soft);color:var(--warning-text)}
 .discover-feedback-banner.tone-info{border-color:color-mix(in srgb,var(--accent-primary) 35%,var(--border-color));background:var(--accent-soft);color:var(--text-primary)}
+.ux1-receipt-points{margin:4px 0 6px;padding-left:16px;font-size:.74rem;line-height:1.45;color:var(--text-secondary)}
+.ux1-receipt-points li{margin:2px 0}
+.dsh-pending-approval-actions.is-decision-options{flex-wrap:wrap;gap:6px}
+.dsh-pending-approval-actions.is-decision-options .is-recommended{outline:1.5px solid var(--accent-primary);outline-offset:1px}
+.dsh-decision-custom-row{display:flex;align-items:center;gap:6px;margin-top:8px}
+.dsh-decision-custom-input{flex:1;min-width:0;height:30px;padding:0 9px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:.78rem}

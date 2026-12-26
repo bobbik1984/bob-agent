@@ -24,7 +24,7 @@
   - `[x]` `WP-H1.3`（代码与网关路由）：已完成断网本地 `remote-home-outbox.mjs` 缓存与重连/手动 FIFO 幂等上送，以及 VPS2 Caddy `/api/jarvis/v1/*` Bearer 放行规则与线上 `401` 探活验证；
   - `[/]` `WP-H1` 收尾门禁：VPS2 `bob-online`（`c76355f` 已上线，`MainPID 4137960`）与签名 APK（`57ccf09`，`dist-release/Bob-1.0.2-57ccf09.apk` / GitHub Release `v1.0.2-57ccf09`）已发布，剩余 **Android 真机端到端验收**。
 - [/] **`BP4-06` 外部独立 CLI 实时旁观与多工具全事件故障矩阵**：补齐独立 `Claude` / `AGY` / `Codex TUI` 外部进程实时订阅（须确认官方持久接口，禁提取凭据/刮屏）、`DSH` 待问答交互全链路、`Codex` 缺轮次 `unknown` 权威核对与整机掉电故障恢复矩阵（详见 [CURRENT_STAGE §2.2](docs/CURRENT_STAGE.md)）。
-- [ ] **统一决策卡闭环（Codex `requestUserInput` + Claude `AskUserQuestion` + DSH 提问）**：在 `crates/bob-runtime/src/agy_index_probe.py` 补齐 `codex app-server` 的 `item/tool/requestUserInput` 协议捕获、答案回传（`answers`）及新建会话首轮交互放行；在 `bob-online` / APK 前端统一收口为面向常人的「待你拍板」决策卡（问题 + 推荐项 + 点击直选/自由补充），隐藏底层技术协议，并联动侧栏待决策标记与 Web Push 通知。
+- [/] **统一决策卡闭环（Codex `requestUserInput` + Claude `AskUserQuestion` + DSH 提问）**：已完成 `crates/bob-runtime/src/agy_index_probe.py` 对 `codex app-server` `item/tool/requestUserInput` 与新建会话首轮放行的捕获与 `answers` 回传（含 `custom:` 自由补充答案及 `test_codex_user_input.py` 单测通过），并在 `DshSessions.vue` 将多选项与自定义补充收口至悬浮决策卡；剩余：在真实运行中的 Codex 远端会话里触发 `requestUserInput` 并联动手机 Web Push 实机复测。
 - [/] **`BP4-07-TP4` 工具启停策略扩展验证与单节点工具限制**：真实审批等待中途停用工具、长任务取消确认、离线节点断网恢复同步与移动端设置开关；跟踪处理 `VPS3` AGY `1.5.10` ACP 实景验证 / `DSH` 服务接线 / `VPS2` Pi 模型配置与远端无效目录错误穿透。
 - [ ] **`X1T` Claude 官方 `statusLine` `rate_limits` 真实持续显示**：等待并验收真实 `rate_limits` 回调写入持续额度菜单。
 - [/] **`BP4-01/02/03` 跨设备工作区交接与成果渲染补全**：真实跨节点文件/dirty 素材交接与跨实例关联同步；`Codex`/`Claude`/`AGY` 原会话文件链接映射与隔离网页/复杂 PDF/Office（Office 依赖暂缓）实际渲染及不可变 `ArtifactVersion` 历史快照。
@@ -36,9 +36,7 @@
 ## 三、个人事务、收集箱（`BOB-D-014`）与多参谋长外部消费端
 
 - [/] **单一收集箱与每日幕僚长分拣 Step 4 闭环（`BOB-D-014`）**：落地每日定时分拣触发、确认后自动写入常驻/PC 项目 `todo.md`（离线 PC 显示 `Waiting for PC`）、知识笔记「展开这个想法」一键进对话，以及旧 Dashboard `#inbox` 重定向；待确认 4 项默认值（`21:00` 合并未处理 / V1 100% 人工确认 / 先文字图片后语音 / 旧入口保留 30 天）。
-- [ ] **零摩擦「随手一甩」智能归类（链接 / 想法 / 待办免手动分类）**：在主对话与速记统一入口下，用户无需手动点击「待办」按钮或加前缀——直接发送任意链接（新闻、微信公众号、YouTube、GitHub 等）或口语短句（想法、提醒、开发灵感、待办），Bob 自动识别意图并按「把握 × 猜错代价」静默直落：
-  - 链接类：后台自动抓取标题/来源/正文或视频字幕，生成极简 Triage 简报（核心要点 + 值得深看/跳过建议 + 关联项目），并按语义自动归入「稍后看/知识归档」「对应项目开发灵感」或「项目待办」（用户确认留存后增量写入知识库）；
-  - 待办/灵感类：高把握可逆条目直接落盘至「今天待办/日程」或「对应项目灵感池」，仅在底部显示轻量回执条（支持一键「改去向 / 撤销」），模糊项才轻声确认，且绝不误劫持普通闲聊与问答。
+- [/] **零摩擦「随手一甩」智能归类（链接 / 想法 / 待办免手动分类）**：已完成主对话无前缀实时分流（`quick-todo-parser.mjs::classifyUniversalDrop` + `usePersonalOps.mjs` + `useChatSession.mjs` + `PrimaryChatPane.vue` 轻回执条支持「转待办 / 转灵感 / 写入知识 / 改为对话 / 撤销」且不误劫持普通提问）、纯 Rust 多源链接解析与 Quick Triage RPC（`crates/bob-node/src/link_triage.rs` 支持 YouTube oEmbed、微信公众号防抓降级、GitHub 与通用网页 + Flash LLM 增强，附单测全绿）；剩余：真机/浏览器粘贴真实微信公众号与 YouTube 链接联调复测及手机系统分享直传。
 - [/] **外部 Bot（`grok_bot` / `meta_muse`）消费端全闭环验收（`BOB-D-017`）**：消费端真实接入验证语义待办修改及 `bob_briefing`/`bob_order_submit`/`bob_orders` 派单回执、配对手机端读回，以及后续按需评估账号管理 UI 与待办完成/删除接口（严禁开放节点执行）。
 - [ ] **跨端体验补齐项（`RV-13` / `RV-14` / `RV-15` / `RV-19` / `RV-21` / `XP-02`）**：闪念项目选择搜索框、`capture_media` 原图跨 Home 同步、Windows Toast / Android 到期提醒通知、`conversations`/`messages` FTS5 全文检索与对话内拍照传附件、`App.vue` 宽屏持续模块化，以及用纯 Rust `rustls` 客户端替换桌面端 `curl` 子进程。
 
@@ -88,8 +86,8 @@
 > 来源：结合三档辩论与代码核对收敛的聚焦方案，详见 [product-positioning-and-gtm-study.md](docs/wiki/product-positioning-and-gtm-study.md)。首月先验证「跨 Agent 网页返修复验」核心假设，暂缓扩大远程控制、多平台云市场铺设与泛用长期记忆。
 
 - [/] **版本验收契约闭环与单稿防造假修复**：修复 `WorkView.vue` 单稿捏造重复 `V1/V2`、`ArtifactRevisionReview.vue` 看旧稿误批新稿、`useOnlineWorkNode.mjs` / `kernel-bridge.mjs` / `direct_llm.rs` / `bob-node` 透传丢失 `versionId`/`verdict`/`note`/`annotations` 及字段名不匹配问题；后端硬拒绝缺失 `verdict`（`400`）与过期版本（`409 STALE_VERSION_MISMATCH`）并返回 `published: false` 验收回执（剩余：真实客户端/服务端对客 HTML 联调复测）。
-- [ ] **首月 MVP · 单页 HTML 跨 Agent 返修复验闭环**：支持导入或绑定单张脱敏 HTML 页、客户原话与旧版截图/区域标记；跑通 5 类核心场景实测——① 已确认区重排移位不误报、② 已撤下旧文案复现告警并附原话出处、③ 页内出现多个相似目标时请求人工点选不误发、④ 收到更新的客户确认时提示新旧规则冲突并征求是否替换、⑤ 旧标签页 V2 与新生成 V3 并存时禁止旧确认自动跟到 V3 或触发对外发布；严格区分“验收此版”与“发布授权”。
-- [ ] **项目级已确认规则（个人判例）结构化管理与可导出契约**：每条规则带项目、适用对象、出处、最后确认时间与失效条件；默认仅当前任务生效，跨任务沿用需人工勾选确认；支持编辑、禁用、删除与标准格式导出（允许竞品工具同等读取，不以数据锁定充当壁垒）。
+- [/] **首月 MVP · 单页 HTML 跨 Agent 返修复验闭环**：已完成纯 Rust 跨 Agent HTML 语义复验引擎（`crates/bob-node/src/html_review_guard.rs`）与前端沙箱预览工作台（`HtmlDeliveryReviewPanel.vue` 挂载于 `WorkView.vue`），已通过 5 类核心边界场景自动化单测——① 已确认区重排移位不误报（`relocated_ok`）、② 已撤下旧文案复现告警并附原话出处（`violation`）、③ 页内多个相似控件请求人工点选澄清（`needs_clarification`）、④ 新旧客户确认冲突提示（`rule_conflict`）、⑤ 旧标签页 V2 与 V3 并存禁止误批且严格区分验收与发布（`published: false`）；剩余：带真实客户脱敏页面完成端到端交互试用。
+- [/] **项目级已确认规则（个人判例）结构化管理与可导出契约**：已完成按项目持久化规则库（`data/review_rules/<project>.json` + `app_html_review_rule_*` 6 项 RPC），强制默认仅当前任务生效、推广至项目须显式勾选确认，支持启用/停用/删除及一键导出完整 JSON（`bob.review-rules/v1`）/ Markdown 与脱敏空白模板；剩余：与竞品对照试验中验证外部工具读取导出规则的一致性。
 - [ ] **60 秒真实流程演示与 4 周配对对照试验（5–10 名对客开发者/工作室主理人）**：仅用已跑通真实路径录屏（交互样稿须显式标明原型）；以完全相同的可导出旧记录交叉对照 Bob 与原工具（含 Agentation / BugHerd 等审稿工具），分项统计定位准确率、漏验、误报、人工纠正次数、净省时（单列安装/配置/交接/等授权耗时）及二次任务主动复用率；按改判条件（定位与纠正持平即放弃定位优势假设；未省时且回流原工具即暂停扩接入）决策。
 - [ ] **对外口径清洗、品牌检索核查与开源发版前置（`BP6`）**：撤下未经对照实测的竞品倍率/崩溃率及绝对化宣传词；核查 `IBM Bob` 同名冲突并定案主品牌名 + 副标题；透明公布本机留存、外发目的地、关闭与删除方式；完成许可评估（Apache-2.0 / MIT / AGPL）。
 - [ ] **暂缓扩张项（待首月复验达标后再启）**：多平台云市场一键铺设（1Panel / Zeabur / Railway）、OpenClaw 2C2G/4G 共存实测教程、更大范围远程控制与泛用长期记忆扩张。

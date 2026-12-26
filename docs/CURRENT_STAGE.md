@@ -80,6 +80,17 @@
 
 **回滚与退出**　停用文件入口和相关写入，保持普通收集箱可用。按操作记录逐笔核对，不用旧库覆盖当前数据。验收和两周试用证据分别登记。试用记录每批打断次数、修正比例、查找耗时、错版及误传情况。未取得证据前不进入外部存储阶段。
 
+### 2.7 本体高频体验打磨与首月 HTML 返修复验 MVP（2026-12-27）
+
+> 依据 [产品聚焦定位与首月验证策略](wiki/product-positioning-and-gtm-study.md) 与四阶段推进路线，**Phase 1（本体高频摩擦清零）** 与 **Phase 2（单页 HTML 返修复验 MVP + 可导出判例规则库）** 的核心工程实现与自动化回归已于 2026-12-27 落地，进入真机/线上实测及 Phase 3 外部配对对照验证：
+
+| 阶段 | 已交付工程能力 | 自动化验证 | 剩余实测 / 人工门禁 |
+| --- | --- | --- | --- |
+| **Phase 1a · 无前缀随手一甩** | `quick-todo-parser.mjs::classifyUniversalDrop` + `usePersonalOps.mjs` + `useChatSession.mjs` + `PrimaryChatPane.vue`：主对话直接发自然语言待办/灵感无需点「待办」或加前缀，底部回执条支持「转待办 / 转灵感 / 写入知识 / 改为对话 / 撤销」，严守不劫持普通提问 | `universal-drop-triage.test.mjs` 全绿 | 真实日常对话连续使用 3 天核查误判率 |
+| **Phase 1b · 多源链接自动速筛** | `crates/bob-node/src/link_triage.rs`（`app_link_triage` 锁外 I/O）：支持 YouTube oEmbed + 时长、微信公众号防抓降级（诚实报 `blocked` 不编造）、GitHub 与通用网页正文抽取 + Flash LLM 增强，自动落盘并展示 Quick Triage 要点 | `link_triage::tests` 全绿 | 真实公网微信文章与 YouTube 链接联调复测 |
+| **Phase 1c · 统一决策卡闭环** | `crates/bob-runtime/src/agy_index_probe.py` 补齐 Codex `item/tool/requestUserInput` 捕获、新建会话首轮放行、`answers` 与 `custom:` 自由补充回传；`DshSessions.vue` 悬浮卡展示完整选项、推荐项标亮与自由补充输入框 | `test_codex_user_input.py` 全绿 + `py_compile` 通过 | 真实 Codex 会话触发 `requestUserInput` 联动推送复测 |
+| **Phase 2 · 版本验收契约 + HTML 返修复验台** | `d50184f` 修通单稿防造假 V1/V2、看旧稿禁批及 `409 STALE_VERSION_MISMATCH` / `published: false` 回执；新增 `crates/bob-node/src/html_review_guard.rs`（5 类边界场景检查 + 可导出 JSON/Markdown 规则库，默认仅当前任务生效）与 `HtmlDeliveryReviewPanel.vue`（沙箱双栏预览 + 4 组一键示例 + 自定义上传） | `html_review_guard::tests` + `artifact-review-contract.test.mjs` + `bob_node_rpc_and_client_v1_end_to_end_closed_loop` + `ia-and-orphan-gate` 全绿 | 进入 **Phase 3**：录 60 秒真实演示、招募 5–10 名对客开发者/工作室主理人开展 4 周同数据对照试验 |
+
 ---
 
 ## 3. 后续系统性进化波次（`WP-UX1` → `BOB-D-016`：`WP-E2` → `WP-E3` → `WP-E4`）

@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { parseNaturalTodo } from '../quick-todo-parser.mjs';
+import { classifyUniversalDrop, parseNaturalTodo } from '../quick-todo-parser.mjs';
 
 export function usePersonalOps(ctx) {
   const {
@@ -114,6 +114,19 @@ function dismissQuickTodoReceipt() {
   quickTodoReceipt.value = null;
 }
 
+function scheduleReceiptAutoDismiss(ms = 18000) {
+  if (quickTodoReceiptTimer) clearTimeout(quickTodoReceiptTimer);
+  if (typeof setTimeout === 'function') {
+    quickTodoReceiptTimer = setTimeout(() => {
+      quickTodoReceipt.value = null;
+      quickTodoReceiptTimer = null;
+    }, ms);
+    if (typeof quickTodoReceiptTimer?.unref === 'function') {
+      quickTodoReceiptTimer.unref();
+    }
+  }
+}
+
 async function captureQuickTodo(rawText) {
   const parsed = parseNaturalTodo(rawText, {
     now: new Date(),
@@ -138,21 +151,183 @@ async function captureQuickTodo(rawText) {
       personalFault.value = res?.error || 'SCHEDULE_CREATE_FAILED';
       return res || { ok: false, error: 'SCHEDULE_CREATE_FAILED' };
     }
-    if (quickTodoReceiptTimer) clearTimeout(quickTodoReceiptTimer);
     quickTodoReceipt.value = {
       id,
+      captureType: 'todo',
       title: parsed.title,
       dateLabel: parsed.dateLabel,
+      projectId: parsed.projectId,
       projectTitle: parsed.projectTitle,
       rawText: parsed.rawText,
     };
-    if (typeof setTimeout === 'function') {
-      quickTodoReceiptTimer = setTimeout(() => {
-        quickTodoReceipt.value = null;
-        quickTodoReceiptTimer = null;
-      }, 12000);
+    scheduleReceiptAutoDismiss(15000);
+    return { ok: true, id, captureType: 'todo', parsed };
+  } finally {
+    quickTodoBusy.value = false;
+  }
+}
+
+async function captureUniversalDrop(rawText, preClassified = null) {
+  const projects = ctx.catalog?.value?.projects || ctx.projectList?.value || [];
+  const classified =
+    preClassified ||
+    classifyUniversalDrop(rawText, {
+      now: new Date(),
+      projects,
+    });
+  if (!classified || classified.intent === 'chat') {
+    return { ok: false, intent: 'chat' };
+  }
+  if (classified.intent === 'todo') {
+    return captureQuickTodo(classified.todo?.rawText || rawText);
+  }
+  if (quickTodoBusy.value) return { ok: false, error: 'BUSY' };
+  quickTodoBusy.value = true;
+  try {
+    if (classified.intent === 'idea') {
+      const id = `spark-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const content = classified.projectTitle
+        ? `[${classified.projectTitle}] ${classified.body}`
+        : classified.body;
+      if (available && kernelBridge?.inboxCapture) {
+        await kernelBridge.inboxCapture({ id, content });
+        if (classified.projectId && kernelBridge.inboxTriageSet) {
+          await kernelBridge
+            .inboxTriageSet({
+              captureId: id,
+              destination: 'note',
+              projectId: classified.projectId,
+            })
+            .catch(() => null);
+        }
+        await ctx.inbox?.loadInbox?.().catch(() => null);
+      }
+      quickTodoReceipt.value = {
+        id,
+        captureType: 'idea',
+        title: classified.title,
+        body: classified.body,
+        dateLabel: null,
+        projectId: classified.projectId,
+        projectTitle: classified.projectTitle,
+        rawText: classified.rawText,
+      };
+      scheduleReceiptAutoDismiss(16000);
+      return { ok: true, id, captureType: 'idea', classified };
     }
-    return { ok: true, id, parsed };
+
+    if (classified.intent === 'link') {
+      const pendingId = `spark-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      quickTodoReceipt.value = {
+        id: pendingId,
+        captureType: 'link',
+        loading: true,
+        title: classified.note || classified.url,
+        url: classified.url,
+        projectId: classified.projectId,
+        projectTitle: classified.projectTitle,
+        rawText: classified.rawText,
+      };
+      let triage = null;
+      if (available && typeof kernelBridge?.linkTriage === 'function') {
+        triage = await kernelBridge
+          .linkTriage({
+            url: classified.url,
+            note: classified.note || '',
+            projects: projects.map(p => ({ id: p.id, title: p.title })),
+          })
+          .catch(() => null);
+      }
+      const title = triage?.title || classified.note || classified.url;
+      const suggestedKind = triage?.suggested_kind || classified.suggestedKind || 'read_later';
+      const projectId = triage?.suggested_project_id || classified.projectId || null;
+      const projectTitle = triage?.suggested_project_title || classified.projectTitle || null;
+      const summary = triage?.summary || classified.note || classified.url;
+      const keyPoints = Array.isArray(triage?.key_points) ? triage.key_points : [];
+      const recommendation = triage?.recommendation || 'read';
+      const sourceType = triage?.source_type || 'article';
+      const durationLabel = triage?.duration_label || null;
+
+      if (suggestedKind === 'todo') {
+        const schedId = `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const todoTitle = classified.note ? `${classified.note} (${title})` : title;
+        const res = await handleCreateSchedule({
+          id: schedId,
+          projectId,
+          title: todoTitle.slice(0, 120),
+          kind: 'todo',
+          startAt: null,
+          endAt: null,
+          timing: {},
+          notes: `${classified.url}\n${summary}`,
+        });
+        if (!res?.ok) {
+          dismissQuickTodoReceipt();
+          return res || { ok: false, error: 'SCHEDULE_CREATE_FAILED' };
+        }
+        quickTodoReceipt.value = {
+          id: schedId,
+          captureType: 'link',
+          storedAs: 'todo',
+          loading: false,
+          title,
+          url: classified.url,
+          summary,
+          keyPoints,
+          recommendation,
+          sourceType,
+          durationLabel,
+          projectId,
+          projectTitle,
+          rawText: classified.rawText,
+        };
+        scheduleReceiptAutoDismiss(25000);
+        return { ok: true, id: schedId, captureType: 'link', storedAs: 'todo', triage };
+      }
+
+      const contentLines = [
+        `${title}`,
+        classified.url,
+        ...(classified.note ? [`附注：${classified.note}`] : []),
+        ...(keyPoints.length ? keyPoints.map(pt => `- ${pt}`) : []),
+      ];
+      if (available && kernelBridge?.inboxCapture) {
+        await kernelBridge.inboxCapture({
+          id: pendingId,
+          content: contentLines.join('\n'),
+        });
+        if (projectId && kernelBridge.inboxTriageSet) {
+          await kernelBridge
+            .inboxTriageSet({
+              captureId: pendingId,
+              destination: suggestedKind === 'idea' ? 'note' : 'keep',
+              projectId,
+            })
+            .catch(() => null);
+        }
+        await ctx.inbox?.loadInbox?.().catch(() => null);
+      }
+      quickTodoReceipt.value = {
+        id: pendingId,
+        captureType: 'link',
+        storedAs: suggestedKind === 'idea' ? 'idea' : 'read_later',
+        loading: false,
+        title,
+        url: classified.url,
+        summary,
+        keyPoints,
+        recommendation,
+        sourceType,
+        durationLabel,
+        projectId,
+        projectTitle,
+        rawText: classified.rawText,
+      };
+      scheduleReceiptAutoDismiss(25000);
+      return { ok: true, id: pendingId, captureType: 'link', storedAs: suggestedKind, triage };
+    }
+
+    return { ok: false, intent: 'chat' };
   } finally {
     quickTodoBusy.value = false;
   }
@@ -161,12 +336,124 @@ async function captureQuickTodo(rawText) {
 async function undoQuickTodo() {
   const receipt = quickTodoReceipt.value;
   if (!receipt?.id) return null;
-  const deleted = await handleDeleteSchedule(receipt.id);
-  if (deleted) {
-    dismissQuickTodoReceipt();
-    return receipt.rawText;
+  const storedAs = receipt.storedAs || receipt.captureType || 'todo';
+  if (storedAs === 'todo') {
+    const deleted = await handleDeleteSchedule(receipt.id);
+    if (deleted) {
+      dismissQuickTodoReceipt();
+      return receipt.rawText;
+    }
+    return null;
   }
-  return null;
+  if (available && kernelBridge?.inboxTriageSet) {
+    await kernelBridge
+      .inboxTriageSet({
+        captureId: receipt.id,
+        destination: 'merged',
+        customLabel: 'undone',
+      })
+      .catch(() => null);
+    await ctx.inbox?.loadInbox?.().catch(() => null);
+  }
+  dismissQuickTodoReceipt();
+  return receipt.rawText;
+}
+
+async function reclassifyQuickCapture(targetKind) {
+  const receipt = quickTodoReceipt.value;
+  if (!receipt?.id || quickTodoBusy.value) return false;
+  const currentStored = receipt.storedAs || receipt.captureType || 'todo';
+  if (targetKind === currentStored) return true;
+  quickTodoBusy.value = true;
+  try {
+    if (targetKind === 'todo') {
+      const schedId = `sched-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const res = await handleCreateSchedule({
+        id: schedId,
+        projectId: receipt.projectId || null,
+        title: receipt.title,
+        kind: 'todo',
+        startAt: null,
+        endAt: null,
+        timing: {},
+        notes: receipt.url ? `${receipt.url}\n${receipt.summary || ''}` : receipt.body || '',
+      });
+      if (!res?.ok) return false;
+      if (currentStored !== 'todo' && available && kernelBridge?.inboxTriageSet) {
+        await kernelBridge
+          .inboxTriageSet({ captureId: receipt.id, destination: 'todo', projectId: receipt.projectId || null })
+          .catch(() => null);
+      }
+      quickTodoReceipt.value = {
+        ...receipt,
+        id: schedId,
+        captureType: receipt.captureType === 'link' ? 'link' : 'todo',
+        storedAs: 'todo',
+      };
+      scheduleReceiptAutoDismiss(18000);
+      return true;
+    }
+    if (targetKind === 'idea') {
+      const sparkId = `spark-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      if (currentStored === 'todo') {
+        await handleDeleteSchedule(receipt.id).catch(() => null);
+      }
+      if (available && kernelBridge?.inboxCapture) {
+        const content = receipt.url
+          ? `${receipt.title}\n${receipt.url}\n${receipt.summary || ''}`
+          : receipt.projectTitle
+            ? `[${receipt.projectTitle}] ${receipt.title}`
+            : receipt.title;
+        await kernelBridge.inboxCapture({ id: sparkId, content });
+        if (receipt.projectId && kernelBridge.inboxTriageSet) {
+          await kernelBridge
+            .inboxTriageSet({ captureId: sparkId, destination: 'note', projectId: receipt.projectId })
+            .catch(() => null);
+        }
+        await ctx.inbox?.loadInbox?.().catch(() => null);
+      }
+      quickTodoReceipt.value = {
+        ...receipt,
+        id: sparkId,
+        captureType: receipt.captureType === 'link' ? 'link' : 'idea',
+        storedAs: 'idea',
+      };
+      scheduleReceiptAutoDismiss(18000);
+      return true;
+    }
+    return false;
+  } finally {
+    quickTodoBusy.value = false;
+  }
+}
+
+async function saveQuickLinkToKnowledge() {
+  const receipt = quickTodoReceipt.value;
+  if (!receipt || quickTodoBusy.value) return false;
+  quickTodoBusy.value = true;
+  try {
+    const lines = [
+      receipt.url ? `- 来源：${receipt.url}` : '',
+      receipt.sourceType ? `- 类型：${receipt.sourceType}` : '',
+      receipt.recommendation ? `- 建议：${receipt.recommendation}` : '',
+      '',
+      receipt.summary || '',
+      '',
+      ...(Array.isArray(receipt.keyPoints) ? receipt.keyPoints.map(pt => `- ${pt}`) : []),
+    ].filter(Boolean);
+    await handleSaveNote({
+      id: `note-link-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      projectId: receipt.projectId || null,
+      title: receipt.title,
+      bodyMarkdown: lines.join('\n'),
+      tags: ['link-triage', receipt.sourceType || 'article'].filter(Boolean),
+    });
+    quickTodoReceipt.value = { ...receipt, savedToKnowledge: true };
+    scheduleReceiptAutoDismiss(12000);
+    return true;
+  } finally {
+    quickTodoBusy.value = false;
+  }
 }
 
 async function handleCreateProjectTodo({ projectId, title }) {
@@ -561,7 +848,10 @@ async function promoteConversationToWork() {
     quickTodoReceipt,
     quickTodoBusy,
     captureQuickTodo,
+    captureUniversalDrop,
     undoQuickTodo,
+    reclassifyQuickCapture,
+    saveQuickLinkToKnowledge,
     dismissQuickTodoReceipt,
     handleCreateProjectTodo,
     handleStartTodoSession,

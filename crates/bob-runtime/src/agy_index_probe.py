@@ -3455,9 +3455,9 @@ def _handle_claude_permission(cfg, pipe, frame):
         if q_opts:
             q_opts.append({'optionId':'reject_once','kind':'reject_once','name':'跳过 / 暂不回答'})
             options=q_opts
-    normalized={'id':identity,'protocol':'claude','original_input':tool_input,'params':{
+    normalized={'id':identity,'protocol':'claude','original_input':tool_input,'allow_custom':tool_name=='AskUserQuestion','questions':tool_input.get('questions') if tool_name=='AskUserQuestion' else None,'params':{
         'sessionId':cfg['session_id'].split(':',1)[1],
-        'toolCall':{'title':tool_name,'input':tool_input,'tool_use_id':request.get('tool_use_id')},
+        'toolCall':{'title':tool_name,'input':tool_input,'questions':tool_input.get('questions') if tool_name=='AskUserQuestion' else None,'tool_use_id':request.get('tool_use_id')},
         'options':options}}
     mode = cfg.get('approval_mode')
     max_input_len = 32768 if mode == 'full_auto' else 8192
@@ -3472,6 +3472,75 @@ def _handle_claude_permission(cfg, pipe, frame):
         if mode in ('interactive','workspace_auto','full_auto','read_only') and _open_native_permission(cfg,normalized,1):
             return
     pipe.send({'type':'control_response','response':{'subtype':'success','request_id':identity,'response':{'behavior':'deny','message':'Tool execution has not been approved'}}})
+
+def _is_codex_user_input_method(method):
+    m = str(method or '').strip()
+    return m == 'item/tool/requestUserInput' or m.endswith('/requestUserInput') or 'elicitation' in m.lower()
+
+
+def _normalize_codex_user_input(raw_session_id, frame):
+    method = str(frame.get('method') or 'item/tool/requestUserInput').strip()
+    fp = frame.get('params') if isinstance(frame.get('params'), dict) else {}
+    raw_questions = fp.get('questions') if isinstance(fp.get('questions'), list) else []
+    questions = []
+    for idx, item in enumerate(raw_questions[:6]):
+        if not isinstance(item, dict):
+            continue
+        qid = str(item.get('id') or f'q{idx+1}').strip()[:64]
+        qtext = str(item.get('question') or item.get('prompt') or item.get('message') or '').strip()[:512]
+        header = str(item.get('header') or '').strip()[:120]
+        raw_opts = item.get('options') if isinstance(item.get('options'), list) else []
+        norm_opts = []
+        for oidx, opt in enumerate(raw_opts[:8]):
+            if isinstance(opt, dict):
+                lbl = str(opt.get('label') or opt.get('value') or f'Option {oidx+1}').strip()[:120]
+                desc = str(opt.get('description') or '').strip()[:180]
+            else:
+                lbl = str(opt or '').strip()[:120]
+                desc = ''
+            if lbl:
+                norm_opts.append({'label': lbl, 'description': desc})
+        if qtext or norm_opts:
+            questions.append({
+                'id': qid,
+                'header': header,
+                'question': qtext or header or '需要你的确认',
+                'isOther': bool(item.get('isOther', True)),
+                'options': norm_opts,
+            })
+    if not questions:
+        fallback_q = str(fp.get('question') or fp.get('prompt') or fp.get('message') or 'Codex 请求你的决策确认').strip()[:512]
+        questions.append({'id': 'answer', 'header': '', 'question': fallback_q, 'isOther': True, 'options': []})
+    q0 = questions[0]
+    options = []
+    for idx, opt in enumerate((q0.get('options') or [])[:8]):
+        lbl = opt['label']
+        desc = opt.get('description') or ''
+        options.append({
+            'optionId': f'answer_{idx}',
+            'kind': 'allow_once',
+            'name': f'{lbl} — {desc}' if desc else lbl,
+            'answerValue': lbl,
+        })
+    options.append({'optionId': 'reject_once', 'kind': 'reject_once', 'name': '跳过 / 暂不回答'})
+    return {
+        'id': frame['id'],
+        'protocol': 'codex',
+        'codex_method': method,
+        'allow_custom': True,
+        'questions': questions,
+        'params': {
+            'sessionId': raw_session_id,
+            'toolCall': {
+                'title': 'AskUserQuestion',
+                'method': method,
+                'questions': questions,
+                'input': {'questions': questions},
+            },
+            'options': options,
+        },
+    }
+
 
 def _open_native_permission(cfg, frame, serial):
     identity=frame.get('id');params=frame.get('params') or {}
@@ -3504,6 +3573,10 @@ def _open_native_permission(cfg, frame, serial):
             detail=detail[:8192]+'…'
         entry={'id':str(uuid.uuid4()),'frame':{'id':identity},'serial':serial,'options':options,'title':str(tool.get('title') or '')[:512],'detail':detail,
             'owner':_permission_owner(rec,cfg['session_id']),'pid':rec['pid'],'expires_at':_now()+NATIVE_APPROVAL_TTL_MS,'status':'pending'}
+        if frame.get('allow_custom'):
+            entry['allow_custom']=True
+        if isinstance(frame.get('questions'),list) and frame.get('questions'):
+            entry['questions']=frame['questions']
         if frame.get('protocol')=='claude':
             entry.update(protocol='claude',original_input=frame['original_input'])
         elif frame.get('protocol')=='codex':
@@ -3530,7 +3603,8 @@ def submit_native_permission(cfg):
             if entry.get('choice')!=choice:raise ValueError('HARNESS_APPROVAL_CONFLICT')
             return {'status':entry['status'],'permission_id':pid}
         if _now()>=entry['expires_at']:raise ValueError('HARNESS_APPROVAL_EXPIRED')
-        if choice is not None and not any(x['id']==choice for x in entry['options']):raise ValueError('HARNESS_APPROVAL_OPTION_INVALID')
+        is_custom_choice = isinstance(choice, str) and choice.startswith('custom:') and bool(choice[7:].strip()) and bool(entry.get('allow_custom'))
+        if choice is not None and not is_custom_choice and not any(x['id']==choice for x in entry['options']):raise ValueError('HARNESS_APPROVAL_OPTION_INVALID')
         if sid.startswith('claude-jsonl:') and any(x['id']==choice and x['kind']=='allow_once' for x in entry['options']):
             policy=rec.get('tool_authorization') or {}
             current=cfg.get('claudeTools',[])
@@ -3561,24 +3635,40 @@ def _flush_native_permissions(cfg, pipe):
     # Claim once before writing. A failed or interrupted write is never retried.
     for entry in ready:
         choice=entry.get('choice')
+        custom_answer = choice[7:].strip()[:512] if isinstance(choice, str) and choice.startswith('custom:') and choice[7:].strip() else None
         outcome={'outcome':'cancelled'} if choice is None else {'outcome':'selected','optionId':choice}
         selected_opt=next((x for x in entry['options'] if x['id']==choice),None)
-        allowed=bool(selected_opt and selected_opt.get('kind')=='allow_once')
+        allowed=bool(custom_answer or (selected_opt and selected_opt.get('kind')=='allow_once'))
         if entry.get('protocol')=='claude':
             if allowed:
                 updated_input=entry['original_input']
-                if entry.get('title')=='AskUserQuestion' and selected_opt and selected_opt.get('answer_value') and isinstance(updated_input,dict):
+                resolved_val = custom_answer or (selected_opt.get('answer_value') if selected_opt else None)
+                if entry.get('title')=='AskUserQuestion' and resolved_val and isinstance(updated_input,dict):
                     updated_input=dict(updated_input)
                     qs=updated_input.get('questions')
                     q_key=(qs[0].get('question') if isinstance(qs,list) and qs and isinstance(qs[0],dict) else None) or 'question'
-                    updated_input['answers']={str(q_key):selected_opt['answer_value']}
+                    updated_input['answers']={str(q_key):resolved_val}
                 answer={'behavior':'allow','updatedInput':updated_input}
             else:
                 answer={'behavior':'deny','message':'Tool execution was not approved'}
             pipe.send({'type':'control_response','response':{'subtype':'success','request_id':entry['frame']['id'],'response':answer}})
         elif entry.get('protocol')=='codex':
-            decision='accept' if allowed else ('cancel' if cancelled else 'decline')
-            pipe.send({'id':entry['frame']['id'],'result':{'decision':decision}})
+            if _is_codex_user_input_method(entry.get('codex_method')):
+                resolved_val = custom_answer or (selected_opt.get('answer_value') if selected_opt else None)
+                if allowed and resolved_val:
+                    qs = entry.get('questions') if isinstance(entry.get('questions'), list) else []
+                    answers = {}
+                    for idx, q in enumerate(qs):
+                        qid = str((q.get('id') if isinstance(q, dict) else '') or f'q{idx+1}')
+                        answers[qid] = {'answers': [resolved_val]}
+                    if not answers:
+                        answers['answer'] = {'answers': [resolved_val]}
+                    pipe.send({'id':entry['frame']['id'],'result':{'answers':answers}})
+                else:
+                    pipe.send({'id':entry['frame']['id'],'result':{'answers':{}}})
+            else:
+                decision='accept' if allowed else ('cancel' if cancelled else 'decline')
+                pipe.send({'id':entry['frame']['id'],'result':{'decision':decision}})
         else:pipe.send({'jsonrpc':'2.0','id':entry['frame']['id'],'result':{'outcome':outcome}})
         with closing(_stream_db()) as db,db:
             entry['status']='sent'
@@ -3991,18 +4081,26 @@ def _native_worker(cfg):
                 # approval request numbered 2/3 as our resume/start response.
                 if frame.get('method') and 'id' in frame:
                     mode = cfg.get('approval_mode')
-                    codex_interactive = (not creating and mode in ('interactive', 'workspace_auto', 'full_auto'))
-                    is_approval_req = str(frame.get('method')).endswith('/requestApproval')
+                    method_str = str(frame.get('method') or '')
+                    codex_interactive = mode in ('interactive', 'workspace_auto', 'full_auto')
+                    is_approval_req = method_str.endswith('/requestApproval')
+                    is_user_input_req = _is_codex_user_input_method(method_str)
                     if not already_answered and codex_interactive and identity and codex_stream.turn_id and is_approval_req:
                         fp = frame.get('params') if isinstance(frame.get('params'), dict) else {}
-                        if (mode == 'full_auto' and not _is_catastrophic_host_call(str(frame.get('method')), fp)) or (
-                            mode == 'workspace_auto' and not _is_high_risk_tool_call(str(frame.get('method')), fp, cfg.get('work_cwd'))
+                        if (mode == 'full_auto' and not _is_catastrophic_host_call(method_str, fp)) or (
+                            mode == 'workspace_auto' and not _is_high_risk_tool_call(method_str, fp, cfg.get('work_cwd'))
                         ):
                             pipe.send({'id': frame['id'], 'result': {'decision': 'accept'}})
                             continue
                     if codex_stream.turn_id:
                         _capture_codex_event(sid,raw,frame,'worker:'+rid,rid,codex_stream.turn_id)
                     if not already_answered:
+                        if identity and codex_stream.turn_id and is_user_input_req:
+                            normalized = _normalize_codex_user_input(raw, frame)
+                            if _open_native_permission(cfg, normalized, 1):
+                                continue
+                            pipe.send({'id': frame['id'], 'result': {'answers': {}}})
+                            continue
                         if codex_interactive and identity and codex_stream.turn_id and is_approval_req:
                             fp = frame.get('params') if isinstance(frame.get('params'), dict) else {}
                             cmd = fp.get('command')

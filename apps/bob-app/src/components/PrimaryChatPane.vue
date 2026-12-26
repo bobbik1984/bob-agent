@@ -106,6 +106,9 @@ const {
   quickTodoBusy,
   captureQuickTodoFromComposer,
   undoQuickTodoFromComposer,
+  sendQuickCaptureAsChat,
+  reclassifyQuickCapture,
+  saveQuickLinkToKnowledge,
   dismissQuickTodoReceipt,
   setComposerDraft,
 } = inject('bobAppShell');
@@ -707,13 +710,68 @@ async function handleUndoQuickTodo() {
 
         <div v-if="isMainJarvisSession && quickTodoReceipt" class="ux1-todo-receipt" role="status" aria-live="polite">
           <div class="ux1-todo-receipt-main">
-            <span class="ux1-receipt-title">{{ t('ux1QuickTodoReceipt', { title: quickTodoReceipt.title }) }}</span>
+            <span class="ux1-receipt-title">
+              {{
+                quickTodoReceipt.loading
+                  ? t('universalDropParsingLink')
+                  : quickTodoReceipt.captureType === 'link'
+                    ? t('universalDropLinkReceipt', { title: quickTodoReceipt.title })
+                    : (quickTodoReceipt.storedAs || quickTodoReceipt.captureType) === 'idea'
+                      ? t('universalDropIdeaReceipt', { title: quickTodoReceipt.title })
+                      : t('ux1QuickTodoReceipt', { title: quickTodoReceipt.title })
+              }}
+            </span>
+            <span v-if="quickTodoReceipt.sourceType" class="ux1-receipt-tag">{{ quickTodoReceipt.sourceType }}</span>
+            <span v-if="quickTodoReceipt.recommendation" class="ux1-receipt-tag">{{ quickTodoReceipt.recommendation }}</span>
+            <span v-if="quickTodoReceipt.durationLabel" class="ux1-receipt-tag">{{ quickTodoReceipt.durationLabel }}</span>
             <span v-if="quickTodoReceipt.dateLabel" class="ux1-receipt-tag">{{ quickTodoReceipt.dateLabel }}</span>
             <span v-if="quickTodoReceipt.projectTitle" class="ux1-receipt-tag">{{ quickTodoReceipt.projectTitle }}</span>
           </div>
+          <ul v-if="quickTodoReceipt.keyPoints?.length" class="ux1-receipt-points">
+            <li v-for="(pt, idx) in quickTodoReceipt.keyPoints.slice(0, 3)" :key="idx">{{ pt }}</li>
+          </ul>
           <div class="ux1-todo-receipt-actions">
+            <button
+              v-if="!quickTodoReceipt.loading && (quickTodoReceipt.storedAs || quickTodoReceipt.captureType) !== 'todo'"
+              type="button"
+              class="ux1-receipt-btn"
+              @click="reclassifyQuickCapture?.('todo')"
+            >
+              {{ t('universalDropToTodoBtn') }}
+            </button>
+            <button
+              v-if="!quickTodoReceipt.loading && (quickTodoReceipt.storedAs || quickTodoReceipt.captureType) !== 'idea'"
+              type="button"
+              class="ux1-receipt-btn"
+              @click="reclassifyQuickCapture?.('idea')"
+            >
+              {{ t('universalDropToIdeaBtn') }}
+            </button>
+            <button
+              v-if="!quickTodoReceipt.loading && quickTodoReceipt.captureType === 'link' && !quickTodoReceipt.savedToKnowledge"
+              type="button"
+              class="ux1-receipt-btn"
+              @click="saveQuickLinkToKnowledge?.()"
+            >
+              {{ t('universalDropSaveKnowledgeBtn') }}
+            </button>
+            <span v-if="quickTodoReceipt.savedToKnowledge" class="ux1-receipt-tag">{{ t('universalDropSavedKnowledgeTag') }}</span>
+            <button
+              v-if="!quickTodoReceipt.loading"
+              type="button"
+              class="ux1-receipt-btn"
+              @click="sendQuickCaptureAsChat?.()"
+            >
+              {{ t('universalDropSendAsChatBtn') }}
+            </button>
             <button type="button" class="ux1-receipt-btn" @click="handleUndoQuickTodo">{{ t('ux1UndoBtn') }}</button>
-            <button type="button" class="ux1-receipt-btn" @click="switchPrimaryDrawer?.('schedule')">{{ t('ux1ViewTodosBtn') }}</button>
+            <button
+              type="button"
+              class="ux1-receipt-btn"
+              @click="switchPrimaryDrawer?.((quickTodoReceipt.storedAs || quickTodoReceipt.captureType) === 'todo' ? 'schedule' : 'inbox')"
+            >
+              {{ t('ux1ViewTodosBtn') }}
+            </button>
             <button type="button" class="ux1-dismiss-btn" :aria-label="t('close')" @click="dismissQuickTodoReceipt">×</button>
           </div>
         </div>

@@ -388,6 +388,23 @@ export function createKernelBridge(invoke, isAvailable) {
         projectId: projectId || null,
         captureIds: Array.isArray(captureIds) ? captureIds : null,
       }),
+    linkTriage: ({ url, note = '', projects = [] }) =>
+      call('app_link_triage', {
+        url,
+        note: note || '',
+        projects: Array.isArray(projects) ? projects : [],
+      }),
+    htmlReviewVerify: payload => call('app_html_review_verify', payload || {}),
+    htmlReviewRulesList: ({ projectId, taskId = null }) =>
+      call('app_html_review_rules_list', { projectId, taskId }),
+    htmlReviewRuleUpsert: ({ rule, promoteToProject = false }) =>
+      call('app_html_review_rule_upsert', { rule, promoteToProject: Boolean(promoteToProject) }),
+    htmlReviewRuleToggle: ({ projectId, ruleId, enabled }) =>
+      call('app_html_review_rule_toggle', { projectId, ruleId, enabled: Boolean(enabled) }),
+    htmlReviewRuleDelete: ({ projectId, ruleId }) =>
+      call('app_html_review_rule_delete', { projectId, ruleId }),
+    htmlReviewRulesExport: ({ projectId, desensitized = false }) =>
+      call('app_html_review_rules_export', { projectId, desensitized: Boolean(desensitized) }),
     memoryState: (id, newState) => call('app_memory_state', { id, newState }),
     decisionRecord: ({
       id,

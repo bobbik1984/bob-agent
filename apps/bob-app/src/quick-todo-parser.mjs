@@ -259,3 +259,143 @@ export function parseNaturalTodo(rawText, { now = new Date(), projects = [] } = 
     rawText: trimmed,
   };
 }
+
+const IDEA_PREFIX_RE = /^(?:\/idea(?:\s+|[:：]\s*)|idea\s*[:：]\s*|(?:开发灵感|产品灵感|灵感|想法|随想)\s*(?:[:：]|\s)\s*)/i;
+const URL_RE = /https?:\/\/[^\s<>()]+/i;
+const QUESTION_LEAD_RE = /^(?:为什么|怎么|如何|什么是|帮我分析|帮我写|帮我查|帮我改|帮我看看|请帮我|对比一下|解释一下|请问|能不能|可以吗|有没有|是不是|how\s+|why\s+|what\s+|explain\s+|can you\s+|could you\s+|please\s+(?:explain|compare|check|debug))/i;
+const REMINDER_CUE_RE = /(?:提醒我|别忘了|不要忘|千万别忘|记得要?|待会要|回头要|下班前要?|remind me to|don't forget to|remember to)/i;
+const IDEA_CUE_RE = /(?:有个想法|突然想到|想到一个|一个灵感|开发灵感|产品灵感|以后可以|后面可以加|之后可以加|下次可以试试|可以给.{1,16}(?:加|做|升级))/i;
+const LINK_ACTION_RE = /(?:待办|提醒|参考这个给|照这个|加上|实现|修复|做一下|研究并|todo|implement|build)/i;
+const LINK_IDEA_RE = /(?:灵感|想法|参考|思路|架构|方案|idea|github\.com)/i;
+
+function matchSingleProject(text, projects = []) {
+  const activeProjects = (projects || []).filter(
+    p =>
+      p?.id &&
+      p.title &&
+      p.status !== 'archived' &&
+      p.id !== 'proj-default' &&
+      !String(p.id).startsWith('__bob_') &&
+      !String(p.id).startsWith('assistant:'),
+  );
+  const low = String(text || '').toLocaleLowerCase();
+  const matched = [];
+  for (const p of activeProjects) {
+    const title = String(p.title).trim();
+    if (!title) continue;
+    const escaped = escapeRegExp(title);
+    const isAscii = /^[\x20-\x7E]+$/.test(title);
+    const hit = isAscii
+      ? new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'i').test(text)
+      : low.includes(title.toLocaleLowerCase());
+    if (hit) matched.push({ id: p.id, title });
+  }
+  return matched.length === 1 ? matched[0] : { id: null, title: null };
+}
+
+/**
+ * Zero-friction universal drop classifier for the main composer.
+ * Never hijacks normal questions, multi-paragraph essays, or explicit chat requests.
+ */
+export function classifyUniversalDrop(rawText, { now = new Date(), projects = [] } = {}) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return { intent: 'chat', rawText: '' };
+
+  // 1. Explicit todo prefix always wins
+  if (detectQuickTodoPrefix(trimmed)) {
+    const todo = parseNaturalTodo(trimmed, { now, projects });
+    if (todo) return { intent: 'todo', confidence: 'explicit', todo, rawText: trimmed };
+  }
+
+  // 2. Explicit idea prefix always wins
+  const ideaPrefix = IDEA_PREFIX_RE.exec(trimmed);
+  if (ideaPrefix) {
+    const body = trimmed.slice(ideaPrefix[0].length).trim();
+    if (body) {
+      const proj = matchSingleProject(body, projects);
+      return {
+        intent: 'idea',
+        confidence: 'explicit',
+        title: body.length > 64 ? `${body.slice(0, 64)}…` : body,
+        body,
+        projectId: proj.id,
+        projectTitle: proj.title,
+        rawText: trimmed,
+      };
+    }
+  }
+
+  // 3. Dropped URL (news, WeChat article, YouTube, GitHub, blog) with optional short note
+  const urlMatch = URL_RE.exec(trimmed);
+  if (urlMatch) {
+    const url = urlMatch[0].replace(/[),.;，。！？）】》]+$/, '');
+    const note = trimmed.replace(urlMatch[0], '').trim();
+    const isQuestionAboutLink =
+      note.length > 0 &&
+      (/[?？]$/.test(note) || QUESTION_LEAD_RE.test(note) || note.length > 180);
+    if (!isQuestionAboutLink) {
+      const proj = matchSingleProject(`${note} ${url}`, projects);
+      const suggestedKind = LINK_ACTION_RE.test(note)
+        ? 'todo'
+        : LINK_IDEA_RE.test(`${note} ${url}`)
+          ? 'idea'
+          : 'read_later';
+      return {
+        intent: 'link',
+        confidence: 'high',
+        url,
+        note,
+        suggestedKind,
+        projectId: proj.id,
+        projectTitle: proj.title,
+        rawText: trimmed,
+      };
+    }
+    return { intent: 'chat', rawText: trimmed };
+  }
+
+  // 4. Guardrail: never hijack normal questions, discussions, or long multi-line prompts
+  if (
+    /[?？]$/.test(trimmed) ||
+    QUESTION_LEAD_RE.test(trimmed) ||
+    trimmed.includes('\n') ||
+    trimmed.length > 140
+  ) {
+    return { intent: 'chat', rawText: trimmed };
+  }
+
+  // 5. Prefix-free natural idea / inspiration
+  if (IDEA_CUE_RE.test(trimmed)) {
+    const cleaned = trimmed
+      .replace(/^(?:我?有个想法|突然想到|想到一个|一个灵感|开发灵感|产品灵感)[,，:：\s]*/i, '')
+      .trim() || trimmed;
+    const proj = matchSingleProject(cleaned, projects);
+    return {
+      intent: 'idea',
+      confidence: 'high',
+      title: cleaned.length > 64 ? `${cleaned.slice(0, 64)}…` : cleaned,
+      body: cleaned,
+      projectId: proj.id,
+      projectTitle: proj.title,
+      rawText: trimmed,
+    };
+  }
+
+  // 6. Prefix-free high-confidence todo / reminder (explicit reminder verb OR date/time + short action)
+  const hasReminderCue = REMINDER_CUE_RE.test(trimmed);
+  const candidateTodo = parseNaturalTodo(trimmed, { now, projects });
+  const hasExplicitWhen = Boolean(candidateTodo?.dateLabel);
+  if (candidateTodo && (hasReminderCue || (hasExplicitWhen && trimmed.length <= 64))) {
+    const cleanedTitle = candidateTodo.title
+      .replace(/^(?:请)?(?:提醒我|别忘了|不要忘|千万别忘|记得要?|remind me to|don't forget to|remember to)\s*/i, '')
+      .trim() || candidateTodo.title;
+    return {
+      intent: 'todo',
+      confidence: 'high',
+      todo: { ...candidateTodo, title: cleanedTitle },
+      rawText: trimmed,
+    };
+  }
+
+  return { intent: 'chat', rawText: trimmed };
+}

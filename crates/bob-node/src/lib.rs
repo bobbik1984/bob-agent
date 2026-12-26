@@ -24,6 +24,8 @@ pub mod push_channels;
 pub mod browser_ws;
 pub mod gdrive_relay;
 pub mod orchestration;
+pub mod link_triage;
+pub mod html_review_guard;
 mod quota_sync;
 mod external_todos;
 
@@ -2534,6 +2536,9 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
             .map_err(|_| "RECONCILE_FAILED")?;
             serde_json::to_value(list).map_err(|_| "QUEUE_SERIALIZE_FAILED")
         }
+        cmd if cmd.starts_with("app_html_review_") => {
+            html_review_guard::handle_html_review_rpc(data_dir, cmd, args)
+        }
         cmd if cmd.starts_with("app_browser_") => {
             crate::browser_ws::handle_browser_rpc(data_dir, cmd, args)
         }
@@ -3799,6 +3804,9 @@ fn execute_unlocked_harness_rpc_inner(
                 }
             }
         }
+        cmd if cmd.starts_with("app_html_review_") => {
+            html_review_guard::handle_html_review_rpc(data_dir, cmd, args)
+        }
         cmd if cmd.starts_with("app_browser_") => {
             crate::browser_ws::handle_browser_rpc(data_dir, cmd, args)
         }
@@ -4046,10 +4054,11 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     "app_push_vapid_public_key"|"app_push_subscribe"|"app_push_status"|"app_push_test"|"app_proactivity_get"|"app_proactivity_set"|"app_morning_brief"|"app_dream_run"|"app_kb_search"|
                     "app_browser_sessions_list"|"app_browser_session_open"|"app_browser_session_clear"|"app_browser_takeover_complete"|"app_browser_takeover_save_routine"|
                     "app_home_archive_import"|"app_personal_snapshot"|"app_schedule_create"|"app_schedule_status"|"app_schedule_edit"|"app_note_upsert"|"app_decision_record"|
-                    "app_inbox_list"|"app_inbox_capture"|"app_inbox_triage_set"|"app_inbox_triage_close"|"app_inbox_resolution_set"|"app_inbox_update_content"|"app_inbox_triage_draft"|"app_inbox_check_implemented"|
+                    "app_inbox_list"|"app_inbox_capture"|"app_inbox_triage_set"|"app_inbox_triage_close"|"app_inbox_resolution_set"|"app_inbox_update_content"|"app_inbox_triage_draft"|"app_inbox_check_implemented"|"app_link_triage"|
                     "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")
                     || cmd.starts_with("app_assistant_")
                     || cmd.starts_with("app_project_")
+                    || cmd.starts_with("app_html_review_")
                     || cmd.starts_with("app_conversation_")
                     || cmd.starts_with("app_note_")
                     || cmd.starts_with("app_decision_")
@@ -4392,6 +4401,16 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let result = inbox_triage::draft(&state, &args);
             let (status,value)=match result {Ok(result)=>(200,json!({"ok":true,"result":result})),Err(e)=>(400,json!({"ok":false,"error":e}))};
             write_json_response(&mut stream,status,&value.to_string());
+            return;
+        }
+        if command.trim() == "app_link_triage" {
+            drop(guard);
+            let result = link_triage::handle_link_triage_rpc(&state, &args);
+            let (status, value) = match result {
+                Ok(result) => (200, json!({"ok": true, "result": result})),
+                Err(e) => (400, json!({"ok": false, "error": e})),
+            };
+            write_json_response(&mut stream, status, &value.to_string());
             return;
         }
         if command.trim() == "app_inbox_check_implemented" {

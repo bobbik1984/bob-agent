@@ -994,19 +994,44 @@ async function enableApprovalAlerts(){
  const res=await helper.enableApprovalNotifications(kernelBridge);
  approvalNotifyPermission.value=res?.state?.permission||approvalNotifyPermission.value;
 }
+function isQuestionApproval(approval){
+ if(!approval)return false;
+ if(approval.title==='AskUserQuestion')return true;
+ const raw=String(approval.detail||'').trim();
+ if(!raw)return false;
+ try{
+  const parsed=JSON.parse(raw);
+  return Array.isArray(parsed?.questions)||Array.isArray(parsed?.input?.questions);
+ }catch{return false;}
+}
 function formatBarApprovalDetail(approval){
  const raw=String(approval?.detail||'').trim();
  if(!raw)return '';
  try{
   const parsed=JSON.parse(raw);
-  if(approval?.title==='AskUserQuestion'&&Array.isArray(parsed?.questions)&&parsed.questions.length>0){
-   return String(parsed.questions[0]?.question||parsed.questions[0]?.header||'').trim();
+  const qs=Array.isArray(parsed?.questions)?parsed.questions:(Array.isArray(parsed?.input?.questions)?parsed.input.questions:null);
+  if(qs&&qs.length>0){
+   const q0=qs[0]||{};
+   const head=String(q0.header||'').trim();
+   const body=String(q0.question||q0.prompt||'').trim();
+   return head&&body&&!body.startsWith(head)?`${head}：${body}`:(body||head);
   }
   if(typeof parsed?.command==='string'&&parsed.command.trim())return parsed.command.trim();
   if(typeof parsed?.file_path==='string'&&parsed.file_path.trim())return parsed.file_path.trim();
   if(typeof parsed?.filePath==='string'&&parsed.filePath.trim())return parsed.filePath.trim();
  }catch{}
  return raw;
+}
+function isRecommendedDecisionOption(option){
+ const lbl=String(option?.label||'').toLowerCase();
+ return lbl.includes('recommended')||lbl.includes('推荐');
+}
+const decisionCustomDraft=ref('');
+async function submitCustomDecision(requestId,permissionId){
+ const text=decisionCustomDraft.value.trim();
+ if(!text)return;
+ decisionCustomDraft.value='';
+ await decidePermission(requestId,permissionId,`custom:${text}`);
 }
 function remainingBarMinutes(approval){
  const left=Number(approval?.expires_at||0)-Date.now();
@@ -1848,15 +1873,16 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
       <button type="button" class="dsh-pending-link-btn" @click="scrollToNativeApproval(pendingNativeApprovals[0].approval.permission_id)">{{ t('nativeApprovalJumpCard') }}</button>
      </span>
     </div>
-    <p class="dsh-pending-approval-detail">{{ pendingNativeApprovals[0].approval.title === 'AskUserQuestion' ? t('nativeQuestionTitle') : (pendingNativeApprovals[0].approval.title || t('nativeApprovalLocal')) }}<span v-if="formatBarApprovalDetail(pendingNativeApprovals[0].approval)"> · {{ formatBarApprovalDetail(pendingNativeApprovals[0].approval) }}</span></p>
+    <p class="dsh-pending-approval-detail">{{ isQuestionApproval(pendingNativeApprovals[0].approval) ? t('nativeQuestionTitle') : (pendingNativeApprovals[0].approval.title || t('nativeApprovalLocal')) }}<span v-if="formatBarApprovalDetail(pendingNativeApprovals[0].approval)"> · {{ formatBarApprovalDetail(pendingNativeApprovals[0].approval) }}</span></p>
     <p v-if="approvalErrors[pendingNativeApprovals[0].approval.permission_id]" class="dsh-pending-approval-err" role="alert">{{ t(approvalErrors[pendingNativeApprovals[0].approval.permission_id]) }}</p>
-    <div class="dsh-pending-approval-actions">
-     <template v-if="(pendingNativeApprovals[0].approval.options || []).filter(o => o.kind === 'allow_once').length <= 2">
+    <div class="dsh-pending-approval-actions" :class="{ 'is-decision-options': isQuestionApproval(pendingNativeApprovals[0].approval) }">
+     <template v-if="isQuestionApproval(pendingNativeApprovals[0].approval) || (pendingNativeApprovals[0].approval.options || []).filter(o => o.kind === 'allow_once').length <= 2">
       <button
        v-for="option in (pendingNativeApprovals[0].approval.options || []).filter(o => o.kind === 'allow_once')"
        :key="'bar-opt-' + option.id"
        type="button"
        class="dsh-takeover-primary"
+       :class="{ 'is-recommended': isRecommendedDecisionOption(option) }"
        :disabled="!!busyPermission || approvalErrors[pendingNativeApprovals[0].approval.permission_id] === 'nativeApprovalRevoked'"
        @click="decidePermission(pendingNativeApprovals[0].requestId, pendingNativeApprovals[0].approval.permission_id, option.id)"
       >{{ barApprovalOptionLabel(option) }}</button>
@@ -1874,6 +1900,24 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
       @click="decidePermission(pendingNativeApprovals[0].requestId, pendingNativeApprovals[0].approval.permission_id, null)"
      >{{ t('nativeRejectOnce') }}</button>
     </div>
+    <form
+     v-if="isQuestionApproval(pendingNativeApprovals[0].approval)"
+     class="dsh-decision-custom-row"
+     @submit.prevent="submitCustomDecision(pendingNativeApprovals[0].requestId, pendingNativeApprovals[0].approval.permission_id)"
+    >
+     <input
+      v-model="decisionCustomDraft"
+      type="text"
+      class="dsh-decision-custom-input"
+      :placeholder="t('decisionCustomReplyPlaceholder')"
+      :disabled="!!busyPermission"
+     />
+     <button
+      type="submit"
+      class="dsh-takeover-secondary"
+      :disabled="!!busyPermission || !decisionCustomDraft.trim()"
+     >{{ t('decisionCustomReplySend') }}</button>
+    </form>
    </section>
    <section v-if="dshQuestions.length" class="dsh-question-notice" aria-live="polite">
     <div class="dsh-question-top">

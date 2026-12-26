@@ -8,7 +8,7 @@ import {
   resolveAssistantFirstStartup,
   saveWorkspacePanelsPref,
 } from '../assistant-home-entry.mjs';
-import { detectQuickTodoPrefix } from '../quick-todo-parser.mjs';
+import { classifyUniversalDrop, detectQuickTodoPrefix } from '../quick-todo-parser.mjs';
 import { createLayoutState } from '../layout-mode.mjs';
 import { kernelBridge } from '../native-bridge.mjs';
 import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
@@ -1086,7 +1086,7 @@ function setComposerDraft(next, { persist = false, focus = true } = {}) {
   }
 }
 
-async function captureQuickTodoFromComposer() {
+async function captureQuickTodoFromComposer(preClassified = null) {
   const raw = String(draft.value || '');
   if (
     !raw.trim() ||
@@ -1102,18 +1102,27 @@ async function captureQuickTodoFromComposer() {
   const sourceSessionId = sessionId.value;
   const sourceEpoch = draftMutationEpoch;
   const sourceNewPending = newConversationPending.value;
-  const todoRes = await ctx.captureQuickTodo?.(raw);
-  if (todoRes?.ok) {
+  const res = preClassified
+    ? await ctx.captureUniversalDrop?.(raw, preClassified)
+    : await ctx.captureQuickTodo?.(raw);
+  if (res?.ok) {
     fault.value = null;
     if (sessionId.value === sourceSessionId && draftMutationEpoch === sourceEpoch) {
       setComposerDraft('', { persist: true, focus: false });
     } else if (sessionId.value !== sourceSessionId && !sourceNewPending) {
       persistConversationDraftSnapshot(sourceSessionId, '');
     }
-    return todoRes;
+    return res;
   }
   fault.value = 'ux1QuickTodoFailed';
-  return todoRes || { ok: false, error: 'SCHEDULE_CREATE_FAILED' };
+  return res || { ok: false, error: 'SCHEDULE_CREATE_FAILED' };
+}
+
+async function sendQuickCaptureAsChat() {
+  const restored = await ctx.undoQuickTodo?.();
+  if (!restored) return false;
+  await send({ directText: restored });
+  return true;
 }
 
 async function undoQuickTodoFromComposer() {
@@ -2252,10 +2261,15 @@ async function send(opts = {}) {
   if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
       && /^(?:\/new-(?:dsh|claude|codex|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose)|新建\s*(?:DSH|Claude(?: Code)?|Codex|AGY|Pi|Copilot|Kimi(?: Code)?|Qoder|ZCode|WorkBuddy|Goose)\s*(?:会话|对话))(?:\s*\||$)/i.test(draft.value.trim())
       && await openAssistantSessionDraft(draft.value.trim())) return;
-  if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
-      && detectQuickTodoPrefix(draft.value)) {
-    await captureQuickTodoFromComposer();
-    return;
+  if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length) {
+    const drop = classifyUniversalDrop(draft.value, {
+      now: new Date(),
+      projects: ctx.catalog?.value?.projects || ctx.projectList?.value || [],
+    });
+    if (drop.intent !== 'chat') {
+      await captureQuickTodoFromComposer(drop);
+      return;
+    }
   }
   if (!isolatedPrompt && !canSend.value) return;
   const attBlock = isolatedPrompt ? '' : formatComposerAttachments(composerAttachments.value);
@@ -2493,6 +2507,7 @@ const statusKeys = {
     setComposerDraft,
     captureQuickTodoFromComposer,
     undoQuickTodoFromComposer,
+    sendQuickCaptureAsChat,
     expandedProjects,
     showLegacy,
     projectExpanded,

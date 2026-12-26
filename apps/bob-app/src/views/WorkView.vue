@@ -3,6 +3,7 @@ import { computed, onUnmounted, reactive, ref } from 'vue';
 
 import MessageContent from '../components/MessageContent.vue';
 import ArtifactRevisionReview from '../components/ArtifactRevisionReview.vue';
+import HtmlDeliveryReviewPanel from '../components/HtmlDeliveryReviewPanel.vue';
 import { buildTaskReviewVersions } from '../artifact-review-contract.mjs';
 import { useI18n } from 'vue-i18n';
 
@@ -90,6 +91,7 @@ function submitOnlineOperation(projectId, task, operationKind = 'continue_task')
 }
 
 const showRevisionReview = ref(false);
+const showHtmlDeliveryReview = ref(false);
 const activeReviewProjectId = ref(null);
 const revisionReviewTask = ref(null);
 const revisionReviewVersions = ref([]);
@@ -383,6 +385,14 @@ function submitProject() {
         >
           <span class="status-dot" :class="{ online: onlineConnected }"></span>
           <span>{{ t('ux2CloudNodesBtn') }}</span>
+        </button>
+        <button
+          type="button"
+          class="compact-add-btn"
+          :class="{ active: showHtmlDeliveryReview }"
+          @click="showHtmlDeliveryReview = true"
+        >
+          {{ t('htmlGuardOpenBtn') }}
         </button>
         <button
           type="button"
@@ -973,6 +983,11 @@ function submitProject() {
     >
       {{ dragGhost.title }}
     </div>
+    <HtmlDeliveryReviewPanel
+      v-if="showHtmlDeliveryReview"
+      :project-id="projectFilterId || onlineState?.selectedProjectId || 'demo-qian-studio'"
+      @close="showHtmlDeliveryReview = false"
+    />
   </section>
 </template>
 
