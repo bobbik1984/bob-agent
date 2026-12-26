@@ -5382,3 +5382,14 @@ svg {
   .artifacts-drawer-backdrop{display:block;position:absolute;inset:0;z-index:29;background:rgba(0,0,0,.38)}
   .session-artifacts-panel{position:absolute;top:0;right:0;bottom:0;z-index:30;width:min(320px,88vw);box-shadow:-8px 0 28px rgba(0,0,0,.32)}
 }
+
+/* Model catalog sync source settings */
+.catalog-sync-box{margin-top:8px;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-secondary);padding:8px 10px}
+.catalog-sync-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font-size:.8rem;font-weight:500;color:var(--text-primary);list-style:none}
+.catalog-sync-summary::-webkit-details-marker{display:none}
+.catalog-sync-pill{font-size:.7rem;padding:2px 7px;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-secondary)}
+.catalog-sync-body{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.catalog-sync-toggle-row{display:flex;align-items:center;gap:8px;font-size:.78rem;color:var(--text-primary);cursor:pointer}
+.catalog-sync-url-row{display:flex;align-items:center;gap:6px}
+.catalog-sync-url-input{flex:1;min-width:0;height:30px;padding:0 9px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:.76rem}
+.catalog-sync-hint{margin:0;font-size:.72rem;line-height:1.45;color:var(--text-secondary)}

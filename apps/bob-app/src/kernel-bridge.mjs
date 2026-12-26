@@ -210,6 +210,8 @@ export function createKernelBridge(invoke, isAvailable) {
     },
     providerVariantSet: (providerId, variant) =>
       call('app_provider_variant_set', { providerId, variant }),
+    catalogSyncSettingsSet: (enabled, customUrl = '') =>
+      call('app_catalog_sync_settings_set', { enabled: Boolean(enabled), customUrl: String(customUrl || '') }),
     customModelSave: ({ name, modelId, baseUrl, apiKey }) =>
       call('app_custom_model_save', {
         name,

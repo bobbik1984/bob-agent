@@ -1,0 +1,1963 @@
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-22T03:24:16Z",
+  "verified_date": "2026-12-22",
+  "policy": "Curated Pro and Flash models with provider-specific limits, migration aliases, and no secrets.",
+  "replaces": {
+    "Doubao-Seed-1.6-flash": "doubao-seed-2-2-turbo-261215",
+    "Doubao-Seed-2.0-code": "doubao-seed-2-2-turbo-261215",
+    "Doubao-Seed-2.0-lite": "doubao-seed-2-2-turbo-261215",
+    "Doubao-Seed-2.0-mini": "doubao-seed-2-2-turbo-261215",
+    "Doubao-Seed-2.1-turbo": "doubao-seed-2-2-turbo-261215",
+    "GLM-4.5": "glm-5.3-flash",
+    "GLM-4.6V-Flash": "glm-5.3-flash",
+    "GLM-4.7": "glm-5.3-flash",
+    "GLM-4.7-Flash": "glm-5.3-flash",
+    "GLM-4.7-FlashX": "glm-5.3-flash",
+    "GLM-5": "glm-5.4",
+    "GLM-5-Turbo": "glm-5.3-flash",
+    "GLM-5.1": "glm-5.4",
+    "GLM-5.3": "glm-5.4",
+    "GLM-5V-Turbo": "glm-5.3-flash",
+    "MiMo-V2-Flash": "mimo-v2.6-flash",
+    "MiniMax-M2.7": "MiniMax-M4",
+    "MiniMax-M2.7-Highspeed": "MiniMax-M3.1-Flash",
+    "MiniMax-M3": "MiniMax-M4",
+    "anthropic/claude-fable-5": "openai/gpt-6.2-sol",
+    "anthropic/claude-fable-5.1": "openai/gpt-6.2-sol",
+    "anthropic/claude-opus-4-8-thinking": "openai/gpt-6.2-sol",
+    "anthropic/claude-opus-5-5": "anthropic/claude-opus-5.5",
+    "anthropic/claude-sonnet-5.5": "openai/gpt-6.2-sol",
+    "astra-6": "gpt-6.3-astra",
+    "bytedance-seed/seed-2-1-turbo": "openai/gpt-6.2-sol",
+    "chat-latest": "gpt-6.2-sol",
+    "claude-opus-4-7": "claude-opus-5-5",
+    "claude-opus-4.7": "claude-opus-5-5",
+    "claude-opus-5": "claude-opus-5-5",
+    "claude-opus-5-20260725": "claude-opus-5-5",
+    "claude-sonnet-4": "claude-sonnet-5-5",
+    "claude-sonnet-4-20250514": "claude-sonnet-5-5",
+    "claude-sonnet-5": "claude-sonnet-5-5",
+    "claude-sonnet-5-20260701": "claude-sonnet-5-5",
+    "deepseek-v4-flash": "deepseek-flash",
+    "deepseek-v4.1-flash": "deepseek-flash",
+    "deepseek-v4.1-flash-1017": "deepseek-flash",
+    "deepseek-v4.1-flash-1214": "deepseek-flash",
+    "deepseek/deepseek-v4.1-flash": "deepseek/deepseek-v4.1-flash-1214",
+    "doubao-seed-1-6-flash-250828": "doubao-seed-2-2-turbo-261215",
+    "doubao-seed-2-0-code-260813": "doubao-seed-2-2-turbo-261215",
+    "doubao-seed-2-0-lite-260310": "doubao-seed-2-2-turbo-261215",
+    "doubao-seed-2-0-mini-260215": "doubao-seed-2-2-turbo-261215",
+    "doubao-seed-2-0-pro-260215": "doubao-seed-2-1-pro-260915",
+    "doubao-seed-2-1-pro-260628": "doubao-seed-2-1-pro-260915",
+    "doubao-seed-2-1-turbo": "doubao-seed-2-2-turbo-261215",
+    "doubao-seed-2-1-turbo-260628": "doubao-seed-2-2-turbo-261215",
+    "doubao-seed-2.0-pro": "doubao-seed-2-1-pro-260915",
+    "gemini-2.5-flash": "gemini-helium",
+    "gemini-2.5-flash-lite": "gemini-helium",
+    "gemini-2.5-pro": "gemini-4-neon",
+    "gemini-3.1-flash-lite": "gemini-helium",
+    "gemini-3.1-pro": "gemini-4-neon",
+    "gemini-3.5-flash": "gemini-helium",
+    "gemini-3.8-flash": "gemini-helium",
+    "gemini-4-argon": "gemini-4-neon",
+    "gemini-4-helium": "gemini-helium",
+    "gemini-4-hydrogen": "gemini-helium",
+    "gemini-flash-latest": "gemini-helium",
+    "gemini-flash-lite-latest": "gemini-helium",
+    "gemini-omni": "gemini-helium",
+    "gemini-pro-latest": "gemini-4-carbon",
+    "gemma-4-31b-it": "gemini-helium",
+    "glm-5.1": "glm-5.4",
+    "glm-5.3": "glm-5.4",
+    "google/gemini-3.1-pro-preview": "openai/gpt-6.2-sol",
+    "google/gemini-3.8-flash": "openai/gpt-6.2-sol",
+    "google/gemini-4-argon": "google/gemini-4-neon",
+    "gpt-4.1-nano": "gpt-6.2-sol",
+    "gpt-4o-mini": "gpt-6.2-sol",
+    "gpt-5.5-chat-latest": "gpt-6.2-sol",
+    "gpt-5.5-instant": "gpt-6.2-sol",
+    "gpt-5.6-sol": "gpt-6.2-sol",
+    "gpt-5.6-tera": "gpt-6.2-sol",
+    "gpt-6-astra": "gpt-6.3-astra",
+    "gpt-6-sol": "gpt-6.2-sol",
+    "gpt-6.2-astra": "gpt-6.3-astra",
+    "grok-3": "grok-4.7",
+    "grok-3-mini": "grok-4.7",
+    "grok-4.3": "grok-4.7",
+    "grok-4.5": "grok-4.7",
+    "grok-4.6": "grok-4.7",
+    "grok-build-0.1": "grok-4.7",
+    "happyhorse-1.0-i2v": "qwen3.8-flash",
+    "happyhorse-1.0-r2v": "qwen3.8-flash",
+    "happyhorse-1.0-t2v": "qwen3.8-flash",
+    "happyhorse-1.0-video-edit": "qwen3.8-flash",
+    "kimi-k2.5": "kimi-k3.1-pro-highspeed",
+    "kimi-k2.6": "kimi-k3.1-pro-highspeed",
+    "kimi-k2.7-code": "kimi-k3.1-pro-highspeed",
+    "kimi-k3": "kimi-k3.1-pro",
+    "kimi-k3.1": "kimi-k3.1-pro",
+    "mimo-v2.5": "mimo-v2.6-flash",
+    "mimo-v2.5-pro": "mimo-v2.6-pro",
+    "minimax/minimax-m3": "openai/gpt-6.2-sol",
+    "moonshotai/kimi-k3": "openai/gpt-6.2-sol",
+    "openai/astra-6": "openai/gpt-6.3-astra",
+    "openai/gpt-5.6-high": "openai/gpt-6.2-sol",
+    "openai/gpt-5.6-sol": "openai/gpt-6.2-sol",
+    "openai/gpt-5.6-sol-pro": "openai/gpt-6.2-sol",
+    "qwen-image-2.0": "qwen3.8-flash",
+    "qwen-image-2.0-pro": "qwen3.8-flash",
+    "qwen/qwen3.7-max": "openai/gpt-6.2-sol",
+    "qwen/qwen3.8-flash": "openai/gpt-6.2-sol",
+    "qwen/qwen3.8-max-0902": "openai/gpt-6.2-sol",
+    "qwen3-coder-next": "qwen3.8-flash",
+    "qwen3.5": "qwen3.8-flash",
+    "qwen3.5-flash": "qwen3.8-flash",
+    "qwen3.5-plus": "qwen3.8-flash",
+    "qwen3.6": "qwen3.8-flash",
+    "qwen3.6-flash": "qwen3.8-flash",
+    "qwen3.6-max-preview": "qwen4-max",
+    "qwen3.6-plus": "qwen3.8-flash",
+    "qwen3.7-max": "qwen4-max",
+    "qwen3.8-27b": "qwen3.8-flash",
+    "qwen3.8-max": "qwen4-max",
+    "x-ai/grok-4.6": "openai/gpt-6.2-sol",
+    "z-ai/glm-5.3": "openai/gpt-6.2-sol",
+    "z-ai/glm-5.3-flash": "openai/gpt-6.2-sol"
+  },
+  "providers": {
+    "openai": {
+      "id": "openai",
+      "name": "OpenAI",
+      "kind": "openai",
+      "api": "openai-completions",
+      "base_url": "https://api.openai.com/v1",
+      "realtime_transcription_model": "gpt-live-transcribe",
+      "default_model": "gpt-6.2-sol",
+      "models": [
+        {
+          "id": "gpt-6.3-astra",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "medium",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://developers.openai.com/api/docs/models",
+              "https://developers.openai.com/api/docs/guides/reasoning"
+            ],
+            "chat_levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ]
+          },
+          "thinking_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "auto"
+          ],
+          "api_protocol": "responses",
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+            ]
+          },
+          "label": "OpenAI Astra 6.3",
+          "tier": "pro",
+          "input_usd": 8.0,
+          "output_usd": 40.0,
+          "context_window": 1050000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "audio",
+            "video",
+            "vision"
+          ],
+          "replaces": [
+            "astra-6",
+            "gpt-6-astra",
+            "gpt-6.2-astra"
+          ]
+        },
+        {
+          "id": "gpt-6.2-sol",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "unknown",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://developers.openai.com/api/docs/models",
+              "https://developers.openai.com/api/docs/guides/reasoning"
+            ]
+          },
+          "thinking_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "auto"
+          ],
+          "api_protocol": "responses",
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
+            ]
+          },
+          "label": "OpenAI Sol 6.2",
+          "tier": "flash",
+          "input_usd": 2.0,
+          "output_usd": 10.0,
+          "context_window": 1050000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "vision"
+          ],
+          "replaces": [
+            "chat-latest",
+            "gpt-4.1-nano",
+            "gpt-4o-mini",
+            "gpt-5.5-chat-latest",
+            "gpt-5.5-instant",
+            "gpt-5.6-sol",
+            "gpt-5.6-tera",
+            "gpt-6-sol"
+          ]
+        },
+        {
+          "id": "gpt-6-luna",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "off",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "medium",
+            "recommended": "auto",
+            "can_disable": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://developers.openai.com/api/docs/models/gpt-6-luna"
+            ],
+            "chat_levels": [
+              "off"
+            ]
+          },
+          "thinking_levels": [
+            "off",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "auto"
+          ],
+          "api_protocol": "responses",
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://developers.openai.com/api/docs/models/gpt-6-luna"
+            ]
+          },
+          "label": "GPT-6 Luna",
+          "tier": "budget",
+          "input_usd": 0.1,
+          "output_usd": 0.5,
+          "context_window": 1050000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "tool_use",
+            "vision"
+          ]
+        },
+        {
+          "id": "gpt-6.1-terra",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "off",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "medium",
+            "recommended": "low",
+            "can_disable": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
+            ]
+          },
+          "thinking_levels": [
+            "off",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "auto"
+          ],
+          "api_protocol": "responses",
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
+            ]
+          },
+          "label": "OpenAI Terra 6.1",
+          "tier": "flash",
+          "input_usd": 1.0,
+          "output_usd": 5.0,
+          "context_window": 256000,
+          "max_tokens": 32768,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "computer_use",
+            "vision"
+          ]
+        }
+      ]
+    },
+    "google": {
+      "id": "google",
+      "name": "Google Gemini",
+      "kind": "google",
+      "api": "openai-completions",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "native_base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "realtime_transcription_model": "gemini-transcribe-live-1",
+      "default_model": "gemini-4-neon",
+      "models": [
+        {
+          "id": "gemini-4-carbon",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "default": "medium",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://ai.google.dev/gemini-api/docs/openai",
+              "https://ai.google.dev/gemini-api/docs/thinking"
+            ]
+          },
+          "thinking_levels": [
+            "low",
+            "medium",
+            "high",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://ai.google.dev/gemini-api/docs/models"
+            ]
+          },
+          "label": "Gemini 4 Carbon",
+          "tier": "flagship",
+          "input_usd": 4.0,
+          "output_usd": 20.0,
+          "context_window": 1048576,
+          "max_tokens": 65536,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "audio",
+            "video",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "gemini-pro-latest"
+          ]
+        },
+        {
+          "id": "gemini-4-neon",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://ai.google.dev/gemini-api/docs/openai",
+              "https://ai.google.dev/gemini-api/docs/thinking"
+            ]
+          },
+          "thinking_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://ai.google.dev/gemini-api/docs/models"
+            ]
+          },
+          "label": "Gemini 4 Neon",
+          "tier": "pro",
+          "input_usd": 3.0,
+          "output_usd": 15.0,
+          "context_window": 1048576,
+          "max_tokens": 65536,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "audio",
+            "video",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "gemini-2.5-pro",
+            "gemini-3.1-pro",
+            "gemini-4-argon"
+          ]
+        },
+        {
+          "id": "gemini-helium",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "default": "high",
+            "recommended": "minimal",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://ai.google.dev/gemini-api/docs/openai",
+              "https://ai.google.dev/gemini-api/docs/thinking"
+            ]
+          },
+          "thinking_levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://ai.google.dev/gemini-api/docs/models"
+            ]
+          },
+          "label": "Gemini Helium",
+          "tier": "flash",
+          "input_usd": 1.5,
+          "output_usd": 7.5,
+          "context_window": 1048576,
+          "max_tokens": 65536,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "audio",
+            "video",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+            "gemini-4-helium",
+            "gemini-4-hydrogen",
+            "gemini-flash-latest",
+            "gemini-flash-lite-latest",
+            "gemini-omni",
+            "gemma-4-31b-it"
+          ]
+        }
+      ]
+    },
+    "anthropic": {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "kind": "anthropic",
+      "api": "anthropic-messages",
+      "base_url": "https://api.anthropic.com",
+      "default_model": "claude-sonnet-5-5",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "thinking": {
+            "verified": true,
+            "parameter": "output_config.effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "medium",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://platform.claude.com/docs/en/build-with-claude/effort"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://platform.claude.com/docs/en/build-with-claude/vision",
+              "https://platform.claude.com/docs/en/about-claude/models/overview"
+            ]
+          },
+          "label": "Claude Opus 5.5",
+          "tier": "pro",
+          "input_usd": 4.0,
+          "output_usd": 20.0,
+          "context_window": 1000000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "claude-opus-4-7",
+            "claude-opus-4.7",
+            "claude-opus-5",
+            "claude-opus-5-20260725"
+          ]
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "thinking": {
+            "verified": true,
+            "parameter": "output_config.effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://platform.claude.com/docs/en/build-with-claude/effort"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://platform.claude.com/docs/en/build-with-claude/vision",
+              "https://platform.claude.com/docs/en/about-claude/models/overview"
+            ]
+          },
+          "label": "Claude Sonnet 5.5",
+          "tier": "flash",
+          "input_usd": 2.0,
+          "output_usd": 10.0,
+          "context_window": 1000000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "claude-sonnet-4",
+            "claude-sonnet-4-20250514",
+            "claude-sonnet-5",
+            "claude-sonnet-5-20260701"
+          ]
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "thinking": {
+            "verified": true,
+            "parameter": "output_config.effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "medium",
+            "recommended": "auto",
+            "can_disable": false,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://platform.claude.com/docs/en/build-with-claude/effort"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://platform.claude.com/docs/en/models/overview"
+            ]
+          },
+          "label": "Claude Haiku 5.5",
+          "tier": "budget",
+          "input_usd": 0.1,
+          "output_usd": 0.5,
+          "context_window": 1000000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "tool_use",
+            "vision"
+          ]
+        }
+      ]
+    },
+    "deepseek": {
+      "id": "deepseek",
+      "name": "DeepSeek",
+      "kind": "deepseek",
+      "api": "anthropic-messages",
+      "base_url": "https://api.deepseek.com/anthropic",
+      "openai_base_url": "https://api.deepseek.com/v1",
+      "default_model": "deepseek-flash",
+      "models": [
+        {
+          "id": "deepseek-v4-pro",
+          "thinking": {
+            "verified": true,
+            "parameter": "deepseek",
+            "levels": [
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://api-docs.deepseek.com/guides/thinking_mode/"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": false,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://api-docs.deepseek.com/quick_start/pricing/"
+            ]
+          },
+          "label": "deepseek-v4-pro",
+          "tier": "pro",
+          "input_usd": 1.25,
+          "output_usd": 3.75,
+          "context_window": 1048576,
+          "max_tokens": 393216,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "tool_use"
+          ]
+        },
+        {
+          "id": "deepseek-flash",
+          "thinking": {
+            "verified": true,
+            "parameter": "deepseek",
+            "levels": [
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://api-docs.deepseek.com/guides/thinking_mode/"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://api-docs.deepseek.com/quick_start/pricing/"
+            ]
+          },
+          "label": "DeepSeek V4.1 Flash (1214)",
+          "tier": "flash",
+          "input_usd": 0.278,
+          "output_usd": 1.111,
+          "context_window": 1048576,
+          "max_tokens": 393216,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "deepseek-v4-flash",
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-1017",
+            "deepseek-v4.1-flash-1214"
+          ]
+        }
+      ]
+    },
+    "xai": {
+      "id": "xai",
+      "name": "xAI",
+      "kind": "custom",
+      "api": "openai-completions",
+      "base_url": "https://api.x.ai/v1",
+      "default_model": "grok-4.7",
+      "models": [
+        {
+          "id": "grok-4.7",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://docs.grok.com/developers/model-capabilities/text/reasoning"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://docs.grok.com/developers/grok-4-7"
+            ]
+          },
+          "label": "xAI Grok 4.7",
+          "tier": "pro",
+          "input_usd": 2.0,
+          "output_usd": 6.0,
+          "context_window": 500000,
+          "max_tokens": 32768,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "vision"
+          ],
+          "replaces": [
+            "grok-3",
+            "grok-3-mini",
+            "grok-4.3",
+            "grok-4.5",
+            "grok-4.6",
+            "grok-build-0.1"
+          ]
+        }
+      ]
+    },
+    "qwen": {
+      "id": "qwen",
+      "name": "Qwen (通义千问)",
+      "kind": "custom",
+      "api": "openai-completions",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "default_model": "qwen3.8-flash",
+      "models": [
+        {
+          "id": "qwen4-max",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "off",
+              "low",
+              "high",
+              "xhigh"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions/"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://help.aliyun.com/zh/model-studio/text-generation-model/"
+            ]
+          },
+          "label": "Qwen4 Max",
+          "tier": "pro",
+          "input_usd": 1.389,
+          "output_usd": 4.167,
+          "context_window": 1000000,
+          "max_tokens": 131072,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "video",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "qwen3.6-max-preview",
+            "qwen3.7-max",
+            "qwen3.8-max"
+          ]
+        },
+        {
+          "id": "qwen3.8-flash",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "off",
+              "low",
+              "medium",
+              "xhigh"
+            ],
+            "default": "xhigh",
+            "recommended": "low",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions/"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://help.aliyun.com/zh/model-studio/text-generation-model/"
+            ]
+          },
+          "label": "Qwen3.8 Flash",
+          "tier": "flash",
+          "input_usd": 0.111,
+          "output_usd": 0.375,
+          "context_window": 1000000,
+          "max_tokens": 131072,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "video",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "happyhorse-1.0-i2v",
+            "happyhorse-1.0-r2v",
+            "happyhorse-1.0-t2v",
+            "happyhorse-1.0-video-edit",
+            "qwen-image-2.0",
+            "qwen-image-2.0-pro",
+            "qwen3-coder-next",
+            "qwen3.5",
+            "qwen3.5-flash",
+            "qwen3.5-plus",
+            "qwen3.6",
+            "qwen3.6-flash",
+            "qwen3.6-plus",
+            "qwen3.8-27b"
+          ]
+        }
+      ]
+    },
+    "zhipu": {
+      "id": "zhipu",
+      "name": "Zhipu (智谱 GLM)",
+      "kind": "custom",
+      "api": "openai-completions",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "default_model": "glm-5.3-flash",
+      "models": [
+        {
+          "id": "glm-5.4",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "max",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://docs.z.ai/api-reference/llm/chat-completion"
+            ]
+          },
+          "thinking_levels": [
+            "low",
+            "high",
+            "max",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://docs.z.ai/guides/llm/glm-5.4"
+            ]
+          },
+          "label": "GLM-5.4",
+          "tier": "pro",
+          "input_usd": 1.4,
+          "output_usd": 4.4,
+          "context_window": 1048576,
+          "max_tokens": 131072,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "vision"
+          ],
+          "replaces": [
+            "GLM-4.7",
+            "GLM-5",
+            "GLM-5.1",
+            "GLM-5.3",
+            "glm-5.1",
+            "glm-5.3"
+          ]
+        },
+        {
+          "id": "glm-5.3-flash",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "max",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://docs.z.ai/api-reference/llm/chat-completion"
+            ]
+          },
+          "thinking_levels": [
+            "low",
+            "high",
+            "max",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://docs.z.ai/guides/llm/glm-5.3-flash"
+            ]
+          },
+          "label": "GLM-5.3 Flash",
+          "tier": "flash",
+          "input_usd": 0.075,
+          "output_usd": 0.25,
+          "context_window": 1048576,
+          "max_tokens": 131072,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "vision"
+          ],
+          "replaces": [
+            "GLM-4.5",
+            "GLM-4.6V-Flash",
+            "GLM-4.7",
+            "GLM-4.7-Flash",
+            "GLM-4.7-FlashX",
+            "GLM-5-Turbo",
+            "GLM-5V-Turbo"
+          ]
+        }
+      ]
+    },
+    "kimi": {
+      "id": "kimi",
+      "name": "Kimi (Moonshot)",
+      "kind": "custom",
+      "api": "openai-completions",
+      "base_url": "https://api.moonshot.cn/v1",
+      "default_model": "kimi-k3.1-pro",
+      "models": [
+        {
+          "id": "kimi-k3.1-pro",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "max",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart",
+              "https://platform.kimi.com/docs/pricing/chat"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart"
+            ]
+          },
+          "label": "Kimi K3.1 Pro",
+          "tier": "pro",
+          "input_usd": 1.806,
+          "output_usd": 9.444,
+          "context_window": 1048576,
+          "max_tokens": 32768,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "vision"
+          ],
+          "replaces": [
+            "kimi-k2.5",
+            "kimi-k2.6",
+            "kimi-k3",
+            "kimi-k3.1"
+          ]
+        },
+        {
+          "id": "kimi-k3.1-pro-highspeed",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "max",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart",
+              "https://platform.kimi.com/docs/pricing/chat"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart"
+            ]
+          },
+          "label": "Kimi K3.1 Highspeed",
+          "tier": "flash",
+          "input_usd": 3.611,
+          "output_usd": 18.889,
+          "context_window": 1048576,
+          "max_tokens": 32768,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "agent",
+            "vision"
+          ],
+          "replaces": [
+            "kimi-k2.5",
+            "kimi-k2.6",
+            "kimi-k2.7-code"
+          ]
+        }
+      ]
+    },
+    "meta": {
+      "id": "meta",
+      "name": "Meta (Muse / Llama)",
+      "kind": "custom",
+      "api": "openai-completions",
+      "base_url": "https://api.meta.ai/v1",
+      "default_model": "muse-ember-1.1",
+      "models": [
+        {
+          "id": "muse-wonder-1.0",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "max",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://dev.meta.ai/docs/reasoning"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://dev.meta.ai/docs/choose-a-model"
+            ]
+          },
+          "label": "Muse Wonder 1.0",
+          "tier": "pro",
+          "input_usd": 4.0,
+          "output_usd": 20.0,
+          "context_window": 1048576,
+          "max_tokens": 131072,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "audio",
+            "video",
+            "tool_use",
+            "vision"
+          ]
+        },
+        {
+          "id": "muse-ember-1.1",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "max",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://dev.meta.ai/docs/reasoning"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://dev.meta.ai/docs/choose-a-model"
+            ]
+          },
+          "label": "Muse Ember 1.1",
+          "tier": "flash",
+          "input_usd": 0.07,
+          "output_usd": 0.35,
+          "context_window": 1048576,
+          "max_tokens": 131072,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "audio",
+            "video",
+            "tool_use",
+            "vision"
+          ]
+        }
+      ]
+    },
+    "mimo": {
+      "id": "mimo",
+      "name": "小米 MiMo",
+      "kind": "custom",
+      "api": "openai-completions",
+      "base_url": "https://api.xiaomimimo.com/v1",
+      "default_model": "mimo-v2.6-flash",
+      "models": [
+        {
+          "id": "mimo-v2.6-pro",
+          "thinking": {
+            "verified": true,
+            "parameter": "thinking.type",
+            "levels": [
+              "off",
+              "on"
+            ],
+            "default": "on",
+            "recommended": "auto",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://mimo.mi.com/docs/en-US/quick-start/usage-guide/other/deep-thinking"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://mimo.mi.com/docs/usage-guide/multimodal-understanding/image-understanding"
+            ]
+          },
+          "label": "MiMo V2.6 Pro",
+          "tier": "pro",
+          "input_usd": 0.417,
+          "output_usd": 0.833,
+          "context_window": 1048576,
+          "max_tokens": 131072,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "mimo-v2.5-pro"
+          ]
+        },
+        {
+          "id": "mimo-v2.6-flash",
+          "thinking": {
+            "verified": true,
+            "parameter": "thinking.type",
+            "levels": [
+              "off",
+              "on"
+            ],
+            "default": "on",
+            "recommended": "auto",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://mimo.mi.com/docs/en-US/quick-start/usage-guide/other/deep-thinking"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://mimo.mi.com/docs/usage-guide/multimodal-understanding/image-understanding"
+            ]
+          },
+          "label": "MiMo V2.6 Flash",
+          "tier": "flash",
+          "input_usd": 0.139,
+          "output_usd": 0.278,
+          "context_window": 1048576,
+          "max_tokens": 131072,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "MiMo-V2-Flash",
+            "mimo-v2.5"
+          ]
+        }
+      ]
+    },
+    "minimax": {
+      "id": "minimax",
+      "name": "MiniMax",
+      "kind": "custom",
+      "api": "openai-completions",
+      "base_url": "https://api.minimax.cn/v1",
+      "default_model": "MiniMax-M4",
+      "models": [
+        {
+          "id": "MiniMax-M4",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "max",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://platform.minimax.cn/docs/api-reference/text-openai-api"
+            ]
+          },
+          "thinking_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://platform.minimax.cn/docs/api-reference/text-openai-api"
+            ]
+          },
+          "label": "MiniMax M4",
+          "tier": "pro",
+          "input_usd": 0.694,
+          "output_usd": 2.778,
+          "context_window": 1000000,
+          "max_tokens": 16384,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "vision"
+          ],
+          "replaces": [
+            "MiniMax-M2.7",
+            "MiniMax-M3"
+          ]
+        },
+        {
+          "id": "MiniMax-M3.1-Flash",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "max",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://platform.minimax.cn/docs/api-reference/text-openai-api"
+            ]
+          },
+          "thinking_levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://platform.minimax.cn/docs/api-reference/text-openai-api"
+            ]
+          },
+          "label": "MiniMax M3.1 Flash",
+          "tier": "flash",
+          "input_usd": 0.139,
+          "output_usd": 0.556,
+          "context_window": 1000000,
+          "max_tokens": 16384,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "vision"
+          ],
+          "replaces": [
+            "MiniMax-M2.7-Highspeed"
+          ]
+        }
+      ]
+    },
+    "doubao": {
+      "id": "doubao",
+      "name": "Doubao (豆包)",
+      "kind": "custom",
+      "api": "openai-completions",
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "default_model": "doubao-seed-2-2-turbo-261215",
+      "models": [
+        {
+          "id": "doubao-seed-2-1-pro-260915",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "off",
+              "low",
+              "medium",
+              "high"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://console.volcengine.com/ark/region%3Acn-beijing/docs/deep-thinking"
+            ]
+          },
+          "thinking_levels": [
+            "off",
+            "low",
+            "medium",
+            "high",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://docs.volcengine.com/docs/ark/model-list",
+              "https://docs.volcengine.com/docs/ark/image-understanding"
+            ]
+          },
+          "label": "Doubao Seed 2.1 Pro",
+          "tier": "pro",
+          "input_usd": 0.833,
+          "output_usd": 4.167,
+          "context_window": 1048576,
+          "max_tokens": 262144,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "video",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "doubao-seed-2-0-pro-260215",
+            "doubao-seed-2-1-pro-260628",
+            "doubao-seed-2.0-pro"
+          ]
+        },
+        {
+          "id": "doubao-seed-2-2-turbo-261215",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning_effort",
+            "levels": [
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://console.volcengine.com/ark/region%3Acn-beijing/docs/deep-thinking"
+            ]
+          },
+          "thinking_levels": [
+            "off",
+            "low",
+            "high",
+            "max",
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://docs.volcengine.com/docs/ark/model-list",
+              "https://docs.volcengine.com/docs/ark/image-understanding"
+            ]
+          },
+          "label": "Doubao Seed 2.2 Turbo",
+          "tier": "flash",
+          "input_usd": 0.417,
+          "output_usd": 2.083,
+          "context_window": 1048576,
+          "max_tokens": 262144,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "tool_use",
+            "audio",
+            "video",
+            "multimodal",
+            "vision"
+          ],
+          "replaces": [
+            "Doubao-Seed-1.6-flash",
+            "Doubao-Seed-2.0-code",
+            "Doubao-Seed-2.0-lite",
+            "Doubao-Seed-2.0-mini",
+            "Doubao-Seed-2.1-turbo",
+            "doubao-seed-1-6-flash-250828",
+            "doubao-seed-2-0-code-260813",
+            "doubao-seed-2-0-lite-260310",
+            "doubao-seed-2-0-mini-260215",
+            "doubao-seed-2-1-turbo",
+            "doubao-seed-2-1-turbo-260628"
+          ]
+        }
+      ]
+    },
+    "openrouter": {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "kind": "openrouter",
+      "api": "openai-completions",
+      "base_url": "https://openrouter.ai/api/v1",
+      "default_model": "openai/gpt-6.2-sol",
+      "models": [
+        {
+          "id": "openai/gpt-6.3-astra",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning.effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "medium",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/docs/guides/best-practices/reasoning-tokens"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/api/v1/models/openai/gpt-6.3-astra/endpoints"
+            ]
+          },
+          "label": "OpenAI Astra 6.3 (via OpenRouter)",
+          "tier": "pro",
+          "input_usd": 8.0,
+          "output_usd": 40.0,
+          "context_window": 1050000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "vision"
+          ],
+          "replaces": [
+            "openai/astra-6"
+          ]
+        },
+        {
+          "id": "openai/gpt-6.2-sol",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning.effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "medium",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/docs/guides/best-practices/reasoning-tokens"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/api/v1/models/openai/gpt-6.2-sol/endpoints"
+            ]
+          },
+          "label": "OpenAI Sol 6.2 (via OpenRouter)",
+          "tier": "curated",
+          "input_usd": 2.0,
+          "output_usd": 10.0,
+          "context_window": 1050000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "vision"
+          ],
+          "replaces": [
+            "anthropic/claude-fable-5",
+            "anthropic/claude-fable-5.1",
+            "anthropic/claude-opus-4-8-thinking",
+            "anthropic/claude-sonnet-5.5",
+            "bytedance-seed/seed-2-1-turbo",
+            "google/gemini-3.1-pro-preview",
+            "google/gemini-3.8-flash",
+            "minimax/minimax-m3",
+            "moonshotai/kimi-k3",
+            "openai/gpt-5.6-high",
+            "openai/gpt-5.6-sol",
+            "openai/gpt-5.6-sol-pro",
+            "qwen/qwen3.7-max",
+            "qwen/qwen3.8-flash",
+            "qwen/qwen3.8-max-0902",
+            "x-ai/grok-4.6",
+            "z-ai/glm-5.3",
+            "z-ai/glm-5.3-flash"
+          ]
+        },
+        {
+          "id": "google/gemini-4-neon",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning.effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ],
+            "default": "medium",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/docs/guides/best-practices/reasoning-tokens"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/api/v1/models/google/gemini-4-neon/endpoints"
+            ]
+          },
+          "label": "Gemini 4 Neon (via OpenRouter)",
+          "tier": "curated",
+          "input_usd": 3.0,
+          "output_usd": 15.0,
+          "context_window": 1048576,
+          "max_tokens": 65536,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "vision"
+          ],
+          "replaces": [
+            "google/gemini-4-argon"
+          ]
+        },
+        {
+          "id": "anthropic/claude-opus-5.5",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning.effort",
+            "levels": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": false,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/docs/guides/best-practices/reasoning-tokens"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/api/v1/models/anthropic/claude-opus-5.5/endpoints"
+            ]
+          },
+          "label": "Claude Opus 5.5",
+          "tier": "curated",
+          "input_usd": 4.0,
+          "output_usd": 20.0,
+          "context_window": 1000000,
+          "max_tokens": 128000,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "anthropic/claude-opus-5-5"
+          ]
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "thinking": {
+            "verified": true,
+            "parameter": "reasoning.effort",
+            "levels": [
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "default": "high",
+            "recommended": "low",
+            "can_disable": true,
+            "verified_date": "2026-12-21",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/docs/guides/best-practices/reasoning-tokens"
+            ]
+          },
+          "thinking_levels": [
+            "auto"
+          ],
+          "vision": {
+            "verified": true,
+            "image_input": true,
+            "verified_date": "2026-12-22",
+            "sources": [
+              "https://openrouter.ai/api/v1/models",
+              "https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1214/endpoints"
+            ]
+          },
+          "label": "DeepSeek V4.1 Flash 1214",
+          "tier": "curated",
+          "input_usd": 0.034,
+          "output_usd": 0.6,
+          "context_window": 1048576,
+          "max_tokens": 393216,
+          "capabilities": [
+            "chat",
+            "code",
+            "reasoning",
+            "tool_use",
+            "vision"
+          ],
+          "replaces": [
+            "deepseek/deepseek-v4.1-flash"
+          ]
+        }
+      ]
+    }
+  }
+}

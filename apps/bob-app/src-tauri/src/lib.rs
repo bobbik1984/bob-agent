@@ -1284,6 +1284,7 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
             direct_llm::app_provider_key_set,
             direct_llm::app_model_role_assign,
             direct_llm::app_provider_variant_set,
+            direct_llm::app_catalog_sync_settings_set,
             direct_llm::app_custom_model_save,
             direct_llm::app_custom_model_delete,
             direct_llm::app_dsh_receipt,

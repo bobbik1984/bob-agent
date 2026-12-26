@@ -88,6 +88,10 @@ const {
   clearProviderKey,
   selectRoleModel,
   discoverLatestModels,
+  catalogSyncEnabled,
+  customCatalogUrl,
+  catalogSyncSaving,
+  saveCatalogSyncSettings,
   setProviderVariant,
   addCustomModel,
   removeCustomModel,
@@ -327,6 +331,42 @@ async function handleSendTestApprovalNotification() {
                 {{ discoveringModels ? t('discoveringModelsBtn') : t('discoverLatestModelsBtn') }}
               </button>
             </div>
+
+            <details class="catalog-sync-box">
+              <summary class="catalog-sync-summary">
+                <span>{{ t('catalogSyncSummary') }}</span>
+                <small class="catalog-sync-pill">{{ catalogSyncEnabled ? (customCatalogUrl ? t('catalogSyncModeCustom') : t('catalogSyncModeOfficial')) : t('catalogSyncModeOffline') }}</small>
+              </summary>
+              <div class="catalog-sync-body">
+                <label class="catalog-sync-toggle-row">
+                  <input
+                    type="checkbox"
+                    :checked="catalogSyncEnabled"
+                    :disabled="catalogSyncSaving"
+                    @change="saveCatalogSyncSettings($event.target.checked, customCatalogUrl)"
+                  />
+                  <span>{{ t('catalogSyncToggleLabel') }}</span>
+                </label>
+                <div v-if="catalogSyncEnabled" class="catalog-sync-url-row">
+                  <input
+                    v-model="customCatalogUrl"
+                    type="url"
+                    class="catalog-sync-url-input"
+                    :placeholder="t('catalogSyncUrlPlaceholder')"
+                    :disabled="catalogSyncSaving"
+                  />
+                  <button
+                    type="button"
+                    class="mini-ghost-btn"
+                    :disabled="catalogSyncSaving"
+                    @click="saveCatalogSyncSettings(catalogSyncEnabled, customCatalogUrl)"
+                  >
+                    {{ t('catalogSyncSaveBtn') }}
+                  </button>
+                </div>
+                <p class="catalog-sync-hint">{{ t('catalogSyncHint') }}</p>
+              </div>
+            </details>
 
             <div class="role-cards-grid">
               <button

@@ -91,6 +91,9 @@ const quickSwitcherOpen = ref(false);
 const quickSwitcherProviderId = ref('deepseek');
 const quickSwitcherSearchQuery = ref('');
 const discoveringModels = ref(false);
+const catalogSyncEnabled = ref(true);
+const customCatalogUrl = ref('');
+const catalogSyncSaving = ref(false);
 const quickPopoverRef = ref(null);
 const quickPillRef = ref(null);
 const keyInputs = reactive({});
@@ -475,6 +478,16 @@ function applyModelHubSnapshot(snap, { preserveRemoteNodes = false } = {}) {
   if (snap.prepaidUsage || snap.prepaid_usage) {
     modelHub.value.state.prepaid_usage = snap.prepaidUsage || snap.prepaid_usage;
   }
+  if (typeof snap.catalogSyncEnabled === 'boolean') {
+    catalogSyncEnabled.value = snap.catalogSyncEnabled;
+  } else if (typeof snap.catalog_sync_enabled === 'boolean') {
+    catalogSyncEnabled.value = snap.catalog_sync_enabled;
+  }
+  if (typeof snap.customCatalogUrl === 'string') {
+    customCatalogUrl.value = snap.customCatalogUrl;
+  } else if (typeof snap.custom_catalog_url === 'string') {
+    customCatalogUrl.value = snap.custom_catalog_url;
+  }
   if (snap.active_profile) {
     modelHub.value.active_profile = snap.active_profile;
     syncProviderForm(snap.active_profile);
@@ -693,6 +706,23 @@ async function setProviderVariant(providerId, variant) {
   }
 }
 
+async function saveCatalogSyncSettings(nextEnabled = catalogSyncEnabled.value, nextUrl = customCatalogUrl.value) {
+  if (catalogSyncSaving.value) return false;
+  catalogSyncSaving.value = true;
+  const trimmed = String(nextUrl || '').trim();
+  catalogSyncEnabled.value = Boolean(nextEnabled);
+  customCatalogUrl.value = trimmed;
+  try {
+    if (available && kernelBridge.catalogSyncSettingsSet) {
+      const snap = await kernelBridge.catalogSyncSettingsSet(Boolean(nextEnabled), trimmed).catch(() => null);
+      if (snap) applyModelHubSnapshot(snap, { preserveRemoteNodes: isRemoteHomeModelSyncActive() });
+    }
+    return true;
+  } finally {
+    catalogSyncSaving.value = false;
+  }
+}
+
 async function addCustomModel() {
   const name = customModelDraft.name.trim();
   const model_id = customModelDraft.model_id.trim();
@@ -905,6 +935,10 @@ const prepaidUsageList = computed(() => {
     quickSwitcherProviderId,
     quickSwitcherSearchQuery,
     discoveringModels,
+    catalogSyncEnabled,
+    customCatalogUrl,
+    catalogSyncSaving,
+    saveCatalogSyncSettings,
     quickPopoverRef,
     quickPillRef,
     keyInputs,

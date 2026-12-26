@@ -432,6 +432,8 @@ async fn build_model_hub_snapshot_and_sync<R: Runtime>(
         "providerKeys": provider_keys,
         "toolKeys": tool_keys,
         "providerVariants": hub_state["providerVariants"],
+        "catalogSyncEnabled": hub_state.get("catalogSyncEnabled").and_then(Value::as_bool).unwrap_or(true),
+        "customCatalogUrl": hub_state.get("customCatalogUrl").and_then(Value::as_str).unwrap_or(""),
         "customModels": custom_models,
         "remoteNodes": remote_nodes,
         "subscriptionQuotas": subscription_quotas,
@@ -1810,28 +1812,38 @@ pub(crate) async fn fetch_and_sync_local_registry_from_curated_catalog<R: Runtim
     host: &AppHandle<R>,
     data_dir: &std::path::Path,
 ) -> (bool, Option<Value>) {
-    let url = bob_runtime::CURATED_CATALOG_PUBLIC_URL.to_owned();
-    let Ok((status, body)) = execute_http_get(
-        Some(host),
-        url,
-        vec![("Accept".to_owned(), "application/json".to_owned())],
-        Duration::from_secs(6),
-    )
-    .await
-    else {
-        return (false, None);
-    };
-    if !(200..300).contains(&status) {
-        return (false, None);
-    }
-    let Ok(catalog) = serde_json::from_str::<Value>(&body) else {
-        return (false, None);
-    };
-    if catalog.get("providers").and_then(Value::as_object).is_none() {
-        return (false, None);
-    }
-    let mut registry = load_or_init_registry(data_dir);
     let mut hub = load_hub_state(data_dir);
+    let urls = bob_runtime::resolve_catalog_urls_for_hub(&hub, false);
+    if urls.is_empty() {
+        return (false, None);
+    }
+    let mut fetched_catalog: Option<Value> = None;
+    for url in urls {
+        let Ok((status, body)) = execute_http_get(
+            Some(host),
+            url,
+            vec![("Accept".to_owned(), "application/json".to_owned())],
+            Duration::from_secs(6),
+        )
+        .await
+        else {
+            continue;
+        };
+        if !(200..300).contains(&status) {
+            continue;
+        }
+        let Ok(catalog) = serde_json::from_str::<Value>(&body) else {
+            continue;
+        };
+        if catalog.get("providers").and_then(Value::as_object).is_some() {
+            fetched_catalog = Some(catalog);
+            break;
+        }
+    }
+    let Some(catalog) = fetched_catalog else {
+        return (false, None);
+    };
+    let mut registry = load_or_init_registry(data_dir);
     if bob_runtime::migrate_retired_alias_active_roles(&mut hub, &catalog) {
         let _ = save_hub_state(data_dir, &hub);
     }
@@ -1839,6 +1851,36 @@ pub(crate) async fn fetch_and_sync_local_registry_from_curated_catalog<R: Runtim
     let updated = bob_runtime::apply_curated_catalog_to_registry(&mut registry, &catalog, &preserved)
         && save_registry_file(data_dir, &registry).is_ok();
     (updated, Some(catalog))
+}
+
+#[tauri::command]
+pub(crate) async fn app_catalog_sync_settings_set<R: Runtime>(
+    host: AppHandle<R>,
+    state: State<'_, AppState>,
+    enabled: bool,
+    custom_url: Option<String>,
+) -> Result<Value, &'static str> {
+    let trimmed = custom_url.as_deref().unwrap_or("").trim();
+    if !trimmed.is_empty()
+        && !trimmed.starts_with("https://")
+        && !trimmed.starts_with("http://")
+    {
+        return Err("INVALID_CATALOG_URL");
+    }
+    let data_dir = host
+        .path()
+        .app_data_dir()
+        .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
+    std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
+    let mut hub = load_hub_state(&data_dir);
+    hub["catalogSyncEnabled"] = json!(enabled);
+    hub["customCatalogUrl"] = json!(trimmed);
+    hub["updatedAt"] = json!(now().unwrap_or(1));
+    save_hub_state(&data_dir, &hub)?;
+    if enabled {
+        let _ = fetch_and_sync_local_registry_from_curated_catalog(&host, &data_dir).await;
+    }
+    build_model_hub_snapshot_and_sync(&host, &state).await
 }
 
 pub(crate) async fn sync_local_registry_from_curated_catalog<R: Runtime>(

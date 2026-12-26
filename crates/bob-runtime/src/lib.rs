@@ -579,11 +579,11 @@ impl ModelHubRuntime {
     }
 
     pub fn sync_registry_from_curated_catalog(&self) -> bool {
-        let Some(catalog) = fetch_curated_catalog() else {
+        let mut hub = self.load_hub_state();
+        let Some(catalog) = fetch_curated_catalog_for_hub(&hub) else {
             return false;
         };
         let mut registry = self.load_or_init_registry();
-        let mut hub = self.load_hub_state();
         let hub_changed = migrate_retired_alias_active_roles(&mut hub, &catalog);
         if hub_changed {
             let _ = self.save_hub_state(&hub);
@@ -905,6 +905,8 @@ impl ModelHubRuntime {
             "providerKeys": provider_keys,
             "toolKeys": tool_keys,
             "providerVariants": hub_state["providerVariants"],
+            "catalogSyncEnabled": hub_state.get("catalogSyncEnabled").and_then(Value::as_bool).unwrap_or(true),
+            "customCatalogUrl": hub_state.get("customCatalogUrl").and_then(Value::as_str).unwrap_or(""),
             "customModels": custom_models,
             "remoteNodes": hub_state["remoteNodes"],
             "subscriptionQuotas": subscription_quotas,
@@ -1206,6 +1208,30 @@ impl ModelHubRuntime {
         hub["providerVariants"][provider_id.trim()] = json!(variant.trim());
         hub["updatedAt"] = json!(now_millis());
         self.save_hub_state(&hub)?;
+        self.build_snapshot_and_sync(app)
+    }
+
+    pub fn set_catalog_sync_settings(
+        &self,
+        app: &mut LocalApp,
+        enabled: bool,
+        custom_url: &str,
+    ) -> Result<Value, &'static str> {
+        let trimmed = custom_url.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with("https://")
+            && !trimmed.starts_with("http://")
+        {
+            return Err("INVALID_CATALOG_URL");
+        }
+        let mut hub = self.load_hub_state();
+        hub["catalogSyncEnabled"] = json!(enabled);
+        hub["customCatalogUrl"] = json!(trimmed);
+        hub["updatedAt"] = json!(now_millis());
+        self.save_hub_state(&hub)?;
+        if enabled {
+            let _ = self.sync_registry_from_curated_catalog();
+        }
         self.build_snapshot_and_sync(app)
     }
 
@@ -1620,7 +1646,7 @@ impl ModelHubRuntime {
 
         let mut any_updated = false;
         let mut hub_updated = false;
-        let catalog_opt = fetch_curated_catalog();
+        let catalog_opt = fetch_curated_catalog_for_hub(&hub);
         if let Some(ref catalog) = catalog_opt {
             if migrate_retired_alias_active_roles(&mut hub, catalog) {
                 hub_updated = true;
@@ -2212,6 +2238,8 @@ pub fn is_chat_model_id(raw_id: &str) -> bool {
 
 const CURATED_CATALOG_LOCAL_URL: &str = "http://127.0.0.1:3080/api/models/catalog";
 pub const CURATED_CATALOG_PUBLIC_URL: &str = "https://bob.bobbik.org/catalog/models.json";
+pub const CURATED_CATALOG_FALLBACK_URL: &str =
+    "https://raw.githubusercontent.com/bobbik1984/bob-agent/main/catalog/models.json";
 const CATALOG_PROVIDER_IDS: [&str; 11] = [
     "openai",
     "google",
@@ -2689,38 +2717,76 @@ fn project_knowledge_feed_to_catalog(feed: &Value) -> Option<Value> {
     }))
 }
 
-pub fn fetch_curated_catalog() -> Option<Value> {
+pub fn resolve_catalog_urls_for_hub(hub_state: &Value, include_local: bool) -> Vec<String> {
+    if !hub_state
+        .get("catalogSyncEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+    {
+        return Vec::new();
+    }
+    if let Some(custom) = hub_state
+        .get("customCatalogUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://"))
+    {
+        return vec![custom.to_owned()];
+    }
     let mut urls = Vec::new();
-    let mut skip_network = false;
-    if let Ok(custom) = std::env::var("BOB_MODEL_CATALOG_URL") {
-        let trimmed = custom.trim();
+    if let Ok(env_url) = std::env::var("BOB_MODEL_CATALOG_URL") {
+        let trimmed = env_url.trim();
         if matches!(
             trimmed.to_ascii_lowercase().as_str(),
             "off" | "none" | "disabled"
         ) {
-            skip_network = true;
-        } else if !trimmed.is_empty() {
+            return Vec::new();
+        }
+        if !trimmed.is_empty() {
             urls.push(trimmed.to_owned());
         }
     }
-    if !skip_network {
-        for fallback in [CURATED_CATALOG_LOCAL_URL, CURATED_CATALOG_PUBLIC_URL] {
-            if !urls.iter().any(|u| u == fallback) {
-                urls.push(fallback.to_owned());
-            }
+    let defaults: &[&str] = if include_local {
+        &[
+            CURATED_CATALOG_LOCAL_URL,
+            CURATED_CATALOG_PUBLIC_URL,
+            CURATED_CATALOG_FALLBACK_URL,
+        ]
+    } else {
+        &[CURATED_CATALOG_PUBLIC_URL, CURATED_CATALOG_FALLBACK_URL]
+    };
+    for fallback in defaults {
+        if !urls.iter().any(|u| u == fallback) {
+            urls.push((*fallback).to_owned());
         }
-        for url in urls {
-            if let Ok(body) = get_url_curl_with_timeout(&url, &[("Accept", "application/json")], 4) {
-                if let Ok(val) = serde_json::from_str::<Value>(&body) {
-                    if val.get("providers").and_then(Value::as_object).is_some() {
-                        return Some(val);
-                    }
+    }
+    urls
+}
+
+pub fn fetch_curated_catalog_for_hub(hub_state: &Value) -> Option<Value> {
+    let enabled = hub_state
+        .get("catalogSyncEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !enabled {
+        return None;
+    }
+    let urls = resolve_catalog_urls_for_hub(hub_state, true);
+    for url in urls {
+        if let Ok(body) = get_url_curl_with_timeout(&url, &[("Accept", "application/json")], 5) {
+            if let Ok(val) = serde_json::from_str::<Value>(&body) {
+                if val.get("providers").and_then(Value::as_object).is_some() {
+                    return Some(val);
                 }
             }
         }
     }
     ModelHubRuntime::try_load_knowledge_feed()
         .and_then(|feed| project_knowledge_feed_to_catalog(&feed))
+}
+
+pub fn fetch_curated_catalog() -> Option<Value> {
+    fetch_curated_catalog_for_hub(&json!({}))
 }
 
 pub fn apply_curated_catalog_to_registry(
