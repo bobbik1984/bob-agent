@@ -1,4 +1,5 @@
 import { reactive } from 'vue';
+import { buildOnlineOperationPayload } from '../artifact-review-contract.mjs';
 import { createOnlineWorkClient } from '../online-client.mjs';
 
 export function useOnlineWorkNode(ctx) {
@@ -296,14 +297,15 @@ async function handleOnlineSubmitOperation(payload) {
   onlineState.error = null;
   try {
     if (available && kernelBridge.onlineSubmitOperation) {
-      await kernelBridge.onlineSubmitOperation({
+      const requestId =
+        payload.requestId ||
+        `op-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const req = buildOnlineOperationPayload(payload, {
         origin: onlineState.origin,
-        operationKind: payload.operationKind || 'continue_task',
-        projectId: payload.projectId || onlineState.selectedProjectId,
-        taskId: payload.taskId || null,
-        prompt: payload.prompt || null,
-        parentVersionId: payload.parentVersionId || null,
+        projectId: onlineState.selectedProjectId,
+        requestId,
       });
+      await kernelBridge.onlineSubmitOperation(req);
       await handleOnlineRefresh();
       await reload();
     }

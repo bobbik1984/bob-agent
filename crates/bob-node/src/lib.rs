@@ -2465,6 +2465,10 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
             let op_type = args
                 .get("operationType")
                 .or_else(|| args.get("operation_type"))
+                .or_else(|| args.get("operationKind"))
+                .or_else(|| args.get("operation_kind"))
+                .or_else(|| args.get("kind"))
+                .or_else(|| args.get("type"))
                 .and_then(Value::as_str)
                 .unwrap_or("submit");
             let task_id = args
@@ -2476,13 +2480,38 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
                 .get("requestId")
                 .or_else(|| args.get("request_id"))
                 .and_then(Value::as_str)
-                .unwrap_or("req-local");
-            let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
+                .unwrap_or("");
+            let mut payload = args
+                .get("payload")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (dst, srcs) in [
+                ("instruction", ["prompt", "instruction", "content"].as_slice()),
+                ("content", ["prompt", "content", "instruction"].as_slice()),
+                ("parent_execution_id", ["parentVersionId", "parent_version_id", "parent_execution_id"].as_slice()),
+                ("verdict", ["verdict", "status"].as_slice()),
+                ("version_id", ["versionId", "version_id"].as_slice()),
+                ("note", ["note", "comment"].as_slice()),
+                ("artifact_path", ["artifactPath", "artifact_path"].as_slice()),
+                ("annotations", ["annotations"].as_slice()),
+            ] {
+                if !payload.contains_key(dst) {
+                    for k in srcs {
+                        if let Some(v) = args.get(*k) {
+                            if !v.is_null() {
+                                payload.insert(dst.to_owned(), v.clone());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             let op_body = json!({
                 "request_id": request_id,
                 "type": op_type,
                 "task_id": task_id,
-                "payload": payload,
+                "payload": Value::Object(payload),
             });
             execute_online_operation(ctx, &op_body)
         }
@@ -2531,6 +2560,9 @@ pub fn execute_online_operation(ctx: &mut NodeContext, body: &Value) -> Result<V
     let op_type = body
         .get("type")
         .or_else(|| body.get("operation"))
+        .or_else(|| body.get("operation_kind"))
+        .or_else(|| body.get("operationKind"))
+        .or_else(|| body.get("kind"))
         .and_then(Value::as_str)
         .unwrap_or("submit");
     let task_id = body
@@ -2544,12 +2576,25 @@ pub fn execute_online_operation(ctx: &mut NodeContext, body: &Value) -> Result<V
     ctx.sync_catalog_into_online_store();
 
     let result = match op_type {
-        "create_revision" | "create_task_iteration" | "derive_revision" => {
+        "create_revision" | "create_task_iteration" | "derive_revision" | "revise" => {
             let instruction = payload
                 .get("instruction")
                 .or_else(|| payload.get("content"))
+                .or_else(|| body.get("prompt"))
                 .and_then(Value::as_str)
                 .unwrap_or("Follow-up revision V2");
+            let artifact_path = payload
+                .get("artifact_path")
+                .or_else(|| payload.get("artifactPath"))
+                .or_else(|| body.get("artifact_path"))
+                .or_else(|| body.get("artifactPath"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let annotations = payload
+                .get("annotations")
+                .or_else(|| body.get("annotations"))
+                .filter(|v| v.is_array())
+                .cloned();
             let snap = ctx
                 .online
                 .task_snapshots
@@ -2572,6 +2617,8 @@ pub fn execute_online_operation(ctx: &mut NodeContext, body: &Value) -> Result<V
             let next_iter = (execs.len() as i64) + 1;
             let parent_id = payload
                 .get("parent_execution_id")
+                .or_else(|| payload.get("parent_version_id"))
+                .or_else(|| body.get("parent_version_id"))
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .or_else(|| {
@@ -2582,7 +2629,7 @@ pub fn execute_online_operation(ctx: &mut NodeContext, body: &Value) -> Result<V
                         .map(str::to_owned)
                 });
             let new_exec_id = format!("exec-{task_id}-v{next_iter}");
-            let new_exec = json!({
+            let mut new_exec = json!({
                 "id": new_exec_id,
                 "task_id": task_id,
                 "parent_execution_id": parent_id,
@@ -2593,6 +2640,12 @@ pub fn execute_online_operation(ctx: &mut NodeContext, body: &Value) -> Result<V
                 "started_at": stamp,
                 "updated_at": stamp,
             });
+            if let Some(ref ap) = artifact_path {
+                new_exec["artifact_path"] = json!(ap);
+            }
+            if let Some(ref anns) = annotations {
+                new_exec["annotations"] = anns.clone();
+            }
             execs.push(new_exec.clone());
             if let Some(artifacts) = snap.get_mut("artifacts").and_then(Value::as_array_mut) {
                 artifacts.push(json!({
@@ -2628,14 +2681,29 @@ pub fn execute_online_operation(ctx: &mut NodeContext, body: &Value) -> Result<V
             })
         }
         "review" | "submit_review" => {
+            if task_id.trim().is_empty() {
+                return Err("TASK_ID_REQUIRED");
+            }
             let verdict = payload
                 .get("verdict")
                 .or_else(|| payload.get("status"))
+                .or_else(|| body.get("verdict"))
                 .and_then(Value::as_str)
-                .unwrap_or("approved");
+                .map(str::trim)
+                .filter(|v| matches!(*v, "approved" | "changes_requested" | "rejected"))
+                .ok_or("REVIEW_VERDICT_REQUIRED")?;
+            let requested_version_id = payload
+                .get("version_id")
+                .or_else(|| payload.get("versionId"))
+                .or_else(|| body.get("version_id"))
+                .or_else(|| body.get("versionId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let note = payload
                 .get("note")
                 .or_else(|| payload.get("comment"))
+                .or_else(|| body.get("note"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let snap = ctx
@@ -2653,19 +2721,47 @@ pub fn execute_online_operation(ctx: &mut NodeContext, body: &Value) -> Result<V
                         "missing_facts": []
                     })
                 });
-            let exec_id = snap
-                .get("executions")
-                .and_then(Value::as_array)
+            let exec_arr = snap.get("executions").and_then(Value::as_array);
+            let latest_exec_id = exec_arr
                 .and_then(|arr| arr.last())
                 .and_then(|e| e.get("id"))
                 .and_then(Value::as_str)
-                .unwrap_or("exec-v1")
-                .to_owned();
+                .map(str::to_owned);
+            let latest_art_id = snap
+                .get("artifacts")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.last())
+                .and_then(|a| a.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let latest_label = exec_arr
+                .filter(|arr| !arr.is_empty())
+                .map(|arr| format!("V{}", arr.len()));
+            if let Some(req_vid) = requested_version_id {
+                let has_tracked_versions = latest_exec_id.is_some() || latest_art_id.is_some();
+                if has_tracked_versions {
+                    let matches_latest = latest_exec_id.as_deref() == Some(req_vid)
+                        || latest_art_id.as_deref() == Some(req_vid)
+                        || latest_label.as_deref() == Some(req_vid);
+                    if !matches_latest {
+                        return Err("STALE_VERSION_MISMATCH");
+                    }
+                }
+            }
+            let bound_version_id = requested_version_id
+                .map(str::to_owned)
+                .or_else(|| latest_exec_id.clone())
+                .unwrap_or_else(|| "exec-v1".to_owned());
+            let exec_id = latest_exec_id.unwrap_or_else(|| bound_version_id.clone());
             let review_entry = json!({
                 "id": format!("rev-{task_id}-{stamp}"),
+                "receipt_id": format!("rcpt-{task_id}-{stamp}"),
                 "task_id": task_id,
                 "execution_id": exec_id,
+                "version_id": bound_version_id,
                 "status": verdict,
+                "verdict": verdict,
+                "published": false,
                 "note": note,
                 "created_at": stamp,
                 "resolved_at": stamp,
@@ -3203,6 +3299,7 @@ pub fn handle_client_v1_http(
         let parsed: Value = serde_json::from_str(body_str).unwrap_or_else(|_| json!({}));
         return match execute_online_operation(ctx, &parsed) {
             Ok(res) => (200, res),
+            Err("STALE_VERSION_MISMATCH") => (409, json!({ "code": "STALE_VERSION_MISMATCH" })),
             Err(code) => (400, json!({ "code": code })),
         };
     }
@@ -5221,7 +5318,49 @@ mod tests {
             2
         );
 
-        // Submit review approval
+        // Reject missing verdict on review
+        let (status_no_verdict, err_no_verdict) = http_request(
+            server.local_addr,
+            "POST",
+            "/api/client/v1/operations",
+            Some(&token),
+            Some(
+                &json!({
+                    "request_id": "op-review-missing-verdict",
+                    "kind": "review",
+                    "task_id": task_id,
+                    "payload": { "version_id": rev_op["execution"]["id"] }
+                })
+                .to_string(),
+            ),
+        );
+        assert_eq!(status_no_verdict, 400);
+        assert_eq!(err_no_verdict["code"], json!("REVIEW_VERDICT_REQUIRED"));
+
+        // Reject stale V1 version approval when V2 is latest
+        let (status_stale, err_stale) = http_request(
+            server.local_addr,
+            "POST",
+            "/api/client/v1/operations",
+            Some(&token),
+            Some(
+                &json!({
+                    "request_id": "op-review-stale-v1",
+                    "kind": "review",
+                    "task_id": task_id,
+                    "payload": {
+                        "verdict": "approved",
+                        "version_id": first_op["execution"]["id"],
+                        "note": "Stale tab attempt"
+                    }
+                })
+                .to_string(),
+            ),
+        );
+        assert_eq!(status_stale, 409);
+        assert_eq!(err_stale["code"], json!("STALE_VERSION_MISMATCH"));
+
+        // Submit review approval bound to actual latest V2 (using kind + explicit version_id)
         let (status, review_op) = http_request(
             server.local_addr,
             "POST",
@@ -5230,15 +5369,21 @@ mod tests {
             Some(
                 &json!({
                     "request_id": "op-review-1",
-                    "type": "review",
+                    "kind": "review",
                     "task_id": task_id,
-                    "payload": { "verdict": "approved", "note": "Verified V2 on Hostinger" }
+                    "payload": {
+                        "verdict": "approved",
+                        "version_id": rev_op["execution"]["id"],
+                        "note": "Verified V2 on Hostinger"
+                    }
                 })
                 .to_string(),
             ),
         );
         assert_eq!(status, 200);
         assert_eq!(review_op["snapshot"]["task"]["status"], json!("completed"));
+        assert_eq!(review_op["review"]["version_id"], rev_op["execution"]["id"]);
+        assert_eq!(review_op["review"]["published"], json!(false));
 
         // Revoke token -> subsequent request returns 401
         let (status, _) = http_request(

@@ -1153,6 +1153,7 @@
   "artifactModeToggle": "快速切换",
   "artifactDispatchRevisionBtn": "请求 V2 修订",
   "artifactApproveVersionBtn": "批准并通过该版本",
+  "artifactViewingOutdatedHint": "正在查看旧稿，请切回最新版本核对后再验收",
   "artifactRevisionPromptPlaceholder": "填写整体修改建议或修订说明…",
   "artifactAnnotationPlaceholder": "为此处添加批注…",
   "artifactAddAnnotationBtn": "添加批注",

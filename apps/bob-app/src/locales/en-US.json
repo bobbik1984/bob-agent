@@ -1153,6 +1153,7 @@
   "artifactModeToggle": "Quick Flip",
   "artifactDispatchRevisionBtn": "Request V2 Revision",
   "artifactApproveVersionBtn": "Accept Version",
+  "artifactViewingOutdatedHint": "Viewing an older draft. Switch back to the latest version before accepting.",
   "artifactRevisionPromptPlaceholder": "Overall revision notes or instructions...",
   "artifactAnnotationPlaceholder": "Add annotation comment here...",
   "artifactAddAnnotationBtn": "Add Annotation",

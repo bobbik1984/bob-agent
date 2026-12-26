@@ -24,6 +24,7 @@
   - `[x]` `WP-H1.3`（代码与网关路由）：已完成断网本地 `remote-home-outbox.mjs` 缓存与重连/手动 FIFO 幂等上送，以及 VPS2 Caddy `/api/jarvis/v1/*` Bearer 放行规则与线上 `401` 探活验证；
   - `[/]` `WP-H1` 收尾门禁：VPS2 `bob-online`（`c76355f` 已上线，`MainPID 4137960`）与签名 APK（`57ccf09`，`dist-release/Bob-1.0.2-57ccf09.apk` / GitHub Release `v1.0.2-57ccf09`）已发布，剩余 **Android 真机端到端验收**。
 - [/] **`BP4-06` 外部独立 CLI 实时旁观与多工具全事件故障矩阵**：补齐独立 `Claude` / `AGY` / `Codex TUI` 外部进程实时订阅（须确认官方持久接口，禁提取凭据/刮屏）、`DSH` 待问答交互全链路、`Codex` 缺轮次 `unknown` 权威核对与整机掉电故障恢复矩阵（详见 [CURRENT_STAGE §2.2](docs/CURRENT_STAGE.md)）。
+- [ ] **统一决策卡闭环（Codex `requestUserInput` + Claude `AskUserQuestion` + DSH 提问）**：在 `crates/bob-runtime/src/agy_index_probe.py` 补齐 `codex app-server` 的 `item/tool/requestUserInput` 协议捕获、答案回传（`answers`）及新建会话首轮交互放行；在 `bob-online` / APK 前端统一收口为面向常人的「待你拍板」决策卡（问题 + 推荐项 + 点击直选/自由补充），隐藏底层技术协议，并联动侧栏待决策标记与 Web Push 通知。
 - [/] **`BP4-07-TP4` 工具启停策略扩展验证与单节点工具限制**：真实审批等待中途停用工具、长任务取消确认、离线节点断网恢复同步与移动端设置开关；跟踪处理 `VPS3` AGY `1.5.10` ACP 实景验证 / `DSH` 服务接线 / `VPS2` Pi 模型配置与远端无效目录错误穿透。
 - [ ] **`X1T` Claude 官方 `statusLine` `rate_limits` 真实持续显示**：等待并验收真实 `rate_limits` 回调写入持续额度菜单。
 - [/] **`BP4-01/02/03` 跨设备工作区交接与成果渲染补全**：真实跨节点文件/dirty 素材交接与跨实例关联同步；`Codex`/`Claude`/`AGY` 原会话文件链接映射与隔离网页/复杂 PDF/Office（Office 依赖暂缓）实际渲染及不可变 `ArtifactVersion` 历史快照。
@@ -76,3 +77,16 @@
 - [ ] **`BOB-D-024 / P0` · 不可自毁脑干加固、引导信任与可靠执行（含 `G0–G1` 复现基石）**：先修 `load_store`/`PushStore` 静默清库、补 `sync_all`/`revision` CAS/`Dispatching` 意图态与 `delegation_id` 投影关联；补齐统一 Bootstrap/设备吊销与 `home_epoch`、脱离外围插件的最小安全模式入口与 `bob.phenotype/v1` `Phenotype Engine`；将解除 `jarvis.rs:932` 锁内 IO 与主对话误截流提前至 P0；改造 `orchestration.rs:870` 双轴恢复与副作用 Check-Before-Retry；收紧 `orchestration.rs:656` 为 `request_id` 绑定与三类确定性 `VerificationSpec`；单向隔离外部 3D 平台待办（含清理既有遗留 `TODO-20261216-01`）。
 - [ ] **`BOB-D-024 / P1` · 弹性多脑编排、显式续接与风险胶囊**：按 1 模型切分 ↔ 2+ 异构参谋部自动编排并积累实绩档案；支持胶囊/卡片显式跨任务续接；将 `PrimaryChatPane.vue:168` 扩展为风险优先全局胶囊；在 `PushStore`（Webhook 进 Vault）上跑通按“最晚安全介入时间”触达（Discord 渠道可选解耦）。
 - [ ] **`BOB-D-024 / P2–P4` · `GENOME` 自生长、负空间巡逻与组织复利**：迁出膨胀步骤并落地表型叠加层（Anti-Fork-Hell）与 30 天凋亡修剪 + Watchlist（`P2`）→ 持续世界模型与负空间巡逻（`P3`）→ 主理人判例法与多模型读取 `GENOME.md` 复现参考表型 `Phenotype-001`（`P4`）。
+
+---
+
+## 八、首月聚焦验证与产品策略调整（2026-12-26 L3 辩论收敛）
+
+> 来源：结合三档辩论与代码核对收敛的聚焦方案，详见 [product-positioning-and-gtm-study.md](docs/wiki/product-positioning-and-gtm-study.md)。首月先验证「跨 Agent 网页返修复验」核心假设，暂缓扩大远程控制、多平台云市场铺设与泛用长期记忆。
+
+- [/] **版本验收契约闭环与单稿防造假修复**：修复 `WorkView.vue` 单稿捏造重复 `V1/V2`、`ArtifactRevisionReview.vue` 看旧稿误批新稿、`useOnlineWorkNode.mjs` / `kernel-bridge.mjs` / `direct_llm.rs` / `bob-node` 透传丢失 `versionId`/`verdict`/`note`/`annotations` 及字段名不匹配问题；后端硬拒绝缺失 `verdict`（`400`）与过期版本（`409 STALE_VERSION_MISMATCH`）并返回 `published: false` 验收回执（剩余：真实客户端/服务端对客 HTML 联调复测）。
+- [ ] **首月 MVP · 单页 HTML 跨 Agent 返修复验闭环**：支持导入或绑定单张脱敏 HTML 页、客户原话与旧版截图/区域标记；跑通 5 类核心场景实测——① 已确认区重排移位不误报、② 已撤下旧文案复现告警并附原话出处、③ 页内出现多个相似目标时请求人工点选不误发、④ 收到更新的客户确认时提示新旧规则冲突并征求是否替换、⑤ 旧标签页 V2 与新生成 V3 并存时禁止旧确认自动跟到 V3 或触发对外发布；严格区分“验收此版”与“发布授权”。
+- [ ] **项目级已确认规则（个人判例）结构化管理与可导出契约**：每条规则带项目、适用对象、出处、最后确认时间与失效条件；默认仅当前任务生效，跨任务沿用需人工勾选确认；支持编辑、禁用、删除与标准格式导出（允许竞品工具同等读取，不以数据锁定充当壁垒）。
+- [ ] **60 秒真实流程演示与 4 周配对对照试验（5–10 名对客开发者/工作室主理人）**：仅用已跑通真实路径录屏（交互样稿须显式标明原型）；以完全相同的可导出旧记录交叉对照 Bob 与原工具（含 Agentation / BugHerd 等审稿工具），分项统计定位准确率、漏验、误报、人工纠正次数、净省时（单列安装/配置/交接/等授权耗时）及二次任务主动复用率；按改判条件（定位与纠正持平即放弃定位优势假设；未省时且回流原工具即暂停扩接入）决策。
+- [ ] **对外口径清洗、品牌检索核查与开源发版前置（`BP6`）**：撤下未经对照实测的竞品倍率/崩溃率及绝对化宣传词；核查 `IBM Bob` 同名冲突并定案主品牌名 + 副标题；透明公布本机留存、外发目的地、关闭与删除方式；完成许可评估（Apache-2.0 / MIT / AGPL）。
+- [ ] **暂缓扩张项（待首月复验达标后再启）**：多平台云市场一键铺设（1Panel / Zeabur / Railway）、OpenClaw 2C2G/4G 共存实测教程、更大范围远程控制与泛用长期记忆扩张。

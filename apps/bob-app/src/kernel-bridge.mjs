@@ -259,6 +259,11 @@ export function createKernelBridge(invoke, isAvailable) {
       prompt,
       parentVersionId,
       requestId,
+      verdict,
+      versionId,
+      note,
+      artifactPath,
+      annotations,
     }) =>
       call('app_online_submit_operation', {
         origin,
@@ -268,6 +273,11 @@ export function createKernelBridge(invoke, isAvailable) {
         prompt: prompt ?? null,
         parentVersionId: parentVersionId ?? null,
         requestId: requestId ?? null,
+        verdict: verdict ?? null,
+        versionId: versionId ?? null,
+        note: note ?? null,
+        artifactPath: artifactPath ?? null,
+        annotations: annotations ?? null,
       }),
     onlineRevoke: ({ origin, localOnly }) =>
       call('app_online_revoke', {

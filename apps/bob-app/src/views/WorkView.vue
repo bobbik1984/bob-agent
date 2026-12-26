@@ -3,6 +3,7 @@ import { computed, onUnmounted, reactive, ref } from 'vue';
 
 import MessageContent from '../components/MessageContent.vue';
 import ArtifactRevisionReview from '../components/ArtifactRevisionReview.vue';
+import { buildTaskReviewVersions } from '../artifact-review-contract.mjs';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps({
@@ -95,51 +96,7 @@ const revisionReviewVersions = ref([]);
 
 function openTaskRevisionReview(projectId, task) {
   const snapshot = props.onlineState?.taskSnapshots?.[task?.id] || {};
-  let vers = task?.versions || snapshot?.versions || [];
-  if (!Array.isArray(vers) || vers.length === 0) {
-    const parentId = task?.parent_version_id || snapshot?.parent_version_id || 'V1';
-    const currentId = task?.latest_artifact_version_id || snapshot?.latest_artifact_version_id || 'V2';
-    const v1Content =
-      snapshot?.parent_content ||
-      snapshot?.v1_content ||
-      task?.initial_output ||
-      snapshot?.summary ||
-      '';
-    const v2Content =
-      snapshot?.current_content ||
-      snapshot?.v2_content ||
-      task?.latest_output ||
-      snapshot?.verification_output ||
-      v1Content;
-    const artPath =
-      task?.artifact_path ||
-      snapshot?.artifact_path ||
-      task?.title ||
-      'deliverable.md';
-
-    vers = [
-      {
-        id: parentId,
-        versionLabel: 'V1',
-        path: artPath,
-        mimeType: task?.mime_type || 'text/markdown',
-        textContent: v1Content,
-        imageUrl: task?.imageUrl || null,
-        createdAt: task?.created_at || new Date().toISOString(),
-        parentVersionId: null,
-      },
-      {
-        id: currentId,
-        versionLabel: 'V2',
-        path: artPath,
-        mimeType: task?.mime_type || 'text/markdown',
-        textContent: v2Content,
-        imageUrl: task?.latestImageUrl || null,
-        createdAt: new Date().toISOString(),
-        parentVersionId: parentId,
-      },
-    ];
-  }
+  const vers = buildTaskReviewVersions(task, snapshot);
   activeReviewProjectId.value = projectId;
   revisionReviewTask.value = task;
   revisionReviewVersions.value = vers;

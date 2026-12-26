@@ -167,6 +167,10 @@ watch(
       if (!newVersions.some(v => v.id === targetVersionId.value)) {
         targetVersionId.value = newVersions[newVersions.length - 1].id;
       }
+      if (newVersions.length < 2) {
+        currentMode.value = 'single';
+        quickFlipTarget.value = 'target';
+      }
     }
   },
   { immediate: true },
@@ -194,14 +198,32 @@ const targetVersion = computed(() => {
   );
 });
 
+const latestVersion = computed(() => {
+  return props.versions[props.versions.length - 1] || baseVersion.value || null;
+});
+
 const currentDisplayVersion = computed(() => {
   if (currentMode.value === 'single') {
-    return baseVersion.value;
+    return props.versions.length > 1
+      ? (quickFlipTarget.value === 'base' ? baseVersion.value : targetVersion.value)
+      : (baseVersion.value || targetVersion.value);
   }
   if (currentMode.value === 'toggle') {
     return quickFlipTarget.value === 'base' ? baseVersion.value : targetVersion.value;
   }
   return targetVersion.value;
+});
+
+const isViewingOutdatedVersion = computed(() => {
+  if (props.versions.length <= 1 || !latestVersion.value) return false;
+  if (currentMode.value === 'side-by-side') {
+    return targetVersion.value?.id !== latestVersion.value.id;
+  }
+  return currentDisplayVersion.value?.id !== latestVersion.value.id;
+});
+
+const canApproveVersion = computed(() => {
+  return !props.busy && Boolean(latestVersion.value?.id) && !isViewingOutdatedVersion.value;
 });
 
 const isImage = computed(() => {
@@ -243,7 +265,7 @@ const lineDiff = computed(() => {
 });
 
 const baseNumberedLines = computed(() => {
-  const text = baseVersion.value?.textContent || '';
+  const text = currentDisplayVersion.value?.textContent || '';
   return text ? text.split(/\r?\n/) : [];
 });
 
@@ -389,7 +411,7 @@ function onDispatchRevision() {
   if (!canDispatchRevision.value) return;
   const payload = buildRevisionDispatchPayload({
     artifactPath: currentDisplayVersion.value?.path || baseVersion.value?.path || 'artifact',
-    parentVersionId: baseVersion.value?.id || 'V1',
+    parentVersionId: (targetVersion.value || baseVersion.value)?.id || 'V1',
     annotations: annotations.value,
     summaryInstruction: summaryInstruction.value,
   });
@@ -397,9 +419,10 @@ function onDispatchRevision() {
 }
 
 function onApproveVersion() {
-  if (props.busy) return;
+  if (!canApproveVersion.value) return;
   emit('approve-version', {
-    versionId: (targetVersion.value || baseVersion.value)?.id || 'V1',
+    versionId: latestVersion.value.id,
+    verdict: 'approved',
     note: summaryInstruction.value.trim() || approvalNote.value.trim(),
   });
 }
@@ -444,6 +467,7 @@ function onApproveVersion() {
               </button>
 
               <button
+                v-if="versions.length > 1"
                 type="button"
                 role="tab"
                 class="mode-btn"
@@ -459,6 +483,7 @@ function onApproveVersion() {
               </button>
 
               <button
+                v-if="versions.length > 1"
                 type="button"
                 role="tab"
                 class="mode-btn"
@@ -867,10 +892,15 @@ function onApproveVersion() {
             <span>{{ t('artifactDispatchRevisionBtn') }}</span>
           </button>
 
+          <span v-if="isViewingOutdatedVersion" class="outdated-version-hint" role="status">
+            {{ t('artifactViewingOutdatedHint') }}
+          </span>
+
           <button
             type="button"
             class="approve-version-btn"
-            :disabled="busy"
+            :disabled="!canApproveVersion"
+            :title="isViewingOutdatedVersion ? t('artifactViewingOutdatedHint') : ''"
             @click="onApproveVersion"
           >
             <svg class="action-btn-svg" viewBox="0 0 24 24" aria-hidden="true">
@@ -1666,6 +1696,16 @@ function onApproveVersion() {
 
 .approve-version-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-success) 24%, var(--bg-primary));
+}
+
+.outdated-version-hint {
+  font-size: var(--text-xs);
+  color: var(--warning-text);
+  background: var(--warning-soft);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 45%, var(--border-color));
+  border-radius: var(--radius-sm);
+  padding: 0.25rem 0.5rem;
+  align-self: center;
 }
 
 .action-btn-svg {

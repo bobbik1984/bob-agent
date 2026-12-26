@@ -3204,6 +3204,11 @@ pub(crate) async fn app_online_submit_operation<R: Runtime>(
     prompt: Option<String>,
     parent_version_id: Option<String>,
     request_id: Option<String>,
+    verdict: Option<String>,
+    version_id: Option<String>,
+    note: Option<String>,
+    artifact_path: Option<String>,
+    annotations: Option<Value>,
 ) -> Result<Value, String> {
     let burl = origin.trim().trim_end_matches('/').to_owned();
     let pid = project_id.trim().to_owned();
@@ -3224,13 +3229,31 @@ pub(crate) async fn app_online_submit_operation<R: Runtime>(
     let req_id = request_id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("op-{}", now().unwrap_or(1)));
+    let payload_json = json!({
+        "instruction": prompt,
+        "content": prompt,
+        "parent_execution_id": parent_version_id,
+        "parent_version_id": parent_version_id,
+        "verdict": verdict,
+        "version_id": version_id,
+        "note": note,
+        "artifact_path": artifact_path,
+        "annotations": annotations,
+    });
     let body_json = json!({
         "request_id": req_id,
+        "type": operation_kind,
         "kind": operation_kind,
         "project_id": pid,
         "task_id": task_id,
         "prompt": prompt,
         "parent_version_id": parent_version_id,
+        "verdict": verdict,
+        "version_id": version_id,
+        "note": note,
+        "artifact_path": artifact_path,
+        "annotations": annotations,
+        "payload": payload_json,
     });
     let spec = ProviderRequestSpec {
         url: format!("{burl}/api/client/v1/operations"),
