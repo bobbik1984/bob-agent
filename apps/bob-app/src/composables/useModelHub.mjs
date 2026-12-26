@@ -91,6 +91,8 @@ const quickSwitcherOpen = ref(false);
 const quickSwitcherProviderId = ref('deepseek');
 const quickSwitcherSearchQuery = ref('');
 const discoveringModels = ref(false);
+const discoverFeedback = ref('');
+const discoverFeedbackTone = ref('info');
 const catalogSyncEnabled = ref(true);
 const customCatalogUrl = ref('');
 const catalogSyncSaving = ref(false);
@@ -497,6 +499,7 @@ function applyModelHubSnapshot(snap, { preserveRemoteNodes = false } = {}) {
 const MODEL_DISCOVER_TTL_MS = 15 * 60 * 1000;
 const MODEL_DISCOVER_KEY = 'bob-models-last-discover-at-v2';
 let autoDiscoverTimer = null;
+let discoverFeedbackTimer = null;
 let unlistenModelHubUpdated = null;
 let modelHubUnmounted = false;
 
@@ -526,6 +529,10 @@ onUnmounted(() => {
     clearTimeout(autoDiscoverTimer);
     autoDiscoverTimer = null;
   }
+  if (discoverFeedbackTimer) {
+    clearTimeout(discoverFeedbackTimer);
+    discoverFeedbackTimer = null;
+  }
   if (unlistenModelHubUpdated) {
     try { unlistenModelHubUpdated(); } catch {}
     unlistenModelHubUpdated = null;
@@ -544,7 +551,7 @@ function maybeAutoDiscoverModels() {
   autoDiscoverTimer = setTimeout(() => {
     autoDiscoverTimer = null;
     if (!discoveringModels.value) {
-      discoverLatestModels(null).catch(() => {});
+      discoverLatestModels(null, { silent: true }).catch(() => {});
     }
   }, 1500);
 }
@@ -673,9 +680,45 @@ async function selectRoleModel(roleKey, providerObj, modelObj) {
   return true;
 }
 
-async function discoverLatestModels(providerId = null) {
+function setDiscoverFeedback(message, tone = 'info') {
+  discoverFeedback.value = message;
+  discoverFeedbackTone.value = tone;
+  if (discoverFeedbackTimer) {
+    clearTimeout(discoverFeedbackTimer);
+    discoverFeedbackTimer = null;
+  }
+  if (message) {
+    discoverFeedbackTimer = setTimeout(() => {
+      discoverFeedback.value = '';
+      discoverFeedbackTimer = null;
+    }, 10000);
+    if (typeof discoverFeedbackTimer?.unref === 'function') {
+      discoverFeedbackTimer.unref();
+    }
+  }
+}
+
+function snapshotModelRegistryKeys() {
+  const all = new Set();
+  const visible = new Set();
+  for (const prov of modelHub.value?.registry?.providers || []) {
+    const pid = prov?.id;
+    if (!pid) continue;
+    for (const m of prov.models || []) {
+      const norm = String(m?.id || '').replace(/^models\//, '').trim();
+      if (!norm) continue;
+      const key = `${pid}::${norm}`;
+      all.add(key);
+      if (m.visible !== false) visible.add(key);
+    }
+  }
+  return { all, visible };
+}
+
+async function discoverLatestModels(providerId = null, { silent = false } = {}) {
   if (discoveringModels.value) return;
   discoveringModels.value = true;
+  const before = silent ? null : snapshotModelRegistryKeys();
   try {
     if (available && kernelBridge.modelsDiscover) {
       const snap = await kernelBridge.modelsDiscover(providerId).catch(() => null);
@@ -686,10 +729,48 @@ async function discoverLatestModels(providerId = null) {
             localStorage.setItem(MODEL_DISCOVER_KEY, String(Date.now()));
           }
         } catch {}
+        if (!silent && before) {
+          const addedNames = [];
+          for (const prov of modelHub.value?.registry?.providers || []) {
+            const pid = prov?.id;
+            if (!pid || (providerId && pid !== providerId)) continue;
+            for (const m of prov.models || []) {
+              const norm = String(m?.id || '').replace(/^models\//, '').trim();
+              if (!norm) continue;
+              const key = `${pid}::${norm}`;
+              if (!before.all.has(key) || (m.visible !== false && !before.visible.has(key))) {
+                addedNames.push(norm);
+              }
+            }
+          }
+          const configuredCount = modelProviderKeyList.filter(p =>
+            providerId ? p.id === providerId && isKeyConfigured(p.id) : isKeyConfigured(p.id),
+          ).length;
+          if (addedNames.length > 0) {
+            const preview = addedNames.slice(0, 3).join(', ') + (addedNames.length > 3 ? '…' : '');
+            setDiscoverFeedback(
+              t('discoverReceiptFound', { count: addedNames.length, models: preview }),
+              'success',
+            );
+          } else if (configuredCount === 0 && !catalogSyncEnabled.value) {
+            setDiscoverFeedback(t('discoverReceiptNeedKeyOrCatalog'), 'warn');
+          } else if (configuredCount > 0) {
+            setDiscoverFeedback(t('discoverReceiptUpToDateProbed', { count: configuredCount }), 'info');
+          } else {
+            setDiscoverFeedback(t('discoverReceiptUpToDateCatalog'), 'info');
+          }
+        }
         return;
       }
+      if (!silent) {
+        setDiscoverFeedback(t('discoverReceiptFailed'), 'warn');
+      }
+      return;
     }
-    await loadModelHub();
+    await loadModelHub({ skipAutoDiscover: true });
+    if (!silent) {
+      setDiscoverFeedback(t('discoverReceiptUpToDateCatalog'), 'info');
+    }
   } finally {
     discoveringModels.value = false;
   }
@@ -935,6 +1016,8 @@ const prepaidUsageList = computed(() => {
     quickSwitcherProviderId,
     quickSwitcherSearchQuery,
     discoveringModels,
+    discoverFeedback,
+    discoverFeedbackTone,
     catalogSyncEnabled,
     customCatalogUrl,
     catalogSyncSaving,

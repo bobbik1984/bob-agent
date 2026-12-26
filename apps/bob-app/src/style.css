@@ -5393,3 +5393,7 @@ svg {
 .catalog-sync-url-row{display:flex;align-items:center;gap:6px}
 .catalog-sync-url-input{flex:1;min-width:0;height:30px;padding:0 9px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:.76rem}
 .catalog-sync-hint{margin:0;font-size:.72rem;line-height:1.45;color:var(--text-secondary)}
+.discover-feedback-banner{margin:8px 0 0;padding:7px 10px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-primary);font-size:.76rem;line-height:1.4}
+.discover-feedback-banner.tone-success{border-color:color-mix(in srgb,var(--color-success) 45%,var(--border-color));background:var(--success-soft);color:var(--success-text)}
+.discover-feedback-banner.tone-warn{border-color:color-mix(in srgb,var(--color-warning) 45%,var(--border-color));background:var(--warning-soft);color:var(--warning-text)}
+.discover-feedback-banner.tone-info{border-color:color-mix(in srgb,var(--accent-primary) 35%,var(--border-color));background:var(--accent-soft);color:var(--text-primary)}

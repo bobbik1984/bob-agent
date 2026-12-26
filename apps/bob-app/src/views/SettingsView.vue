@@ -61,6 +61,8 @@ const {
   selectorProviderId,
   modelSearchQuery,
   discoveringModels,
+  discoverFeedback,
+  discoverFeedbackTone,
   keyInputs,
   customModelDraft,
   modelProviderKeyList,
@@ -331,6 +333,15 @@ async function handleSendTestApprovalNotification() {
                 {{ discoveringModels ? t('discoveringModelsBtn') : t('discoverLatestModelsBtn') }}
               </button>
             </div>
+
+            <p
+              v-if="discoverFeedback"
+              class="discover-feedback-banner"
+              :class="`tone-${discoverFeedbackTone}`"
+              role="status"
+            >
+              {{ discoverFeedback }}
+            </p>
 
             <details class="catalog-sync-box">
               <summary class="catalog-sync-summary">

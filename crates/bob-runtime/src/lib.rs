@@ -1908,6 +1908,7 @@ fn extract_model_version_score(id: &str) -> i64 {
                 j += 1;
             }
             let token = &lower[i..j];
+            let mut next_i = j;
             if !token.starts_with('0') && token.len() <= 2 {
                 if let Ok(major) = token.parse::<i64>() {
                     if (1..=20).contains(&major) {
@@ -1921,6 +1922,7 @@ fn extract_model_version_score(id: &str) -> i64 {
                             if !minor_tok.starts_with('0') && minor_tok.len() <= 2 {
                                 if let Ok(m) = minor_tok.parse::<i64>() {
                                     minor = m;
+                                    next_i = k;
                                 }
                             }
                         }
@@ -1928,7 +1930,7 @@ fn extract_model_version_score(id: &str) -> i64 {
                     }
                 }
             }
-            i = j;
+            i = next_i;
         } else {
             i += 1;
         }
@@ -1968,7 +1970,10 @@ pub fn latest_generation_live_ids(_pid: &str, live_ids: &[String]) -> Vec<String
     }
     filtered
         .into_iter()
-        .filter(|id| (extract_model_version_score(id) / 100) >= max_major)
+        .filter(|id| {
+            let score = extract_model_version_score(id);
+            score == 0 || (score / 100) >= max_major
+        })
         .take(16)
         .cloned()
         .collect()
@@ -2037,8 +2042,9 @@ pub fn merge_curated_live_provider_models(
     let live_latest_ids: Vec<String> = latest_generation_live_ids(pid, &clean_pool)
         .into_iter()
         .filter(|id| !is_deprecated_or_bloat_model(pid, id, catalog_opt, &cat_curated_ids))
-        .take(if pid == "openrouter" { 8 } else { 4 })
+        .take(if pid == "openrouter" { 12 } else { 8 })
         .collect();
+    let searchable_pool_cap = if pid == "openrouter" { 60 } else { 40 };
 
     let Some(providers) = registry.get_mut("providers").and_then(Value::as_array_mut) else {
         return false;
@@ -2062,7 +2068,7 @@ pub fn merge_curated_live_provider_models(
         let vendor_cap = if pid == "openrouter" {
             usize::MAX
         } else {
-            cat_curated_ids.len().max(3) + 2
+            cat_curated_ids.len().max(4) + 4
         };
 
         for m in models.iter() {
@@ -2108,6 +2114,25 @@ pub fn merge_curated_live_provider_models(
                 kept_non_preserved += 1;
             }
         }
+        for cid in &clean_pool {
+            if kept.len() >= searchable_pool_cap {
+                break;
+            }
+            if !kept.iter().any(|m| {
+                normalize_model_id_for_provider(pid, m.get("id").and_then(Value::as_str).unwrap_or(""))
+                    == *cid
+            }) {
+                kept.push(json!({
+                    "id": cid,
+                    "name": cid,
+                    "visible": false,
+                    "vision": true,
+                    "discovered": true,
+                    "default": false,
+                    "pricing": { "input": 0.0, "output": 0.0 }
+                }));
+            }
+        }
         *models = kept;
     } else {
         for sel_id in main_clean
@@ -2149,6 +2174,25 @@ pub fn merge_curated_live_provider_models(
             m["visible"] = json!(is_curated);
             if is_curated {
                 m["vision"] = json!(true);
+            }
+        }
+        for cid in &clean_pool {
+            if models.len() >= searchable_pool_cap {
+                break;
+            }
+            if !models.iter().any(|m| {
+                normalize_model_id_for_provider(pid, m.get("id").and_then(Value::as_str).unwrap_or(""))
+                    == *cid
+            }) {
+                models.push(json!({
+                    "id": cid,
+                    "name": cid,
+                    "visible": false,
+                    "vision": true,
+                    "discovered": true,
+                    "default": false,
+                    "pricing": { "input": 0.0, "output": 0.0 }
+                }));
             }
         }
         if !models
@@ -2496,6 +2540,8 @@ pub fn is_deprecated_or_bloat_model(
         || l.starts_with("gemini-1.")
         || l.starts_with("gemini-2.")
         || l.starts_with("gemini-3.")
+        || l == "gemini-pro"
+        || l == "gemini-pro-vision"
         || l == "gemini-4-argon"
         || l.starts_with("qwen2")
         || l.starts_with("qwen3.5")
@@ -3966,7 +4012,7 @@ mod tests {
             "deepseek",
             &["deepseek-flash".to_owned(), "deepseek-v4-pro".to_owned(), "deepseek-v5-flash".to_owned()],
         );
-        assert_eq!(ds_live, vec!["deepseek-v5-flash".to_owned()]);
+        assert_eq!(ds_live, vec!["deepseek-flash".to_owned(), "deepseek-v5-flash".to_owned()]);
 
         let mut reg = json!({
             "$schema_version": 4,
@@ -4017,6 +4063,76 @@ mod tests {
             .map(|m| m["id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, vec!["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-5-flash"]);
+    }
+
+    #[test]
+    fn live_discovery_retains_versionless_codenames_and_searchable_overflow() {
+        let gem_live = latest_generation_live_ids(
+            "gemini",
+            &[
+                "gemini-2.5-flash".to_owned(),
+                "gemini-4-carbon".to_owned(),
+                "gemini-4-neon".to_owned(),
+                "gemini-helium".to_owned(),
+            ],
+        );
+        assert_eq!(
+            gem_live,
+            vec![
+                "gemini-4-carbon".to_owned(),
+                "gemini-4-neon".to_owned(),
+                "gemini-helium".to_owned(),
+            ]
+        );
+        assert!(is_deprecated_or_bloat_model("gemini", "gemini-pro", None, &[]));
+        assert!(!is_deprecated_or_bloat_model("gemini", "gemini-helium", None, &[]));
+
+        // Offline / catalog-disabled self-discovery must surface versionless codenames
+        // as visible AND retain overflow live chat models as hidden searchable entries.
+        let mut reg_offline = json!({
+            "$schema_version": 6,
+            "providers": [{
+                "id": "gemini",
+                "name": "Google Gemini",
+                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                "models": [
+                    { "id": "gemini-4-neon", "name": "Gemini 4 Neon", "visible": true }
+                ]
+            }]
+        });
+        let live_raw: Vec<String> = vec![
+            "models/gemini-2.5-flash",
+            "models/gemini-pro",
+            "models/gemini-4-carbon",
+            "models/gemini-4-neon",
+            "models/gemini-4-hydrogen",
+            "models/gemini-helium",
+            "models/gemini-lithium",
+            "models/gemini-beryllium",
+            "models/gemini-boron",
+            "models/gemini-nitrogen",
+            "models/gemini-oxygen",
+            "models/gemini-fluorine",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert!(merge_curated_live_provider_models(
+            &mut reg_offline,
+            "gemini",
+            &live_raw,
+            None,
+            None,
+            None,
+            &[],
+        ));
+        let models = reg_offline["providers"][0]["models"].as_array().unwrap();
+        let helium = models.iter().find(|m| m["id"] == "gemini-helium").expect("gemini-helium present");
+        assert_eq!(helium["visible"], json!(true));
+        let fluorine = models.iter().find(|m| m["id"] == "gemini-fluorine").expect("overflow model retained");
+        assert_eq!(fluorine["visible"], json!(false));
+        assert_eq!(fluorine["discovered"], json!(true));
+        assert!(models.iter().all(|m| m["id"] != "gemini-2.5-flash" && m["id"] != "gemini-pro"));
     }
 
     #[test]

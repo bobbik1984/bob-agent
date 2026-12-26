@@ -114,3 +114,69 @@ test('loadModelHub({ skipAutoDiscover: true }) never triggers modelsDiscover eve
     globalThis.localStorage = prevStorage;
   }
 });
+
+test('discoverLatestModels reports newly discovered models and offline guidance clearly', async () => {
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = createMemoryStorage();
+  try {
+    let discoverPayload = {
+      registry: {
+        providers: [
+          {
+            id: 'gemini',
+            name: 'Google Gemini',
+            models: [
+              { id: 'gemini-4-neon', name: 'Gemini 4 Neon', visible: true },
+              { id: 'gemini-helium', name: 'gemini-helium', visible: true, discovered: true },
+            ],
+          },
+        ],
+      },
+      configured_keys: { gemini: true },
+      catalogSyncEnabled: false,
+    };
+    const ctx = {
+      t: (k, vars) => (vars ? `${k}:${JSON.stringify(vars)}` : k),
+      available: true,
+      getProviderLogo: () => '',
+      modelHub: null,
+      activeDrawer: { value: 'chat' },
+      kernelBridge: {
+        modelHubGet: async () => ({
+          registry: {
+            providers: [
+              { id: 'gemini', name: 'Google Gemini', models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', visible: true }] },
+            ],
+          },
+          configured_keys: { gemini: true },
+          catalogSyncEnabled: false,
+        }),
+        modelsDiscover: async () => discoverPayload,
+      },
+    };
+    const hubApi = useModelHub(ctx);
+    await hubApi.loadModelHub({ skipAutoDiscover: true });
+
+    // 1. Discovers new versionless model
+    await hubApi.discoverLatestModels(null);
+    assert.equal(hubApi.discoverFeedbackTone.value, 'success');
+    assert.match(hubApi.discoverFeedback.value, /discoverReceiptFound.*gemini-helium/);
+
+    // 2. Subsequent click with no new models reports up-to-date probed count
+    await hubApi.discoverLatestModels(null);
+    assert.equal(hubApi.discoverFeedbackTone.value, 'info');
+    assert.match(hubApi.discoverFeedback.value, /discoverReceiptUpToDateProbed.*"count":1/);
+
+    // 3. Offline with zero configured keys gives actionable guidance
+    discoverPayload = {
+      ...discoverPayload,
+      configured_keys: { gemini: false },
+      catalogSyncEnabled: false,
+    };
+    await hubApi.discoverLatestModels(null);
+    assert.equal(hubApi.discoverFeedbackTone.value, 'warn');
+    assert.equal(hubApi.discoverFeedback.value, 'discoverReceiptNeedKeyOrCatalog');
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
