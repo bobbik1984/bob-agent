@@ -5,7 +5,9 @@ import en from './locales/en-US.json';
 import zh from './locales/zh-CN.json';
 import './style.css';
 import { registerApprovalServiceWorker } from './approval-notifications.mjs';
+import { consumeOnboardingHashFromLocation } from './http-bridge.mjs';
 
+consumeOnboardingHashFromLocation();
 void registerApprovalServiceWorker();
 const locale = navigator.language.startsWith('zh') ? 'zh-CN' : 'en-US';
 const i18n = createI18n({ legacy: false, locale, fallbackLocale: 'en-US', messages: { 'en-US': en, 'zh-CN': zh } });

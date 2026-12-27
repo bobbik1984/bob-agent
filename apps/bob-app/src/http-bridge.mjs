@@ -3,6 +3,43 @@
 // never fabricating a browser-only mock store.
 
 export const BOB_NODE_TOKEN_STORAGE_KEY = 'bob_node_session_token';
+export const BOB_PREFILL_SETUP_KEY = 'bob_prefill_setup_code';
+export const BOB_PREFILL_PAIR_KEY = 'bob_prefill_pair_uri';
+
+/**
+ * Consume `#setup=XXXXXX` or `#pair=...` from the URL fragment on first load,
+ * stash in sessionStorage for onboarding/pairing prefill, and immediately scrub
+ * the fragment from browser history so tokens never linger in address bar/Referer.
+ */
+export function consumeOnboardingHashFromLocation(win = globalThis.window) {
+  if (!win || !win.location) return { setupCode: '', pairUri: '' };
+  const rawHash = String(win.location.hash || '').trim();
+  if (!rawHash) return { setupCode: '', pairUri: '' };
+  const body = rawHash.replace(/^#/, '');
+  let setupCode = '';
+  let pairUri = '';
+  if (body.toLowerCase().startsWith('setup=')) {
+    setupCode = decodeURIComponent(body.slice(6)).trim();
+  } else if (body.toLowerCase().startsWith('pair=')) {
+    const origin = String(win.location.origin || '').replace(/\/+$/, '');
+    pairUri = origin ? `${origin}/${rawHash}` : rawHash;
+  } else {
+    return { setupCode: '', pairUri: '' };
+  }
+  try {
+    if (win.sessionStorage) {
+      if (setupCode) win.sessionStorage.setItem(BOB_PREFILL_SETUP_KEY, setupCode);
+      if (pairUri) win.sessionStorage.setItem(BOB_PREFILL_PAIR_KEY, pairUri);
+    }
+  } catch {}
+  try {
+    if (win.history && typeof win.history.replaceState === 'function') {
+      const cleanUrl = `${win.location.pathname || '/'}${win.location.search || ''}`;
+      win.history.replaceState(null, '', cleanUrl);
+    }
+  } catch {}
+  return { setupCode, pairUri };
+}
 
 export function isBobNodeRuntime() {
   if (typeof globalThis.window === 'undefined') return false;

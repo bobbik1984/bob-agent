@@ -444,8 +444,24 @@ function tryBinary(bin, width, height) {
 export function extractPairingCode(raw) {
   const text = String(raw || '').trim();
   if (!text) return null;
-  const m = text.match(/(bob:\/\/pair\?[^\s"'<>]+)/i);
-  return m ? m[1] : null;
+  const legacy = text.match(/(bob:\/\/pair\?[^\s"'<>]+)/i);
+  if (legacy) return legacy[1];
+  const webDual = text.match(/(https?:\/\/[^\s"'<>#]+#pair=[^\s"'<>]+)/i);
+  if (webDual) return webDual[1];
+  return null;
+}
+
+export function parseOnboardingHash(rawHash) {
+  const hash = String(rawHash || '').trim().replace(/^#/, '');
+  if (!hash) return { setupCode: '', pairUri: '' };
+  if (hash.toLowerCase().startsWith('setup=')) {
+    const code = decodeURIComponent(hash.slice(6)).trim();
+    return { setupCode: code, pairUri: '' };
+  }
+  if (hash.toLowerCase().startsWith('pair=')) {
+    return { setupCode: '', pairUri: `#${hash}` };
+  }
+  return { setupCode: '', pairUri: '' };
 }
 
 export function decodeCleanQrRgba(rgba, width, height) {

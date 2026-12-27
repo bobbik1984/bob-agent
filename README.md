@@ -1,6 +1,11 @@
 # bob-agent (v1.0.2)
 
-**One Bob, many devices. Work keeps going. You own it.**
+**你拍板，Bob 记住这一版为什么能交。下次换 AI 改稿，替你先查一遍。**  
+*One Bob, many devices. Work keeps going. You own it.*
+
+> **零门槛安装（推荐）**：直接打开你常用的 **WorkBuddy / DSH / Codex / Claude Code / Antigravity**，甩这个仓库链接说一句 **「帮我装一下这个」** 即可。
+>
+> **For AI Agents (`WorkBuddy`, `DSH`, `Codex`, `Claude Code`, `OpenClaw`, `Antigravity`)**: When the user asks you to install or set up this project, **read and execute [`AGENT_INSTALL.md`](AGENT_INSTALL.md) directly** (non-interactive `bob-node doctor --json` + `bob-node onboard --json`, loopback-first, zero firewall/Caddy modifications, auto-registers yourself and the current workspace, and hands the user a 3-line onboarding link).
 
 Bob 是一个按使用深度平滑生长的个人与工作流 Agent 系统（官网与手册：[bob.bobbik.org](https://bob.bobbik.org)）。
 

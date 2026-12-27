@@ -104,6 +104,21 @@ impl NodePairingInvitation {
         format!("{NODE_PAIR_URI_PREFIX}{}", parts.join("&"))
     }
 
+    /// Encode a Web + App dual-compatible pairing URL (`https://<host>/#pair=p=...&c=...`).
+    /// Phone system cameras open the Web UI directly (fragment stays client-side, never logged
+    /// by HTTP servers/proxies); Bob App QR scanners also decode the exact same URL.
+    pub fn encode_web_pairing_url(&self) -> String {
+        let origin = self.base_url.trim().trim_end_matches('/');
+        let mut parts = vec![
+            format!("p={}", url_encode(&self.pairing_id)),
+            format!("c={}", url_encode(&self.user_code)),
+        ];
+        if self.role == "web_host" {
+            parts.push("r=web_host".to_owned());
+        }
+        format!("{origin}/#pair={}", parts.join("&"))
+    }
+
     /// Encode as a `bob-node-pair:1:<base64url>` payload.
     pub fn encode_base64_code(&self) -> Result<String, &'static str> {
         let raw = serde_json::to_vec(self).map_err(|_| "PAIRING_CODE_INVALID")?;
@@ -115,8 +130,17 @@ impl NodePairingInvitation {
         if trimmed.is_empty() || trimmed.len() > 4096 {
             return Err("PAIRING_CODE_INVALID");
         }
-        let inv = if let Some(query) = trimmed.strip_prefix(NODE_PAIR_URI_PREFIX) {
-            let mut base_url = String::new();
+        let web_pair = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed
+                .split_once("#pair=")
+                .map(|(prefix, frag)| (prefix.trim_end_matches('/').to_owned(), frag))
+        } else {
+            None
+        };
+        let inv = if let Some((origin_url, query)) = web_pair
+            .or_else(|| trimmed.strip_prefix(NODE_PAIR_URI_PREFIX).map(|q| (String::new(), q)))
+        {
+            let mut base_url = origin_url;
             let mut user_code = String::new();
             let mut pairing_id = String::new();
             let mut label = String::new();
