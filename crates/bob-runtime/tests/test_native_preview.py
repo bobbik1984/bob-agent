@@ -157,4 +157,27 @@ class NativePreviewTests(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'RENDERER_UNAVAILABLE'):p._document_preview(b'bad','pdf')
   if shutil.which('pdfinfo') and shutil.which('pdftoppm'):
    with self.assertRaisesRegex(ValueError,'RENDER_FAILED'):p._document_preview(b'not a pdf','pdf')
+ def test_sandbox_uri_pdf_fallback_and_csv_preview(self):
+  pdf_path = self.root/'docs/review.pdf'
+  csv_path = self.root/'docs/samples.csv'
+  pdf_bytes = b'%PDF-1.4\n%%EOF\n'
+  csv_bytes = b'name,value\na,1\n'
+  pdf_path.write_bytes(pdf_bytes)
+  csv_path.write_bytes(csv_bytes)
+  self.page['messages'][0]['text'] = f'[PDF](sandbox:{pdf_path.as_posix()}) [CSV](sandbox:{csv_path.as_posix()})'
+  with patch('shutil.which', return_value=None):
+   res_norm = p.preview_native_file(dict(self.cfg, path=pdf_path.as_posix()))
+   self.assertEqual(base64.b64decode(res_norm['data']), pdf_bytes)
+   self.assertTrue(res_norm.get('pdf_native'))
+   self.assertEqual(res_norm.get('document_fallback'), 'DSH_DOCUMENT_RENDERER_UNAVAILABLE')
+   # Legacy clients passing raw sandbox:/... path also succeed without PATH_REJECTED
+   res_raw = p.preview_native_file(dict(self.cfg, path='sandbox:' + pdf_path.as_posix()))
+   self.assertEqual(res_raw['path'], 'sandbox:' + pdf_path.as_posix())
+   self.assertEqual(base64.b64decode(res_raw['data']), pdf_bytes)
+  csv_res = p.preview_native_file(dict(self.cfg, path=csv_path.as_posix()))
+  self.assertEqual(base64.b64decode(csv_res['data']), csv_bytes)
+  self.assertEqual(csv_res['extension'], 'csv')
+  for bad in ['sandbox://host/docs/review.pdf', 'sandbox:/docs/review.pdf?x=1', 'sandbox:/docs/review.pdf#p=1']:
+   with self.assertRaisesRegex(ValueError, 'PATH_REJECTED'):
+    p.preview_native_file(dict(self.cfg, path=bad))
 if __name__=='__main__':unittest.main()

@@ -1,4 +1,5 @@
 import { extractGdriveFileId } from './message-markdown.mjs';
+import { artifactPath } from './artifact-path.mjs';
 
 const MEDIA_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'mp4', 'mov', 'webm', 'mkv']);
 const DOC_EXTS = new Set([
@@ -88,14 +89,15 @@ export function extractSessionArtifacts(messages = []) {
         });
         continue;
       }
-      if (isPlausibleFilePath(rawUrl)) {
-        const ext = getExt(rawUrl);
+      const normalizedPath = artifactPath(rawUrl);
+      if (isPlausibleFilePath(normalizedPath)) {
+        const ext = getExt(normalizedPath);
         upsert({
-          key: `file:${rawUrl}`,
+          key: `file:${normalizedPath}`,
           kind: 'file',
           category: categoryForExt(ext),
-          path: rawUrl,
-          name: baseName(rawUrl),
+          path: normalizedPath,
+          name: baseName(normalizedPath),
           label: label && label !== rawUrl ? label : '',
           ext,
           messageSequence: seq,
@@ -126,14 +128,15 @@ export function extractSessionArtifacts(messages = []) {
     // 3. Explicit file_references from session history
     if (Array.isArray(m.file_references)) {
       for (const rawPath of m.file_references) {
-        if (!isPlausibleFilePath(rawPath)) continue;
-        const ext = getExt(rawPath);
+        const normalizedPath = artifactPath(rawPath);
+        if (!isPlausibleFilePath(normalizedPath)) continue;
+        const ext = getExt(normalizedPath);
         upsert({
-          key: `file:${rawPath}`,
+          key: `file:${normalizedPath}`,
           kind: 'file',
           category: categoryForExt(ext),
-          path: rawPath,
-          name: baseName(rawPath),
+          path: normalizedPath,
+          name: baseName(normalizedPath),
           label: '',
           ext,
           messageSequence: seq,

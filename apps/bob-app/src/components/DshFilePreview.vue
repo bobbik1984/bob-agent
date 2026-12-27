@@ -60,6 +60,48 @@ const viewportMode = ref('responsive'); // 'responsive' | 'mobile_720' | 'mobile
 const isLandscape = ref(false);
 const htmlReloadKey = ref(0);
 
+function parseDelimitedText(raw, sep = ',') {
+  const rows = [];
+  let row = [], cell = '', inQuotes = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inQuotes) {
+      if (ch === '"' && raw[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { cell += ch; }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === sep) {
+      row.push(cell.trim()); cell = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && raw[i + 1] === '\n') i++;
+      row.push(cell.trim()); cell = '';
+      if (row.some(v => v !== '')) rows.push(row);
+      row = [];
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some(v => v !== '')) rows.push(row);
+  return rows;
+}
+
+const csvTable = ref(null);
+function buildCsvTable(ext, rawText) {
+  if ((ext !== 'csv' && ext !== 'tsv') || !rawText) return null;
+  const rows = parseDelimitedText(rawText, ext === 'tsv' ? '\t' : ',');
+  if (rows.length < 2) return null;
+  const [header, ...body] = rows;
+  const maxRows = 200;
+  return {
+    header,
+    rows: body.slice(0, maxRows),
+    totalRows: body.length,
+    truncated: body.length > maxRows,
+  };
+}
+
 function getViewportDimensions() {
   let w = 0, h = 0;
   if (viewportMode.value === 'mobile_720') {
@@ -188,6 +230,9 @@ onMounted(async () => {
       url.value = URL.createObjectURL(new Blob([bytes], {type: f.preview_mime || imageTypes[f.extension] || documentTypes[f.extension] || 'text/plain;charset=utf-8'}));
       if (!imageTypes[f.extension] && !documentTypes[f.extension]) {
         text.value = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+        csvTable.value = buildCsvTable(f.extension, text.value);
+      } else {
+        csvTable.value = null;
       }
     };
     const f = await getFile(a, updated => {
@@ -256,7 +301,7 @@ async function downloadOriginal() {
   </header>
 
   <!-- HTML Prototype Viewport Toolbar -->
-  <div v-if="file?.extension === 'html' && !error" class="dsh-inspector-toolbar" role="toolbar" aria-label="Viewport toolbar">
+  <div v-if="(file?.extension === 'html' || file?.extension === 'htm') && !error" class="dsh-inspector-toolbar" role="toolbar" aria-label="Viewport toolbar">
     <div class="toolbar-group">
       <button type="button" class="toolbar-btn" :class="{active: viewportMode === 'responsive'}" @click="viewportMode = 'responsive'">{{ t('viewportResponsive') }}</button>
       <button v-if="text && bobAppShell?.openHtmlDeliveryReview" type="button" class="toolbar-btn" @click="sendHtmlToReviewGuard">{{ t('htmlGuardSendToReviewBtn') }}</button>
@@ -281,6 +326,23 @@ async function downloadOriginal() {
       <button type="button" class="toolbar-btn reload-btn" :title="t('viewportReload')" @click="reloadHtml">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
         <span>{{ t('viewportReload') }}</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- PDF Toolbar -->
+  <div v-if="file?.extension === 'pdf' && !error" class="dsh-inspector-toolbar" role="toolbar" aria-label="PDF toolbar">
+    <div class="toolbar-group">
+      <a v-if="url" class="toolbar-btn toolbar-link-btn" :href="url" target="_blank" rel="noopener noreferrer">{{ t('filePreviewOpenNewTab') }}</a>
+      <a v-if="url" class="toolbar-btn toolbar-link-btn" :href="url" :download="(address.path || 'document.pdf').split('/').pop()">{{ t('filePreviewDownload') }}</a>
+    </div>
+    <div v-if="file?.document?.page_count" class="toolbar-group">
+      <span class="toolbar-spec-pill">{{ file.document.page_count }} P</span>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" class="toolbar-btn quote-feedback-btn" :title="t('quoteFeedbackBtn')" @click="quoteForFeedback">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>{{ t('quoteFeedbackBtn') }}</span>
       </button>
     </div>
   </div>
@@ -347,11 +409,35 @@ async function downloadOriginal() {
         </figure>
       </section>
 
+      <!-- Native Browser PDF Fallback (when node lacks server-side PDF rasterizer) -->
+      <div v-else-if="file.extension === 'pdf' && url" class="pdf-native-stage">
+        <iframe class="dsh-pdf-preview" :src="url" :title="address.path" />
+      </div>
+
       <!-- Markdown Text -->
       <MessageContent v-else-if="file.extension === 'md'" :content="text"/>
 
+      <!-- CSV / TSV Table View -->
+      <div v-else-if="csvTable" class="csv-preview-wrap">
+        <p v-if="csvTable.truncated" class="preview-status-line">{{ t('filePreviewCsvTruncated', { shown: csvTable.rows.length, total: csvTable.totalRows }) }}</p>
+        <div class="csv-table-scroll">
+          <table class="csv-preview-table">
+            <thead>
+              <tr>
+                <th v-for="(col, idx) in csvTable.header" :key="idx">{{ col }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, rIdx) in csvTable.rows" :key="rIdx">
+                <td v-for="(_, cIdx) in csvTable.header" :key="cIdx">{{ row[cIdx] ?? '' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- Sandboxed HTML Prototype Viewport -->
-      <div v-else-if="file.extension === 'html'" class="html-viewport-stage" :class="[viewportMode, {landscape: isLandscape}]">
+      <div v-else-if="file.extension === 'html' || file.extension === 'htm'" class="html-viewport-stage" :class="[viewportMode, {landscape: isLandscape}]">
         <div class="html-device-frame" :style="getViewportDimensions() ? {width: `${getViewportDimensions().width}px`, height: `${getViewportDimensions().height}px`} : {}">
           <iframe
             :key="htmlReloadKey"
@@ -552,6 +638,60 @@ async function downloadOriginal() {
   min-height: 65dvh;
   border: none;
   background: var(--bg-primary);
+}
+.toolbar-link-btn {
+  text-decoration: none;
+}
+.pdf-native-stage {
+  width: 100%;
+  height: 74dvh;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-secondary);
+}
+.dsh-pdf-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: var(--bg-primary);
+}
+.csv-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.csv-table-scroll {
+  width: 100%;
+  max-height: 72dvh;
+  overflow: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+}
+.csv-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+  color: var(--text-primary);
+}
+.csv-preview-table th,
+.csv-preview-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-color);
+  text-align: left;
+  white-space: nowrap;
+}
+.csv-preview-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-tertiary, var(--bg-secondary));
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.csv-preview-table tbody tr:last-child td {
+  border-bottom: 0;
 }
 
 .dsh-preview::backdrop {

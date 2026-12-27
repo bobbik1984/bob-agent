@@ -337,6 +337,9 @@ test('App.vue lossless modular split and sidebar Agent logo anti-overflow CSS', 
     assert.ok(appVue.includes(mod), `App.vue should import ${mod}`);
   }
   const providedKeys = new Set(['t', 'locale', 'brandLogo', 'getProviderLogo', 'canCancelExecution']);
+  for (const m of appVue.matchAll(/\bshell\.([a-zA-Z0-9_]+)\s*=/g)) {
+    providedKeys.add(m[1]);
+  }
   for (const mod of [
     '../src/composables/useChatSession.mjs',
     '../src/composables/useOnlineWorkNode.mjs',

@@ -617,6 +617,8 @@
   "filePreviewNotReferenced": "仅允许预览当前会话明确引用过的工作区文件。",
   "filePreviewFailed": "无法预览文件，请检查节点或文件状态",
   "filePreviewDownload": "下载此文件",
+  "filePreviewOpenNewTab": "在新标签页打开",
+  "filePreviewCsvTruncated": "仅展示前 {shown} / {total} 行，完整数据请下载此文件。",
   "filePreviewDownloadOriginal": "下载原版",
   "filePreviewDownloadingOriginal": "正在获取原图...",
   "filePreviewCompressedNote": "预览已压缩（原图 {width}×{height} · {size} KB）",

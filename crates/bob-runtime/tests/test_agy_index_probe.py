@@ -272,6 +272,24 @@ class IndexTests(unittest.TestCase):
             self.assertEqual(res['extension'], 'jpg')
             self.assertEqual(res['bytes'], len(b'\xff\xd8\xff\xe0TEST_JPEG_BYTES'))
 
+            # Also verify sandbox: URI PDF fallback & CSV preview on Windows
+            pdf_file = qa / 'review.pdf'
+            pdf_bytes = b'%PDF-1.4\n%%EOF\n'
+            pdf_file.write_bytes(pdf_bytes)
+            csv_file = qa / 'metrics.csv'
+            csv_bytes = b'col1,col2\n1,2\n'
+            csv_file.write_bytes(csv_bytes)
+            rollout.write_text('\n'.join([
+                json.dumps({'type': 'session_meta', 'payload': {'id': raw_id, 'cwd': str(ws.resolve())}}),
+                json.dumps({'type': 'response_item', 'payload': {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': f'Rendered `{posix_img}` and [PDF](sandbox:/{pdf_file.resolve().as_posix()}) and [CSV](sandbox:/{csv_file.resolve().as_posix()})'}]}}),
+            ]) + '\n', encoding='utf-8')
+            pdf_res = probe.preview_native_file({**cfg, 'path': f'sandbox:/{pdf_file.resolve().as_posix()}'})
+            self.assertEqual(pdf_res['extension'], 'pdf')
+            self.assertEqual(pdf_res['bytes'], len(pdf_bytes))
+            csv_res = probe.preview_native_file({**cfg, 'path': csv_file.resolve().as_posix()})
+            self.assertEqual(csv_res['extension'], 'csv')
+            self.assertEqual(csv_res['bytes'], len(csv_bytes))
+
             # Reject unsafe Windows paths & unreferenced files
             for bad, expected in [
                 (posix_img + ':Zone.Identifier', 'DSH_FILE_PATH_REJECTED'),

@@ -1,5 +1,6 @@
 <script setup>
 import {imageThumbnail} from '../persistent-preview-cache.mjs';
+import {artifactPath} from '../artifact-path.mjs';
 import {ref,inject,onMounted,onUnmounted,nextTick} from 'vue';
 import {captureReaderAnchor,restoreReaderAnchor} from '../reader-anchor.mjs';
 import {useI18n} from 'vue-i18n';
@@ -8,8 +9,9 @@ const service=inject('dshArtifacts',null),open=inject('dshOpenFile');
 const element=ref(null),state=ref('idle'),url=ref('');let observer,alive=true,visible=false;
 let anchor=null;
 async function imageReady(){await nextTick();restoreReaderAnchor(anchor);anchor=null}
-const image=/\.(png|jpe?g|webp)(?::\d+(?::\d+)?)?$/i.test(props.path);
-const supported=/\.(png|jpe?g|webp|svg|pdf|docx?|xlsx?|pptx?|html?|md|txt|json|ya?ml|csv|log|py|js|ts|rs|c|cpp|h|sh)(?::\d+(?::\d+)?)?$/i.test(props.path);
+const normalizedPath=artifactPath(props.path);
+const image=/\.(png|jpe?g|webp)(?::\d+(?::\d+)?)?$/i.test(normalizedPath);
+const supported=/\.(png|jpe?g|webp|svg|pdf|docx?|xlsx?|pptx?|html?|md|txt|json|ya?ml|csv|tsv|log|toml|ini|cfg|xml|py|js|mjs|cjs|ts|tsx|jsx|vue|rs|go|c|cpp|h|hpp|sh|ps1|sql)(?::\d+(?::\d+)?)?$/i.test(normalizedPath);
 onMounted(()=>{if(!service||!supported)return;observer=new IntersectionObserver(entries=>{visible=entries[0].isIntersecting;if(visible&&state.value==='idle')service.enqueue({element:element.value,visible:()=>alive&&visible,run:async()=>{
  if(!alive||!visible)return;state.value='loading';try{if(image&&service.peek){const saved=await service.peek(props.path,props.messageSequence);if(saved&&alive){anchor=captureReaderAnchor(element.value?.closest('.dsh-reader'));url.value=await imageThumbnail(saved);}}const f=await service.get(props.path,props.messageSequence);if(!alive)return;
  if(image){anchor=captureReaderAnchor(element.value?.closest('.dsh-reader'));url.value=await imageThumbnail(f);}state.value='ready';

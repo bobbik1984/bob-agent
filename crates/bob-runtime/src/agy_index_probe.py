@@ -821,9 +821,33 @@ def _reconcile(sid):
     return out
 
 
+def _strip_sandbox_uri(raw_path):
+    if not isinstance(raw_path, str) or not raw_path.startswith('sandbox:'):
+        return None
+    if any(c in raw_path for c in '?#\x00'):
+        return None
+    if raw_path.startswith('sandbox://') and not raw_path.startswith('sandbox:///'):
+        return None
+    rest = raw_path[10:] if raw_path.startswith('sandbox:///') else raw_path[8:]
+    if not rest:
+        return None
+    from urllib.parse import unquote
+    try:
+        decoded = unquote(rest, errors='strict')
+    except (ValueError, UnicodeError):
+        return None
+    if os.name == 'nt' and re.match(r'^/[A-Za-z]:/', decoded):
+        decoded = decoded[1:]
+    return decoded
+
+
 def _normalize_preview_path(raw_path):
     if not isinstance(raw_path, str) or not raw_path or len(raw_path) > 1024:
         return None
+    if raw_path.startswith('sandbox:'):
+        raw_path = _strip_sandbox_uri(raw_path)
+        if not raw_path or len(raw_path) > 1024:
+            return None
     if any(c in raw_path for c in '%?#\x00'):
         return None
     if os.name == 'nt':
@@ -853,7 +877,7 @@ def _native_file_references(message):
     # Scan whole tokens, not substrings of URLs or longer filenames. This also
     # recognizes paths inside tool calls such as view_image({path:"/work/a.png"}).
     for token in re.findall(r'[^\s`"\'<>()[\]{},;=]+',body):
-        if re.search(r'\.(?:png|jpe?g|webp|html)$',token,re.I):refs.add(token)
+        if re.search(r'\.(?:png|jpe?g|webp|html|pdf|csv)$',token,re.I):refs.add(token)
     from urllib.parse import urlsplit, unquote
     normalized=set()
     for reference in tuple(refs):
@@ -868,6 +892,12 @@ def _native_file_references(message):
                     if safe_decoded and (safe_decoded.startswith('/') or (os.name == 'nt' and re.match(r'^[A-Za-z]:/', safe_decoded))):
                         normalized.add(safe_decoded)
             except (ValueError,UnicodeError):pass
+            continue
+        if reference.startswith('sandbox:'):
+            decoded = _strip_sandbox_uri(reference)
+            safe_decoded = _normalize_preview_path(decoded) if decoded else None
+            if safe_decoded:
+                normalized.add(safe_decoded)
             continue
         cleaned=reference.split('#',1)[0]
         cleaned=re.sub(r':\d+(?::\d+)?$','',cleaned)
@@ -1643,7 +1673,13 @@ def preview_native_file(cfg):
     if not relative.parts or any(p in ('.','..') or (p.startswith('.') and p != '.bob_attachments') for p in relative.parts):
         raise ValueError('DSH_FILE_PATH_REJECTED')
     ext=relative.suffix.lower().lstrip('.')
-    if ext not in ('png','jpg','jpeg','webp','md','txt','json','yaml','yml','gd','tscn','js','css','html','pdf','docx','xlsx','pptx','doc','xls','ppt','odt','ods','odp'):
+    if ext not in (
+        'png','jpg','jpeg','webp','svg',
+        'md','txt','csv','tsv','log','json','yaml','yml','toml','ini','cfg','xml',
+        'gd','tscn','js','mjs','cjs','ts','tsx','jsx','vue','css','html','htm',
+        'py','rs','go','sh','ps1','sql','c','cpp','h','hpp',
+        'pdf','docx','xlsx','pptx','doc','xls','ppt','odt','ods','odp',
+    ):
         raise ValueError('DSH_FILE_TYPE_UNSUPPORTED')
     refs=set()
     for message in page.get('messages',[]):
@@ -1659,15 +1695,15 @@ def preview_native_file(cfg):
         if not (norm_refs & cand_keys):
             raise ValueError('DSH_FILE_NOT_REFERENCED')
     else:
-        if requested not in refs and relative.as_posix() not in refs and str(root/relative) not in refs:
+        if requested not in refs and norm_requested not in refs and relative.as_posix() not in refs and str(root/relative) not in refs:
             raise ValueError('DSH_FILE_NOT_REFERENCED')
     known=cfg.get('known') or {}
     want_original = bool(cfg.get('original') or known.get('original'))
     if want_original:
         byte_limit = MAX_ORIGINAL_READ_BYTES
-    elif ext in ('png', 'jpg', 'jpeg', 'webp'):
+    elif ext in ('png', 'jpg', 'jpeg', 'webp', 'pdf'):
         byte_limit = MAX_IMAGE_READ_BYTES
-    elif ext == 'html':
+    elif ext in ('html', 'htm'):
         byte_limit = MAX_HTML_READ_BYTES
     else:
         byte_limit = DEFAULT_READ_BYTES
@@ -1681,7 +1717,7 @@ def preview_native_file(cfg):
             result['bytes'] = len(preview_data)
             result['version'] = hashlib.sha256((digest + ':preview-v1').encode()).hexdigest()
             data = preview_data
-    if ext=='html' and not want_original:
+    if ext in ('html', 'htm') and not want_original:
         if len(data) > MAX_HTML_TARGET_BYTES:
             preview_data, preview_meta = _compress_html_preview(data)
             if preview_meta:
@@ -1696,11 +1732,30 @@ def preview_native_file(cfg):
         html_tag=':html-preview-v1' if result.get('preview_compressed') else ''
         result['version']=hashlib.sha256((digest+html_tag+json.dumps([(x['url'],x['source_sha256']) for x in resources])+json.dumps(omitted)).encode()).hexdigest()
     if ext in ('pdf','docx','xlsx','pptx','doc','xls','ppt','odt','ods','odp'):
-        result['version']=hashlib.sha256((digest+':local-pdf-pages-v1').encode()).hexdigest()
-        if known.get('version')==result['version'] and known.get('bytes')==len(data):
-            result['not_modified']=True
-            return result
-        result['document']=_document_preview(data,ext,2*1024*1024-len(data))
+        if ext == 'pdf':
+            rendered_version = hashlib.sha256((digest+':local-pdf-pages-v1').encode()).hexdigest()
+            raw_version = hashlib.sha256((digest+':raw-pdf-v1').encode()).hexdigest()
+            if known.get('version') in (rendered_version, raw_version) and known.get('bytes') == len(data):
+                result['version'] = known.get('version')
+                result['not_modified'] = True
+                return result
+            try:
+                doc_budget = max(2*1024*1024, MAX_PREVIEW_OUTPUT_BYTES - len(data))
+                result['document'] = _document_preview(data, ext, doc_budget)
+                result['version'] = rendered_version
+            except ValueError as doc_err:
+                if str(doc_err) in ('DSH_DOCUMENT_RENDERER_UNAVAILABLE', 'DSH_DOCUMENT_PAGE_LIMIT', 'DSH_FILE_TOO_LARGE'):
+                    result['version'] = raw_version
+                    result['pdf_native'] = True
+                    result['document_fallback'] = str(doc_err)
+                else:
+                    raise
+        else:
+            result['version']=hashlib.sha256((digest+':local-pdf-pages-v1').encode()).hexdigest()
+            if known.get('version')==result['version'] and known.get('bytes')==len(data):
+                result['not_modified']=True
+                return result
+            result['document']=_document_preview(data,ext,2*1024*1024-len(data))
     if known.get('version')==result['version'] and known.get('bytes')==len(data):result['not_modified']=True
     else:result['data']=base64.b64encode(data).decode('ascii')
     return result
