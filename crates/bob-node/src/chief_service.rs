@@ -1005,6 +1005,8 @@ mod tests {
             briefing_read,
             orders_submit,
             orders_read,
+            inbox_write: false,
+            tickets_write: false,
             delegate_ask: false,
             delegate_harnesses: Vec::new(),
         }

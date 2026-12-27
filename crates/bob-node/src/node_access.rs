@@ -63,6 +63,26 @@ fn open(dir: &Path) -> Result<Connection> {
 pub fn enabled(dir: &Path) -> bool {
     dir.join("node_access.sqlite").exists()
 }
+pub fn verify_owner_password(dir: &Path, password: &str, now: i64) -> Result<()> {
+    let c = open(dir)?;
+    rate(&c, "login", now)?;
+    if password.is_empty() || password.len() > 1024 {
+        return Err("NODE_AUTH_REQUIRED");
+    }
+    let (salt, hash): (Vec<u8>, Vec<u8>) = c
+        .query_row("SELECT salt,password FROM identity WHERE id=1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|_| "NODE_NOT_CONFIGURED")?;
+    pbkdf2::verify(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        NonZeroU32::new(600_000).unwrap(),
+        &salt,
+        password.as_bytes(),
+        &hash,
+    )
+    .map_err(|_| "NODE_AUTH_REQUIRED")
+}
 pub fn initialize(dir: &Path, password: &str) -> Result<()> {
     if password.len() < 12 || password.len() > 1024 {
         return Err("NODE_PASSWORD_LENGTH");

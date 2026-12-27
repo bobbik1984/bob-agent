@@ -23,6 +23,7 @@ pub mod jarvis;
 pub mod push_channels;
 pub mod browser_ws;
 pub mod gdrive_relay;
+pub mod oauth_mcp;
 pub mod orchestration;
 pub mod link_triage;
 pub mod html_review_guard;
@@ -3896,15 +3897,32 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
 
     let mut auth_header: Option<String> = None;
     let mut range_header: Option<String> = None;
+    let mut host_header: Option<String> = None;
+    let mut forwarded_host: Option<String> = None;
+    let mut forwarded_proto: Option<String> = None;
+    let mut content_type_header: Option<String> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("authorization") {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("authorization") {
                 auth_header = Some(v.trim().to_owned());
-            } else if k.trim().eq_ignore_ascii_case("range") {
+            } else if key.eq_ignore_ascii_case("range") {
                 range_header = Some(v.trim().to_owned());
+            } else if key.eq_ignore_ascii_case("host") {
+                host_header = Some(v.trim().to_owned());
+            } else if key.eq_ignore_ascii_case("x-forwarded-host") {
+                forwarded_host = Some(v.trim().to_owned());
+            } else if key.eq_ignore_ascii_case("x-forwarded-proto") {
+                forwarded_proto = Some(v.trim().to_owned());
+            } else if key.eq_ignore_ascii_case("content-type") {
+                content_type_header = Some(v.trim().to_owned());
             }
         }
     }
+    let origin = oauth_mcp::public_origin(
+        forwarded_host.as_deref().or(host_header.as_deref()),
+        forwarded_proto.as_deref(),
+    );
     if auth_header.is_none()
         && (path == "/api/ws/browser-takeover"
             || path == "/api/gdrive/thumb"
@@ -3915,14 +3933,132 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         }
     }
 
+    // OAuth 2.1 Discovery, Dynamic Client Registration, Consent & Token endpoints for Remote MCP.
+    if path == "/.well-known/oauth-protected-resource"
+        || path == "/.well-known/oauth-protected-resource/api/bot/v1/mcp"
+    {
+        if method == "OPTIONS" {
+            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, MCP-Protocol-Version\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        let r = oauth_mcp::protected_resource_metadata(&origin);
+        write_bytes_response_with_headers(&mut stream, r.status, r.content_type, &r.extra_headers, &r.body);
+        return;
+    }
+    if path == "/.well-known/oauth-authorization-server"
+        || path == "/.well-known/openid-configuration"
+    {
+        if method == "OPTIONS" {
+            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        let r = oauth_mcp::authorization_server_metadata(&origin);
+        write_bytes_response_with_headers(&mut stream, r.status, r.content_type, &r.extra_headers, &r.body);
+        return;
+    }
+    if path == "/oauth/register" {
+        if method == "OPTIONS" {
+            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        if method != "POST" {
+            write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        let data_dir = match state.lock() { Ok(g) => g.runtime.data_dir.clone(), Err(_) => return };
+        let r = oauth_mcp::handle_register(&data_dir, &body_str, now_millis());
+        write_bytes_response_with_headers(&mut stream, r.status, r.content_type, &r.extra_headers, &r.body);
+        return;
+    }
+    if path == "/oauth/authorize" {
+        let data_dir = match state.lock() { Ok(g) => g.runtime.data_dir.clone(), Err(_) => return };
+        let r = match method {
+            "GET" => oauth_mcp::handle_authorize_get(&data_dir, query, &origin, now_millis()),
+            "POST" => oauth_mcp::handle_authorize_post(&data_dir, &body_str, &origin, now_millis()),
+            _ => {
+                write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+                return;
+            }
+        };
+        write_bytes_response_with_headers(&mut stream, r.status, r.content_type, &r.extra_headers, &r.body);
+        return;
+    }
+    if path == "/oauth/token" {
+        if method == "OPTIONS" {
+            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        if method != "POST" {
+            write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        let data_dir = match state.lock() { Ok(g) => g.runtime.data_dir.clone(), Err(_) => return };
+        let r = oauth_mcp::handle_token(
+            &data_dir,
+            auth_header.as_deref(),
+            content_type_header.as_deref(),
+            &body_str,
+            now_millis(),
+        );
+        write_bytes_response_with_headers(&mut stream, r.status, r.content_type, &r.extra_headers, &r.body);
+        return;
+    }
+
     // Bot credentials are a separate principal class; they never reach owner/device RPC.
     if path == "/api/bot/v1/mcp" {
-        if method != "POST" { write_json_response(&mut stream,405,r#"{"error":"METHOD_NOT_ALLOWED"}"#);return; }
-        if body_bytes.len() > 16384 { write_json_response(&mut stream,413,r#"{"error":"REQUEST_TOO_LARGE"}"#);return; }
-        let body: Value=match serde_json::from_str(&body_str) {Ok(v)=>v,Err(_)=>{write_json_response(&mut stream,400,r#"{"error":"BOT_BODY_INVALID"}"#);return;}};
-        let mut guard=match state.lock(){Ok(g)=>g,Err(_)=>return};
-        let (status,value)=bot_access::handle(&mut guard,auth_header.as_deref(),&body,now_millis());
-        write_json_response(&mut stream,status,&value.to_string());return;
+        if method == "OPTIONS" {
+            let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Accept, MCP-Protocol-Version, Mcp-Session-Id\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+            return;
+        }
+        if method == "DELETE" {
+            write_bytes_response(&mut stream, 204, "text/plain; charset=utf-8", b"");
+            return;
+        }
+        if method == "GET" {
+            if auth_header.is_none() {
+                let extra = vec![("WWW-Authenticate".to_owned(), oauth_mcp::www_authenticate_header(&origin))];
+                write_bytes_response_with_headers(&mut stream, 401, "application/json; charset=utf-8", &extra, br#"{"error":"BOT_AUTH_REQUIRED"}"#);
+                return;
+            }
+            let extra = vec![("Allow".to_owned(), "POST, DELETE, OPTIONS".to_owned())];
+            write_bytes_response_with_headers(&mut stream, 405, "application/json; charset=utf-8", &extra, br#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        if method != "POST" {
+            write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        if body_bytes.len() > 65_536 {
+            write_json_response(&mut stream, 413, r#"{"error":"REQUEST_TOO_LARGE"}"#);
+            return;
+        }
+        let body: Value = match serde_json::from_str(&body_str) {
+            Ok(v) => v,
+            Err(_) => {
+                write_json_response(&mut stream, 400, r#"{"error":"BOT_BODY_INVALID"}"#);
+                return;
+            }
+        };
+        let mut guard = match state.lock() { Ok(g) => g, Err(_) => return };
+        let (status, value) = bot_access::handle(&mut guard, auth_header.as_deref(), &body, now_millis());
+        if status == 401 {
+            let extra = vec![("WWW-Authenticate".to_owned(), oauth_mcp::www_authenticate_header(&origin))];
+            write_bytes_response_with_headers(
+                &mut stream,
+                401,
+                "application/json; charset=utf-8",
+                &extra,
+                value.to_string().as_bytes(),
+            );
+            return;
+        }
+        write_json_response(&mut stream, status, &value.to_string());
+        return;
     }
     if auth_header.as_deref().is_some_and(|h|h.to_ascii_lowercase().contains("bob_bot_")) {
         write_json_response(&mut stream,403,r#"{"error":"BOT_SCOPE_DENIED"}"#);return;
@@ -4954,23 +5090,45 @@ fn write_json_response(stream: &mut TcpStream, status: u16, json_body: &str) {
 }
 
 fn write_bytes_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+    write_bytes_response_with_headers(stream, status, content_type, &[], body);
+}
+
+fn write_bytes_response_with_headers(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    extra_headers: &[(String, String)],
+    body: &[u8],
+) {
     let reason = match status {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
         204 => "No Content",
+        302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        405 => "Method Not Allowed",
         410 => "Gone",
+        413 => "Payload Too Large",
         429 => "Too Many Requests",
         _ => "Internal Server Error",
     };
-    let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+    let mut header = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n"
     );
+    for (k, v) in extra_headers {
+        header.push_str(k);
+        header.push_str(": ");
+        header.push_str(v);
+        header.push_str("\r\n");
+    }
+    header.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    ));
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
 }
