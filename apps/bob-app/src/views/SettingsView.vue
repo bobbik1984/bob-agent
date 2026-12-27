@@ -5,6 +5,7 @@ import ProjectContextPane from '../components/ProjectContextPane.vue';
 import HomeConnection from '../HomeConnection.vue';
 import WorkView from './WorkView.vue';
 import SiteSessionVault from '../components/SiteSessionVault.vue';
+import OptionalPluginsPanel from '../components/OptionalPluginsPanel.vue';
 
 const shell = inject('bobAppShell');
 const {
@@ -287,6 +288,17 @@ async function handleSendTestApprovalNotification() {
             <path d="M12 2L15 8l6 1-4.5 4.5L18 20l-6-3-6 3 1.5-6.5L3 9l6-1z" />
           </svg>
           <span>{{ t('tabTasks') }}</span>
+        </button>
+        <button
+          type="button"
+          class="settings-top-tab"
+          :class="{ active: settingsTab === 'plugins' && settingsView === 'home' }"
+          @click="switchSettingsTab('plugins')"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
+          </svg>
+          <span>{{ t('tabPlugins') }}</span>
         </button>
         <button
           type="button"
@@ -1146,6 +1158,13 @@ async function handleSendTestApprovalNotification() {
         </div>
 
         <!-- Tab 5: 外观 (SettingsAppearance: Theme & Language) -->
+        <div
+          v-show="settingsView === 'home' && settingsTab === 'plugins'"
+          class="model-hub-stack settings-tab-panel"
+        >
+          <OptionalPluginsPanel :active="settingsOpen && settingsTab === 'plugins'" />
+        </div>
+
         <div
           v-show="settingsView === 'home' && settingsTab === 'appearance'"
           class="model-hub-stack settings-tab-panel"

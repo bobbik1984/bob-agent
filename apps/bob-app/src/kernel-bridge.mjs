@@ -538,5 +538,23 @@ export function createKernelBridge(invoke, isAvailable) {
         category,
         suggestedSubpath: suggestedSubpath ?? null,
       }),
+    pluginsList: () => call('app_plugins_list', {}),
+    pluginInstall: ({ pluginId = 'ai-forum', repoUrl = null, tarballUrl = null } = {}) =>
+      call('app_plugin_install', {
+        pluginId,
+        repoUrl: repoUrl || null,
+        tarballUrl: tarballUrl || null,
+      }),
+    pluginConfigure: payload => call('app_plugin_configure', payload || {}),
+    pluginUninstall: ({ pluginId = 'ai-forum' } = {}) =>
+      call('app_plugin_uninstall', { pluginId }),
+    pluginAiForumRun: ({ topic, level = 'L2', brainMode = null, subscriptionCli = null, approveApi = null }) =>
+      call('app_plugin_ai_forum_run', {
+        topic,
+        level,
+        brainMode: brainMode || null,
+        subscriptionCli: subscriptionCli || null,
+        approveApi,
+      }),
   };
 }

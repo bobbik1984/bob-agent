@@ -26,6 +26,7 @@ pub mod gdrive_relay;
 pub mod orchestration;
 pub mod link_triage;
 pub mod html_review_guard;
+pub mod plugins;
 mod quota_sync;
 use bob_runtime::external_todos;
 
@@ -4059,6 +4060,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     || cmd.starts_with("app_assistant_")
                     || cmd.starts_with("app_project_")
                     || cmd.starts_with("app_html_review_")
+                    || cmd.starts_with("app_plugin")
                     || cmd.starts_with("app_conversation_")
                     || cmd.starts_with("app_note_")
                     || cmd.starts_with("app_decision_")
@@ -4406,6 +4408,17 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         if command.trim() == "app_link_triage" {
             drop(guard);
             let result = link_triage::handle_link_triage_rpc(&state, &args);
+            let (status, value) = match result {
+                Ok(result) => (200, json!({"ok": true, "result": result})),
+                Err(e) => (400, json!({"ok": false, "error": e})),
+            };
+            write_json_response(&mut stream, status, &value.to_string());
+            return;
+        }
+        if command.trim().starts_with("app_plugin") {
+            let cmd_name = command.trim().to_owned();
+            drop(guard);
+            let result = plugins::handle_plugin_rpc(&state, &cmd_name, &args);
             let (status, value) = match result {
                 Ok(result) => (200, json!({"ok": true, "result": result})),
                 Err(e) => (400, json!({"ok": false, "error": e})),
