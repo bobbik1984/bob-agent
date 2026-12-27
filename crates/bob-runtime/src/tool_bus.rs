@@ -712,18 +712,46 @@ impl BobToolBus {
             "ticket_save".to_string(),
             ToolSpec {
                 name: "ticket_save".to_string(),
-                description: "Saves a ticket or reservation with structured metadata and an optional schedule entry."
+                description: "Saves a flight, train, hotel, or event ticket with full structured metadata AND automatically creates/updates its linked calendar schedule entry. Always populate start_time/end_time in local ISO format ('YYYY-MM-DD HH:mm') and fill canonical ticket_meta fields (origin, destination, number, coach, seat, gate, passenger, booking_id, airline, aircraft, duration, price, frequent_flyer, checkin_advice, perks)."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "id": { "type": "string", "description": "Optional ticket ID" },
-                        "title": { "type": "string", "description": "Ticket title" },
-                        "category": { "type": "string", "description": "Category (flight, train, hotel, event, etc.)" },
-                        "ticket_meta": { "type": "object", "description": "Arbitrary structured booking details" },
-                        "start_at": { "type": "integer", "description": "Optional start time in epoch millis" },
-                        "end_at": { "type": "integer", "description": "Optional end time in epoch millis" },
-                        "notes": { "type": "string", "description": "Optional summary notes" }
+                        "id": { "type": "string", "description": "Optional ticket ID to update an existing ticket" },
+                        "title": { "type": "string", "description": "Concise route or ticket title (e.g. '深圳宝安 T3 → 天津滨海 T2')" },
+                        "category": { "type": "string", "enum": ["flight", "train", "movie", "exhibition", "concert", "hotel", "general"], "description": "Category (flight, train, movie, exhibition, concert, hotel, general)" },
+                        "start_time": { "type": "string", "description": "Departure/start time in local time 'YYYY-MM-DD HH:mm' (use Current local time's year unless specified)" },
+                        "end_time": { "type": "string", "description": "Arrival/end time in local time 'YYYY-MM-DD HH:mm'" },
+                        "ticket_meta": {
+                            "type": "object",
+                            "description": "Structured booking metadata: origin, destination, number (flight/train no.), start_time, end_time, coach (cabin/hall), seat, gate, passenger, booking_id (ticket/order no.), pickup_code, venue, airline, aircraft, duration, price, meal, frequent_flyer, checkin_advice, perks",
+                            "properties": {
+                                "origin": { "type": "string" },
+                                "destination": { "type": "string" },
+                                "number": { "type": "string" },
+                                "start_time": { "type": "string" },
+                                "end_time": { "type": "string" },
+                                "coach": { "type": "string" },
+                                "seat": { "type": "string" },
+                                "gate": { "type": "string" },
+                                "passenger": { "type": "string" },
+                                "booking_id": { "type": "string" },
+                                "pickup_code": { "type": "string" },
+                                "venue": { "type": "string" },
+                                "airline": { "type": "string" },
+                                "aircraft": { "type": "string" },
+                                "duration": { "type": "string" },
+                                "price": { "type": "string" },
+                                "meal": { "type": "string" },
+                                "frequent_flyer": { "type": "string" },
+                                "checkin_advice": { "type": "string" },
+                                "perks": { "type": "array", "items": { "type": "string" } }
+                            }
+                        },
+                        "start_at": { "type": "integer", "description": "Optional start time in epoch millis (prefer start_time string)" },
+                        "end_at": { "type": "integer", "description": "Optional end time in epoch millis (prefer end_time string)" },
+                        "allow_past": { "type": "boolean", "description": "Set true ONLY if saving a past/historical ticket" },
+                        "notes": { "type": "string", "description": "Optional summary notes or check-in reminders" }
                     },
                     "required": ["title"]
                 }),
@@ -1985,21 +2013,138 @@ impl BobToolBus {
                     .and_then(Value::as_str)
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("ticket-{}", now));
-                let ticket_meta = args.get("ticket_meta").cloned().unwrap_or(json!({}));
-                let start_at = args.get("start_at").and_then(Value::as_i64);
-                let end_at = args.get("end_at").and_then(Value::as_i64);
+                let allow_past = args
+                    .get("allow_past")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut ticket_meta = args
+                    .get("ticket_meta")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                ticket_meta
+                    .entry("category".to_owned())
+                    .or_insert_with(|| json!(category));
+
+                let first_str = |map: &serde_json::Map<String, Value>, keys: &[&str]| -> Option<String> {
+                    for k in keys {
+                        if let Some(s) = map.get(*k).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) {
+                            return Some(s.to_owned());
+                        }
+                    }
+                    None
+                };
+                for (canonical, aliases) in [
+                    ("origin", &["origin", "departure_airport", "departure_station", "departure", "from"][..]),
+                    ("destination", &["destination", "arrival_airport", "arrival_station", "arrival", "to"][..]),
+                    ("number", &["number", "flight_no", "flight_number", "train_no"][..]),
+                    ("coach", &["coach", "cabin", "cabin_class", "hall"][..]),
+                    ("booking_id", &["booking_id", "ticket_no", "ticket_number", "order_no", "pnr"][..]),
+                    ("passenger", &["passenger", "passenger_name", "holder"][..]),
+                ] {
+                    if first_str(&ticket_meta, &[canonical]).is_none() {
+                        if let Some(val) = first_str(&ticket_meta, aliases) {
+                            ticket_meta.insert(canonical.to_owned(), json!(val));
+                        }
+                    }
+                }
+
+                let raw_date = first_str(&ticket_meta, &["date", "flight_date", "travel_date"]);
+                let combine_dt = |explicit: Option<String>, clock: Option<String>| -> Option<String> {
+                    if let Some(e) = explicit {
+                        if e.len() >= 10 && e.as_bytes().get(4) == Some(&b'-') {
+                            return Some(e);
+                        }
+                        if let Some(ref d) = raw_date {
+                            return Some(format!("{d} {e}"));
+                        }
+                        return Some(e);
+                    }
+                    if let Some(c) = clock {
+                        if c.len() >= 10 && c.as_bytes().get(4) == Some(&b'-') {
+                            return Some(c);
+                        }
+                        if let Some(ref d) = raw_date {
+                            return Some(format!("{d} {c}"));
+                        }
+                    }
+                    None
+                };
+                let start_str = combine_dt(
+                    args.get("start_time")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| first_str(&ticket_meta, &["start_time"])),
+                    first_str(&ticket_meta, &["departure_time", "depart_time"]),
+                );
+                let end_str = combine_dt(
+                    args.get("end_time")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| first_str(&ticket_meta, &["end_time"])),
+                    first_str(&ticket_meta, &["arrival_time", "arrive_time"]),
+                );
+
+                let start_at = if let Some(ref s) = start_str {
+                    let parsed = resolve_tool_time_arg(&json!({ "start_time": s }), &["start_time"], &[], now)?;
+                    if let Some(ts) = parsed {
+                        validate_not_hallucinated_year(ts, now, allow_past, "start_time")?;
+                        ticket_meta.insert("start_time".to_owned(), json!(crate::assistant::format_utc8_datetime(ts)));
+                    }
+                    parsed
+                } else {
+                    args.get("start_at").and_then(Value::as_i64)
+                };
+                let end_derived_from_clock = args.get("end_time").is_none()
+                    && first_str(&ticket_meta, &["end_time"]).is_none();
+                let mut end_at = if let Some(ref e) = end_str {
+                    let parsed = resolve_tool_time_arg(&json!({ "end_time": e }), &["end_time"], &[], now)?;
+                    if let Some(ts) = parsed {
+                        validate_not_hallucinated_year(ts, now, allow_past, "end_time")?;
+                        ticket_meta.insert("end_time".to_owned(), json!(crate::assistant::format_utc8_datetime(ts)));
+                    }
+                    parsed
+                } else {
+                    args.get("end_at").and_then(Value::as_i64)
+                };
+                if end_derived_from_clock {
+                    if let (Some(s), Some(e)) = (start_at, end_at) {
+                        if e < s {
+                            let next_day = e + 86_400_000;
+                            end_at = Some(next_day);
+                            ticket_meta.insert(
+                                "end_time".to_owned(),
+                                json!(crate::assistant::format_utc8_datetime(next_day)),
+                            );
+                        }
+                    }
+                }
+                if let Some(ts) = start_at {
+                    ticket_meta
+                        .entry("start_time".to_owned())
+                        .or_insert_with(|| json!(crate::assistant::format_utc8_datetime(ts)));
+                }
+                if let Some(ts) = end_at {
+                    ticket_meta
+                        .entry("end_time".to_owned())
+                        .or_insert_with(|| json!(crate::assistant::format_utc8_datetime(ts)));
+                }
+
                 let notes = args
                     .get("notes")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let ticket_meta_val = Value::Object(ticket_meta);
 
                 let (note, sched) = app
                     .upsert_ticket(
                         &id,
                         title,
                         category,
-                        &ticket_meta,
+                        &ticket_meta_val,
                         start_at,
                         end_at,
                         &notes,
@@ -4130,5 +4275,76 @@ mod tests {
         assert_eq!(posts[0]["todo_id"], "TODO-20261010-03");
         assert!(posts[0]["next_action"].as_str().unwrap().contains("已确认无误"));
         assert_eq!(posts[1]["status"], "已完成");
+    }
+
+    #[test]
+    fn ticket_save_normalizes_aliases_and_links_schedule() {
+        let td = tempfile::tempdir().unwrap();
+        let mut app = bob_kernel::app::LocalApp::open(&td.path().join("kernel.sqlite")).unwrap();
+        let mut bus = BobToolBus::with_approval_store(td.path()).unwrap();
+        let future_date = crate::assistant::format_utc8_datetime(
+            now_ms_for_test() + 2 * 86_400_000,
+        )[..10]
+            .to_owned();
+
+        let out = bus
+            .execute(
+                "ticket_save",
+                &json!({
+                    "title": "厦门航空 MF8366 深圳宝安T3 → 天津滨海T2",
+                    "category": "flight",
+                    "ticket_meta": {
+                        "airline": "厦门航空",
+                        "flight_no": "MF8366",
+                        "date": future_date,
+                        "departure_time": "19:50",
+                        "arrival_time": "23:15",
+                        "departure_airport": "深圳宝安机场T3",
+                        "arrival_airport": "天津滨海机场T2",
+                        "duration": "3h25m",
+                        "cabin": "经济舱",
+                        "aircraft": "波音737(中)",
+                        "meal": "小食",
+                        "passenger": "何伟",
+                        "ticket_no": "731-2325771545",
+                        "frequent_flyer": "厦门航空 1600990333",
+                        "price": "¥550",
+                        "perks": ["优惠券赠 3张未使用", "机场美食券赠"]
+                    }
+                }),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+
+        let ToolBusOutcome::Executed { output, .. } = out else {
+            panic!("expected Executed");
+        };
+        let note_body: Value =
+            serde_json::from_str(output["note"]["body_markdown"].as_str().unwrap()).unwrap();
+        assert_eq!(note_body["origin"], "深圳宝安机场T3");
+        assert_eq!(note_body["destination"], "天津滨海机场T2");
+        assert_eq!(note_body["number"], "MF8366");
+        assert_eq!(note_body["coach"], "经济舱");
+        assert_eq!(note_body["booking_id"], "731-2325771545");
+        assert_eq!(note_body["start_time"], format!("{future_date} 19:50"));
+        assert_eq!(note_body["end_time"], format!("{future_date} 23:15"));
+        assert_eq!(note_body["airline"], "厦门航空");
+        assert_eq!(note_body["aircraft"], "波音737(中)");
+        assert_eq!(note_body["duration"], "3h25m");
+        assert_eq!(note_body["price"], "¥550");
+
+        let sched = &output["schedule"];
+        assert!(sched.is_object(), "expected linked schedule item, got {sched:?}");
+        let start_at = sched["start_at"].as_i64().unwrap();
+        let end_at = sched["end_at"].as_i64().unwrap();
+        assert_eq!(end_at - start_at, (3 * 60 + 25) * 60 * 1000);
+    }
+
+    fn now_ms_for_test() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
     }
 }

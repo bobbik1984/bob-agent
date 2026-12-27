@@ -73,8 +73,48 @@ function parseTicketNote(note) {
     .find(tag => String(tag).startsWith('ticket:'))
     ?.slice('ticket:'.length);
   const category = meta.category || parsed?.category || tagCat || 'general';
-  const startAtMs = Number(parsed?.start_at_ms || 0) || (meta.start_time ? Date.parse(meta.start_time.replace(' ', 'T')) : 0) || 0;
-  const endAtMs = Number(parsed?.end_at_ms || 0) || (meta.end_time ? Date.parse(meta.end_time.replace(' ', 'T')) : 0) || 0;
+  const rawDate = String(meta.date || meta.flight_date || meta.travel_date || '').trim();
+  const combineDateTime = (fullVal, timeVal) => {
+    const f = String(fullVal || '').trim();
+    if (f) {
+      if (/^\d{1,2}:\d{2}/.test(f) && rawDate) return `${rawDate} ${f}`;
+      return f;
+    }
+    const tv = String(timeVal || '').trim();
+    if (!tv) return '';
+    if (/^\d{4}-\d{2}-\d{2}/.test(tv)) return tv;
+    if (rawDate && /^\d{1,2}:\d{2}/.test(tv)) return `${rawDate} ${tv}`;
+    return tv;
+  };
+  const resolvedStartTime = combineDateTime(meta.start_time, meta.departure_time || meta.depart_time);
+  const resolvedEndTime = combineDateTime(meta.end_time, meta.arrival_time || meta.arrive_time);
+  const parseLocalMs = (str) => {
+    if (!str) return 0;
+    const ms = Date.parse(String(str).replace(' ', 'T'));
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const startAtMs = Number(parsed?.start_at_ms || 0) || parseLocalMs(resolvedStartTime) || (rawDate ? parseLocalMs(`${rawDate} 00:00`) : 0);
+  const endAtMs = Number(parsed?.end_at_ms || 0) || parseLocalMs(resolvedEndTime) || 0;
+
+  const airline = meta.airline || meta.carrier || '';
+  const aircraft = meta.aircraft || '';
+  const duration = meta.duration || '';
+  const bookingId = meta.booking_id || meta.ticket_no || meta.ticket_number || meta.order_no || meta.flight_info?.pnr || '';
+  const frequentFlyer = meta.frequent_flyer || '';
+  const price = meta.price || meta.amount || '';
+  const meal = meta.meal || '';
+  const checkinAdvice = meta.checkin_advice || meta.notes || parsed?.notes || '';
+  const perks = Array.isArray(meta.perks) ? meta.perks.filter(Boolean).join(' · ') : (meta.perks || '');
+
+  const extraDetails = [];
+  if (airline || aircraft) {
+    extraDetails.push({ key: 'ticketAirlineLabel', value: [airline, aircraft, meal].filter(Boolean).join(' · ') });
+  }
+  if (bookingId) extraDetails.push({ key: 'ticketBookingIdLabel', value: bookingId });
+  if (frequentFlyer) extraDetails.push({ key: 'ticketFrequentFlyerLabel', value: frequentFlyer });
+  if (price) extraDetails.push({ key: 'ticketPriceLabel', value: String(price) });
+  if (perks) extraDetails.push({ key: 'ticketPerksLabel', value: perks });
+  if (checkinAdvice) extraDetails.push({ key: 'ticketCheckinLabel', value: checkinAdvice });
 
   return {
     id: note.id,
@@ -84,20 +124,23 @@ function parseTicketNote(note) {
     endAtMs: Number.isFinite(endAtMs) ? endAtMs : 0,
     updatedAt: note.updated_at || 0,
     meta: {
-      origin: meta.origin || meta.flight_info?.origin || '',
-      destination: meta.destination || meta.flight_info?.destination || '',
+      origin: meta.origin || meta.departure_airport || meta.departure_station || meta.departure || meta.from || meta.flight_info?.origin || '',
+      destination: meta.destination || meta.arrival_airport || meta.arrival_station || meta.arrival || meta.to || meta.flight_info?.destination || '',
       venue: meta.venue || '',
-      number: meta.number || meta.flight_info?.flight_number || '',
-      start_time: meta.start_time || '',
-      end_time: meta.end_time || '',
+      number: meta.number || meta.flight_no || meta.flight_number || meta.train_no || meta.flight_info?.flight_number || '',
+      start_time: resolvedStartTime,
+      end_time: resolvedEndTime,
       seat: meta.seat || meta.seat_info || '',
-      coach: meta.coach || meta.hall || '',
+      coach: meta.coach || meta.cabin || meta.cabin_class || meta.hall || meta.flight_info?.cabin || '',
       gate: meta.gate || meta.platform || '',
-      passenger: meta.passenger || meta.passenger_name || '',
+      passenger: meta.passenger || meta.passenger_name || meta.holder || '',
       pickup_code: meta.pickup_code || '',
-      booking_id: meta.booking_id || '',
+      booking_id: bookingId,
+      duration,
+      price: price ? String(price) : '',
       media_id: meta.media_id || '',
     },
+    extraDetails,
     rawNote: note,
   };
 }
@@ -525,11 +568,13 @@ function toggleDetail(id) {
                   <div class="pass-track">
                     <span class="pass-track-dot"></span>
                     <span class="pass-track-line"></span>
-                    <span v-if="item.meta.number" class="pass-track-pill">{{ item.meta.number }}</span>
+                    <span v-if="item.meta.number || item.meta.duration" class="pass-track-pill">
+                      {{ [item.meta.number, item.meta.duration].filter(Boolean).join(' · ') }}
+                    </span>
                     <span class="pass-track-line"></span>
                     <span class="pass-track-dot"></span>
                   </div>
-                  <strong class="pass-clock">{{ item.meta.end_time ? formatClockOnly(item.endAtMs, item.meta.end_time) : '--:--' }}</strong>
+                  <strong class="pass-clock">{{ (item.endAtMs || item.meta.end_time) ? formatClockOnly(item.endAtMs, item.meta.end_time) : '--:--' }}</strong>
                 </div>
               </template>
 
@@ -538,6 +583,13 @@ function toggleDetail(id) {
                 <span v-if="item.startAtMs || item.meta.start_time" class="pass-venue-time">
                   {{ formatTicketTime(item.startAtMs, item.meta.start_time) }}
                 </span>
+              </div>
+            </div>
+
+            <div v-if="activeDetailId === item.id && item.extraDetails?.length" class="pass-extra-details">
+              <div v-for="row in item.extraDetails" :key="row.key" class="pass-extra-row">
+                <span class="pass-extra-label">{{ t(row.key) }}</span>
+                <span class="pass-extra-val">{{ row.value }}</span>
               </div>
             </div>
 
@@ -559,11 +611,22 @@ function toggleDetail(id) {
                 <span v-if="item.meta.passenger">
                   {{ t('ticketPassengerLabel') }} <strong>{{ item.meta.passenger }}</strong>
                 </span>
+                <span v-if="item.meta.price">
+                  <strong>{{ item.meta.price }}</strong>
+                </span>
                 <span v-if="item.meta.pickup_code">
                   {{ t('ticketPickupCodeLabel') }} <strong>{{ item.meta.pickup_code }}</strong>
                 </span>
               </div>
               <div class="pass-actions-row">
+                <button
+                  v-if="item.extraDetails?.length || item.meta.media_id"
+                  type="button"
+                  class="mini-ghost-btn"
+                  @click="toggleDetail(item.id)"
+                >
+                  {{ t(activeDetailId === item.id ? 'ticketCloseBtn' : 'ticketExpandBtn') }}
+                </button>
                 <button type="button" class="mini-ghost-btn" @click="openEditForm(item)">
                   {{ t('ticketEditBtn') }}
                 </button>
@@ -869,6 +932,30 @@ function toggleDetail(id) {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+.pass-extra-details {
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pass-extra-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+.pass-extra-label {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.pass-extra-val {
+  color: var(--text-primary);
+  word-break: break-word;
 }
 .pass-media-preview {
   padding: 0 14px 12px;
