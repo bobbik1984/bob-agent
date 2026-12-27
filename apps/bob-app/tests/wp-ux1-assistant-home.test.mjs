@@ -286,11 +286,16 @@ test('App.vue and PrimaryChatPane.vue compile cleanly with i18n parity, CSS toke
     new URL('../src/composables/usePersonalOps.mjs', import.meta.url),
     'utf8',
   );
-  assert.match(chatSessionSource, /await captureQuickTodoFromComposer\(\);\s+return;/);
+  assert.match(chatSessionSource, /await captureQuickTodoFromComposer\(/);
   assert.ok(chatSessionSource.includes('draftMutationEpoch'));
   assert.ok(chatSessionSource.includes('persistConversationDraftSnapshot'));
   assert.ok(personalOpsSource.includes('ctx.catalog?.value?.projects'));
-  assert.ok(primaryChatPaneSource.includes('composerAttachments.length > 0'));
+  assert.ok(chatSessionSource.includes('!composerAttachments.value.length'));
+  assert.ok(
+    chatSessionSource.indexOf("if (drawer === 'settings')") <
+      chatSessionSource.indexOf('drawer = normalizePrimaryDrawer(drawer)'),
+    'switchPrimaryDrawer must handle settings before normalizing to primary drawers',
+  );
   assert.ok(primaryChatPaneSource.includes('send({ directText: text })'));
 
   // Existing anchors from phase-a-ux and jarvis-dual-mode

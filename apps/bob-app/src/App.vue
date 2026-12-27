@@ -196,31 +196,13 @@ const securityLock = useMobileSecurityLock(kernelBridge);
 shell.securityLock = securityLock;
 
 const globalHtmlReviewDraft = ref(null);
-function openHtmlDeliveryReview(draft = {}) {
-  globalHtmlReviewDraft.value = {
-    projectId: draft.projectId || 'demo-qian-studio',
-    taskId: draft.taskId || 'task-open-day',
-    candidateHtml: draft.candidateHtml || '',
-    candidateName: draft.candidateName || '',
-  };
-}
-shell.openHtmlDeliveryReview = openHtmlDeliveryReview;
-
+shell.openHtmlDeliveryReview = (d = {}) => { globalHtmlReviewDraft.value = { projectId: d.projectId || 'demo-qian-studio', taskId: d.taskId || 'task-open-day', candidateHtml: d.candidateHtml || '', candidateName: d.candidateName || '' }; };
 const remoteDecisionBadge = ref({ count: 0, node: null, session: null });
-function setRemoteDecisionBadge(next) {
-  remoteDecisionBadge.value = next && next.count > 0 ? next : { count: 0, node: null, session: null };
-}
-shell.setRemoteDecisionBadge = setRemoteDecisionBadge;
-
-const globalPendingDecisionCount = computed(
-  () => (liveAgentPendingCount.value || 0) + (remoteDecisionBadge.value?.count || 0),
-);
+shell.setRemoteDecisionBadge = next => { remoteDecisionBadge.value = next?.count > 0 ? next : { count: 0, node: null, session: null }; };
+const globalPendingDecisionCount = computed(() => (liveAgentPendingCount.value || 0) + (remoteDecisionBadge.value?.count || 0));
 function handleOpenPendingDecision() {
   if (remoteDecisionBadge.value?.count > 0 && remoteDecisionBadge.value?.node && remoteDecisionBadge.value?.session) {
-    void selectRemoteConversation({
-      node: remoteDecisionBadge.value.node,
-      session: remoteDecisionBadge.value.session,
-    });
+    void selectRemoteConversation({ node: remoteDecisionBadge.value.node, session: remoteDecisionBadge.value.session });
     return;
   }
   openAssistant();
@@ -341,15 +323,7 @@ onUnmounted(() => {
         <span class="page-name-label">{{ topbarTitle }}</span>
       </span>
       <TopbarNodeMenu :device-paired="devicePaired" :device-online="deviceOnline" :device-sync-phase="deviceSyncPhase" :home-fault="homeFault" :remote-conversation="remoteConversation" :connection-target="connectionTarget" :connection-label="connectionLabel" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :context-key="orbContextKey" @refresh="forceRefreshActiveConversation" @manage-nodes="handleWorkOpenSettingsTab('connection')" />
-      <button
-        v-if="globalPendingDecisionCount > 0"
-        type="button"
-        class="topbar-decision-pill"
-        @click="handleOpenPendingDecision"
-      >
-        <span class="topbar-decision-dot" aria-hidden="true"></span>
-        <span>{{ t('topbarPendingDecisions', { count: globalPendingDecisionCount }) }}</span>
-      </button>
+      <button v-if="globalPendingDecisionCount > 0" type="button" class="topbar-decision-pill" @click="handleOpenPendingDecision"><span class="topbar-decision-dot" aria-hidden="true"></span><span>{{ t('topbarPendingDecisions', { count: globalPendingDecisionCount }) }}</span></button>
       <button v-if="showRemoteSessionConfigBtn" type="button" class="icon-button topbar-session-config" :aria-expanded="remoteSessionConfigOpen" :aria-label="t('sessionConfigTitle')" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>
       </button>
@@ -479,14 +453,7 @@ onUnmounted(() => {
     <NavigationDrawer v-if="layoutState.isCompact && !securityLock.isBlocked.value" :docked="false" />
 
     <QuickNoteOverlay v-if="!securityLock.isBlocked.value" />
-    <HtmlDeliveryReviewPanel
-      v-if="globalHtmlReviewDraft && !securityLock.isBlocked.value"
-      :project-id="globalHtmlReviewDraft.projectId"
-      :task-id="globalHtmlReviewDraft.taskId"
-      :initial-candidate-html="globalHtmlReviewDraft.candidateHtml"
-      :initial-candidate-name="globalHtmlReviewDraft.candidateName"
-      @close="globalHtmlReviewDraft = null"
-    />
+    <HtmlDeliveryReviewPanel v-if="globalHtmlReviewDraft && !securityLock.isBlocked.value" :project-id="globalHtmlReviewDraft.projectId" :task-id="globalHtmlReviewDraft.taskId" :initial-candidate-html="globalHtmlReviewDraft.candidateHtml" :initial-candidate-name="globalHtmlReviewDraft.candidateName" @close="globalHtmlReviewDraft = null" />
     <DesktopWelcomeOverlay v-if="!securityLock.isBlocked.value" />
     <div v-if="projectDetailOpen && !securityLock.isBlocked.value" class="project-detail-overlay" role="dialog" :aria-label="t('manageProjects')" @click.self="closeProjectDetail">
       <div class="project-detail-modal">

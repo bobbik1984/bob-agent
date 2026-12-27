@@ -889,15 +889,6 @@ async function handleUndoQuickTodo() {
             >
               {{ t(activeExecution && cancelPending.has(activeExecution.id) ? 'requestingStop' : 'stopExecution') }}
             </button>
-            <button
-              v-if="isMainJarvisSession"
-              type="button"
-              class="ux1-quick-todo-btn"
-              :disabled="!String(draft || '').trim() || quickTodoBusy || composerAttachments.length > 0"
-              @click="handleQuickTodoClick"
-            >
-              {{ t('ux1QuickTodoBtn') }}
-            </button>
             <button type="submit" class="composer-submit-btn" :disabled="!canSend">
               {{ t('send') }}
             </button>

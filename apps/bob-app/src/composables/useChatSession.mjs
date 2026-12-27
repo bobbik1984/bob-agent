@@ -545,6 +545,11 @@ function openProjectDirectory() {
 
 async function switchPrimaryDrawer(drawer) {
   if (drawer === 'work') return openProjectDirectory();
+  if (drawer === 'settings') {
+    navigationOpen.value = false;
+    toggleSettingsHome();
+    return;
+  }
   drawer = normalizePrimaryDrawer(drawer);
   if (drawer === 'chat' && activeDrawer.value === 'chat' && !settingsOpen.value) {
     if (layoutState.value.isCompact) {
@@ -555,10 +560,6 @@ async function switchPrimaryDrawer(drawer) {
     return;
   }
   navigationOpen.value = false;
-  if (drawer === 'settings') {
-    toggleSettingsHome();
-    return;
-  }
   previousNonSettingsDrawer.value = drawer;
   activeDrawer.value = drawer;
   settingsOpen.value = false;
