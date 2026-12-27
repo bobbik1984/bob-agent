@@ -113,19 +113,94 @@ const resolvedIcon = computed(() => {
   }
 });
 
+const showHeaderIcon = computed(() => ['approval', 'takeover', 'routine_draft'].includes(kind.value));
+
+const TODO_ID_RE = /\b(TODO-\d{8}-\d{2,4})\b/;
+
+function parseToneAndClean(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { text: '', tone: 'neutral' };
+  if (s.startsWith('\u2705')) return { text: s.slice(1).trim(), tone: 'ok' };
+  if (s.startsWith('\u274c')) return { text: s.slice(1).trim(), tone: 'warn' };
+  if (s.startsWith('\u26a0')) return { text: s.replace(/^\u26a0\ufe0f?\s*/, '').trim(), tone: 'warn' };
+  return { text: s, tone: 'neutral' };
+}
+
+function classifyItemTone(statusText, detailText) {
+  const combined = `${statusText} ${detailText}`;
+  if (/\bP1\b/i.test(combined)) return 'p1';
+  if (/进行中|in[_\s-]?progress|active|已在待办/i.test(combined)) return 'ok';
+  if (/逾期|overdue|未录入|blocked/i.test(combined)) return 'warn';
+  return 'neutral';
+}
+
+const activeItemGroup = ref('all');
+watch(
+  () => props.card?.id,
+  () => {
+    activeItemGroup.value = 'all';
+  },
+);
+
 const normalizedItems = computed(() => {
   if (!Array.isArray(props.card?.items)) return [];
   return props.card.items.map(item => {
-    if (typeof item === 'string') {
-      return { title: item, detail: '', status: '' };
-    }
+    const rawTitle = typeof item === 'string' ? item : String(item?.title || '');
+    const rawDetail = typeof item === 'string' ? '' : String(item?.detail || '');
+    const rawStatus = typeof item === 'string' ? '' : String(item?.status || '');
+    const idMatch = rawDetail.match(TODO_ID_RE) || rawTitle.match(TODO_ID_RE);
+    const codeId = idMatch ? idMatch[1] : '';
+    const statusParts = rawStatus.split(/[·•]/).map(p => p.trim()).filter(Boolean);
+    const group = statusParts.length >= 2 ? statusParts[0] : '';
+    const priorityMatch = rawStatus.match(/\b(P[0-3])\b/i);
+    const priority = priorityMatch ? priorityMatch[1].toUpperCase() : '';
+    const metaRest = statusParts
+      .filter((p, idx) => !(idx === 0 && group && activeItemGroup.value !== 'all'))
+      .filter(p => !/^P[0-3]$/i.test(p))
+      .join(' · ');
     return {
-      title: item?.title || '',
-      detail: item?.detail || '',
-      status: item?.status || '',
+      title: rawTitle,
+      detail: rawDetail,
+      status: rawStatus,
+      codeId,
+      group,
+      priority,
+      metaRest: metaRest || rawStatus,
+      tone: classifyItemTone(rawStatus, rawDetail),
     };
   });
 });
+
+const itemGroups = computed(() => {
+  if (normalizedItems.value.length < 4) return [];
+  const counts = new Map();
+  for (const item of normalizedItems.value) {
+    if (!item.group) continue;
+    counts.set(item.group, (counts.get(item.group) || 0) + 1);
+  }
+  if (counts.size < 2) return [];
+  return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
+});
+
+const filteredItems = computed(() => {
+  if (activeItemGroup.value === 'all' || itemGroups.value.length === 0) {
+    return normalizedItems.value;
+  }
+  return normalizedItems.value.filter(it => it.group === activeItemGroup.value);
+});
+
+const hasAnyItemCodeId = computed(() => normalizedItems.value.some(it => Boolean(it.codeId)));
+
+const decoratedFields = computed(() =>
+  visibleFields.value.map(field => {
+    const parsed = parseToneAndClean(field?.value);
+    return {
+      label: field?.label || '',
+      value: parsed.text,
+      tone: parsed.tone,
+    };
+  }),
+);
 
 const riskBadgeLabel = computed(() => {
   switch (props.card?.riskLevel) {
@@ -196,7 +271,7 @@ const visibleFields = computed(() => {
   >
     <!-- Header -->
     <header class="card-header">
-      <div class="card-icon-chip" aria-hidden="true">
+      <div v-if="showHeaderIcon" class="card-icon-chip" aria-hidden="true">
         <!-- SVG icon map -->
         <svg
           v-if="resolvedIcon === 'calendar'"
@@ -342,26 +417,57 @@ const visibleFields = computed(() => {
     </header>
 
     <!-- Key-Value Fields -->
-    <div v-if="visibleFields.length > 0" class="card-fields">
-      <div v-for="(field, index) in visibleFields" :key="index" class="kv-row">
-        <span class="kv-label">{{ field.label }}</span>
+    <div v-if="decoratedFields.length > 0" class="card-fields">
+      <div v-for="(field, index) in decoratedFields" :key="index" class="kv-row">
+        <span class="kv-label">
+          <span v-if="field.tone !== 'neutral'" class="lin-dot" :class="`dot-${field.tone}`" aria-hidden="true"></span>
+          <span>{{ field.label }}</span>
+        </span>
         <span class="kv-value">{{ field.value }}</span>
       </div>
     </div>
 
-    <!-- Structured Items List -->
+    <!-- Structured Items List (Scheme B Linear Ledger) -->
     <div v-if="normalizedItems.length > 0" class="card-items">
+      <div v-if="itemGroups.length > 0" class="lin-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="lin-tab"
+          :class="{ active: activeItemGroup === 'all' }"
+          :aria-selected="activeItemGroup === 'all'"
+          @click="activeItemGroup = 'all'"
+        >
+          {{ t('cardFilterAll') }} ({{ normalizedItems.length }})
+        </button>
+        <button
+          v-for="grp in itemGroups"
+          :key="grp.name"
+          type="button"
+          role="tab"
+          class="lin-tab"
+          :class="{ active: activeItemGroup === grp.name }"
+          :aria-selected="activeItemGroup === grp.name"
+          @click="activeItemGroup = grp.name"
+        >
+          {{ grp.name }} ({{ grp.count }})
+        </button>
+      </div>
       <div
-        v-for="(item, index) in normalizedItems"
+        v-for="(item, index) in filteredItems"
         :key="index"
         class="card-item-entry"
       >
-        <span class="item-bullet" aria-hidden="true"></span>
+        <span class="lin-dot" :class="`dot-${item.tone}`" aria-hidden="true"></span>
+        <span v-if="hasAnyItemCodeId" class="lin-code-id">{{ item.codeId || '' }}</span>
         <div class="item-content">
           <span class="item-title">{{ item.title }}</span>
           <span v-if="item.detail" class="item-detail">{{ item.detail }}</span>
         </div>
-        <span v-if="item.status" class="item-status">{{ item.status }}</span>
+        <span v-if="item.priority || item.metaRest" class="item-meta-col">
+          <span v-if="item.priority" class="lin-prio" :class="`prio-${item.priority.toLowerCase()}`">{{ item.priority }}</span>
+          <span v-if="item.metaRest" class="item-status">{{ item.metaRest }}</span>
+        </span>
       </div>
     </div>
 
@@ -525,46 +631,50 @@ const visibleFields = computed(() => {
 .action-card {
   display: flex;
   flex-direction: column;
-  gap: var(--gap-sm);
-  background: var(--bg-primary);
+  gap: 0;
+  background: var(--bg-secondary);
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  padding: var(--gap-md) var(--gap-lg);
-  box-shadow: var(--shadow);
+  border-radius: var(--radius-lg);
+  padding: 0;
+  box-shadow: none;
   color: var(--text-primary);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  overflow: hidden;
+  transition: border-color 0.16s ease;
 }
 
 .action-card.card-approval,
 .action-card.card-takeover {
-  border-color: color-mix(in srgb, var(--color-warning) 40%, var(--line));
+  border-color: color-mix(in srgb, var(--color-warning) 36%, var(--line));
 }
 
 .action-card.status-approved {
-  border-color: color-mix(in srgb, var(--color-success) 38%, var(--line));
+  border-color: color-mix(in srgb, var(--color-success) 34%, var(--line));
 }
 
 .action-card.status-rejected,
 .action-card.status-auto_dismissed {
   border-color: var(--line);
-  opacity: 0.82;
+  opacity: 0.78;
 }
 
 .card-header {
   display: flex;
   align-items: flex-start;
   gap: var(--gap-sm);
+  padding: 0.65rem 0.9rem;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 
 .card-icon-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.25rem;
-  height: 2.25rem;
-  border-radius: var(--radius-md);
-  background: var(--accent-soft);
-  color: var(--accent-primary);
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
@@ -579,7 +689,7 @@ const visibleFields = computed(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--gap-3xs);
+  gap: 0.18rem;
 }
 
 .card-title-row {
@@ -591,9 +701,9 @@ const visibleFields = computed(() => {
 
 .card-title {
   margin: 0;
-  font-size: var(--text-md);
+  font-size: 0.84375rem;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--text-primary);
   word-break: break-word;
 }
@@ -601,39 +711,39 @@ const visibleFields = computed(() => {
 .risk-badge {
   display: inline-flex;
   align-items: center;
-  padding: 0.1rem 0.45rem;
-  border-radius: var(--radius-pill);
+  padding: 0.08rem 0.42rem;
+  border-radius: var(--radius-sm);
   font-size: var(--text-2xs);
-  font-weight: 600;
-  line-height: 1.2;
+  font-weight: 500;
+  line-height: 1.25;
 }
 
 .risk-badge.risk-side_effect,
 .risk-badge.risk-side-effect {
   background: var(--warning-soft);
   color: var(--warning-text);
-  border: 1px solid color-mix(in srgb, var(--color-warning) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 28%, transparent);
 }
 
 .risk-badge.risk-irreversible {
   background: var(--error-soft);
   color: var(--error-text);
-  border: 1px solid color-mix(in srgb, var(--color-error) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-error) 28%, transparent);
 }
 
 .risk-badge.risk-settings {
   background: var(--accent-soft);
   color: var(--accent-primary);
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, transparent);
 }
 
 .status-badge {
   display: inline-flex;
   align-items: center;
-  padding: 0.15rem 0.5rem;
-  border-radius: var(--radius-pill);
-  font-size: var(--text-xs);
-  font-weight: 600;
+  padding: 0.12rem 0.45rem;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-2xs);
+  font-weight: 500;
   align-self: flex-start;
   margin-left: auto;
   flex-shrink: 0;
@@ -645,28 +755,53 @@ const visibleFields = computed(() => {
 }
 
 .status-badge.status-rejected {
-  background: color-mix(in srgb, var(--text-secondary) 15%, var(--bg-primary));
+  background: color-mix(in srgb, var(--text-secondary) 14%, var(--bg-primary));
   color: var(--text-secondary);
 }
 
 .status-badge.status-expired {
-  background: color-mix(in srgb, var(--text-tertiary) 15%, var(--bg-primary));
+  background: color-mix(in srgb, var(--text-tertiary) 14%, var(--bg-primary));
   color: var(--text-tertiary);
 }
 
 .card-summary {
   margin: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
   color: var(--text-secondary);
-  line-height: 1.45;
+  line-height: 1.5;
+}
+
+.lin-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-tertiary);
+}
+
+.lin-dot.dot-ok {
+  background: var(--color-success);
+}
+
+.lin-dot.dot-warn {
+  background: var(--color-warning);
+}
+
+.lin-dot.dot-p1 {
+  background: var(--color-error);
+}
+
+.lin-dot.dot-neutral {
+  background: var(--text-tertiary);
 }
 
 .card-fields {
   display: flex;
   flex-direction: column;
-  gap: var(--gap-xs);
-  padding: var(--gap-xs) 0;
-  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  gap: 0;
+  padding: 0;
+  border-top: 0;
 }
 
 .kv-row {
@@ -674,43 +809,112 @@ const visibleFields = computed(() => {
   justify-content: space-between;
   align-items: baseline;
   gap: var(--gap-md);
+  padding: 0.52rem 0.9rem;
   font-size: var(--text-sm);
+  line-height: 1.5;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  transition: background 0.12s ease;
+}
+
+.kv-row:hover {
+  background: var(--bg-tertiary);
+}
+
+.kv-row:last-child {
+  border-bottom: 0;
 }
 
 .kv-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
   color: var(--text-secondary);
   flex-shrink: 0;
 }
 
 .kv-value {
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 450;
   text-align: right;
   word-break: break-word;
+  font-variant-numeric: tabular-nums;
 }
 
 .card-items {
   display: flex;
   flex-direction: column;
-  gap: var(--gap-xs);
-  padding: var(--gap-xs) 0;
-  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  gap: 0;
+  padding: 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+
+.lin-tabs {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0 0.9rem;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  overflow-x: auto;
+}
+
+.lin-tab {
+  border: 0;
+  border-bottom: 1.5px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-xs);
+  font-weight: 450;
+  padding: 0.5rem 0;
+  margin-bottom: -1px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+
+.lin-tab:hover {
+  color: var(--text-primary);
+}
+
+.lin-tab.active {
+  color: var(--text-primary);
+  border-bottom-color: var(--text-primary);
+  font-weight: 500;
 }
 
 .card-item-entry {
   display: flex;
-  align-items: flex-start;
-  gap: var(--gap-xs);
+  align-items: baseline;
+  gap: 0.65rem;
+  padding: 0.52rem 0.9rem;
   font-size: var(--text-sm);
+  line-height: 1.48;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  transition: background 0.12s ease;
 }
 
-.item-bullet {
-  width: 5px;
-  height: 5px;
-  border-radius: var(--radius-pill);
-  background: var(--accent-primary);
-  margin-top: 0.55rem;
+.card-item-entry:hover {
+  background: var(--bg-tertiary);
+}
+
+.card-item-entry:last-child {
+  border-bottom: 0;
+}
+
+.card-item-entry > .lin-dot {
+  align-self: center;
+}
+
+.lin-code-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  width: 7.5rem;
   flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .item-content {
@@ -718,12 +922,12 @@ const visibleFields = computed(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--gap-3xs);
+  gap: 0.12rem;
 }
 
 .item-title {
   color: var(--text-primary);
-  font-weight: 500;
+  font-weight: 450;
   word-break: break-word;
 }
 
@@ -733,25 +937,68 @@ const visibleFields = computed(() => {
   word-break: break-word;
 }
 
-.item-status {
-  font-size: var(--text-2xs);
-  color: var(--text-secondary);
-  background: var(--bg-secondary);
-  padding: 0.1rem 0.35rem;
-  border-radius: var(--radius-sm);
+.item-meta-col {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
   flex-shrink: 0;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.lin-prio {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.lin-prio.prio-p1,
+.lin-prio.prio-p0 {
+  color: var(--error-text);
+}
+
+.item-status {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .lin-code-id {
+    display: none;
+  }
+  .kv-row {
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+  .kv-value {
+    text-align: left;
+  }
+  .card-item-entry {
+    flex-wrap: wrap;
+    row-gap: 0.2rem;
+  }
+  .item-meta-col {
+    margin-left: 1rem;
+  }
 }
 
 .card-technical {
-  border-radius: var(--radius-sm);
-  background: var(--bg-secondary);
-  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--bg-subtle);
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   font-size: var(--text-xs);
   overflow: hidden;
 }
 
 .technical-summary {
-  padding: var(--gap-xs) var(--gap-sm);
+  padding: 0.5rem 0.9rem;
   cursor: pointer;
   color: var(--text-secondary);
   font-weight: 500;
@@ -764,7 +1011,7 @@ const visibleFields = computed(() => {
 
 .technical-body {
   margin: 0;
-  padding: var(--gap-xs) var(--gap-sm);
+  padding: 0.55rem 0.9rem;
   border-top: 1px solid var(--line);
   background: var(--bg-tertiary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -781,9 +1028,10 @@ const visibleFields = computed(() => {
   align-items: center;
   justify-content: flex-end;
   gap: var(--gap-sm);
-  margin-top: var(--gap-xs);
-  padding-top: var(--gap-xs);
-  border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  margin-top: 0;
+  padding: 0.6rem 0.9rem;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  background: var(--bg-subtle);
 }
 
 .card-actions .btn {
@@ -838,8 +1086,10 @@ const visibleFields = computed(() => {
 .orch-followup-box {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  margin-top: var(--gap-xs);
+  gap: 0.4rem;
+  margin-top: 0;
+  padding: 0.6rem 0.9rem;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
 }
 
 .orch-section-label {

@@ -1060,6 +1060,7 @@
   "cardReopened": "已撤销并恢复待办",
   "cardUndoAutoResolve": "撤销完成",
   "cardTechnicalDetails": "查看技术与执行细节",
+  "cardFilterAll": "全部",
   "cardRiskSideEffect": "有外部影响",
   "cardRiskIrreversible": "不可逆高危操作",
   "cardRiskSettings": "涉及配置修改",

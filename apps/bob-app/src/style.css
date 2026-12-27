@@ -6,7 +6,9 @@
   --bg-secondary: color-mix(in srgb, CanvasText 4.5%, Canvas);
   --bg-tertiary: color-mix(in srgb, CanvasText 8.5%, Canvas);
   --text-primary: CanvasText;
+  --text-body: color-mix(in srgb, CanvasText 88%, Canvas);
   --text-secondary: GrayText;
+  --bg-subtle: color-mix(in srgb, CanvasText 2.8%, Canvas);
   --line: color-mix(in srgb, CanvasText 12%, Canvas);
   --border-color: var(--line);
   --brand-accent-light: oklch(0.48 0.17 250);
@@ -76,8 +78,10 @@
   --gap-md: 0.75rem;
   --gap-lg: 1rem;
 
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   background: var(--bg-root);
   color: var(--text-primary);
   scrollbar-gutter: stable;
@@ -530,31 +534,36 @@ body,
 }
 
 .message {
-  margin: 0.35rem 0 0.55rem auto;
+  margin: 0.45rem 0 0.95rem auto;
   width: fit-content;
-  max-width: 86%;
-  padding: 0.6rem 0.8rem;
+  max-width: 82%;
+  padding: 0.65rem 0.9rem;
   background: var(--bg-secondary);
-  border-radius: var(--radius-lg);
-  font-size: var(--text-base);
+  border-radius: 12px;
+  font-size: 0.90625rem;
+  line-height: 1.65;
+  font-weight: 400;
+  color: var(--text-primary);
 }
 .layout-mobile-portrait .message {
   max-width: 92%;
-  padding: 0.5rem 0.7rem;
-  font-size: var(--text-sm);
+  padding: 0.55rem 0.78rem;
+  font-size: var(--text-base);
 }
 
 .message-body {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  line-height: 1.55;
+  line-height: 1.72;
+  font-weight: 400;
+  color: var(--text-body);
 }
 .message-state {
   display: block;
-  margin-top: 0.25rem;
+  margin-top: 0.2rem;
   font-size: var(--text-2xs);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
 }
 
 .composer {
@@ -880,28 +889,52 @@ textarea {
   font-size: var(--text-xs);
 }
 .assistant-message {
-  margin-inline: 0 auto;
-  background: var(--bg-primary);
-  border: 1px solid var(--line);
+  margin: 0.25rem auto 1.35rem 0;
+  width: 100%;
+  max-width: 46.25rem;
+  padding: 0.2rem 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.assistant-message > .message-state:first-child {
+  margin-top: 0;
+  margin-bottom: 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 .cancel-execution {
-  margin-top: 0.35rem;
-  padding: 0.25rem 0.55rem;
+  margin-top: 0.45rem;
+  padding: 0.25rem 0.6rem;
   font-size: var(--text-xs);
-  background: var(--bg-primary);
+  background: var(--bg-secondary);
 }
 .message-meta-bar {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.65rem;
   flex-wrap: wrap;
-  margin-top: 0.35rem;
+  margin-top: 0.65rem;
+  padding-top: 0.25rem;
+  opacity: 0.78;
+  transition: opacity 0.15s ease;
+}
+.assistant-message:hover .message-meta-bar,
+.message:hover .message-meta-bar {
+  opacity: 1;
 }
 .copy-reply {
-  padding: 0.15rem 0.45rem;
-  min-height: 1.5rem;
+  padding: 0.12rem 0.3rem;
+  min-height: 1.45rem;
   font-size: var(--text-2xs);
   color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+}
+.copy-reply:hover {
+  color: var(--text-primary);
+  background: var(--bg-secondary);
 }
 @media (hover: hover) and (pointer: fine) {
   .copy-reply {
@@ -3484,26 +3517,85 @@ dialog::backdrop {
 .history { overflow-x: hidden; overscroll-behavior-y: contain; }
 .message { flex-shrink: 0; }
 .work-message-row { display: block; white-space: normal; }
-.message-markdown { white-space: normal; }
+.message-markdown {
+  white-space: normal;
+  font-size: 0.90625rem;
+  line-height: 1.72;
+  font-weight: 400;
+  color: var(--text-body);
+}
 .message-markdown > :first-child { margin-top: 0; }
 .message-markdown > :last-child { margin-bottom: 0; }
-.message-markdown p { white-space: pre-wrap; margin: .55em 0; }
+.message-markdown p { white-space: pre-wrap; margin: 0 0 0.75rem; font-weight: 400; color: var(--text-body); }
+.message-markdown p:last-child { margin-bottom: 0; }
+.message-markdown strong { color: var(--text-primary); font-weight: 600; }
 .message-markdown h1, .message-markdown h2, .message-markdown h3,
-.message-markdown h4, .message-markdown h5, .message-markdown h6 { line-height: 1.4; margin: 1em 0 .4em; font-size: 1.05em; }
-.message-markdown h1 { font-size: 1.3em; }
-.message-markdown h2 { font-size: 1.15em; }
-.message-markdown ul, .message-markdown ol { padding-inline-start: 1.5em; margin: .55em 0; }
-.message-markdown li > p { margin: .2em 0; }
-.message-markdown blockquote { margin: .6em 0; padding: .5em .75em; background: var(--bg-tertiary); border-radius: var(--radius-md); color: var(--text-secondary); }
-.message-markdown code { font-family: ui-monospace, monospace; font-size: .9em; background: var(--bg-tertiary); border-radius: var(--radius-sm); padding: .1em .25em; }
-.message-markdown pre { margin: .65em 0; padding: .75em; background: var(--bg-tertiary); border-radius: var(--radius-md); overflow-x: auto; white-space: pre; max-width: 100%; }
-.message-markdown pre code { padding: 0; white-space: pre; }
-.message-table-scroll { overflow-x: auto; max-width: 100%; margin: .65em 0; }
-.message-markdown table { border-collapse: collapse; width: 100%; }
-.message-markdown th, .message-markdown td { padding: .45em .65em; border: 1px solid var(--line); text-align: start; min-width: 6em; }
-.message-markdown th { background: var(--bg-tertiary); }
-.message-markdown a { color: var(--accent-primary); text-decoration: underline; overflow-wrap: anywhere; }
-.message-markdown hr { border: 0; border-top: 1px solid var(--line); margin: .8em 0; }
+.message-markdown h4, .message-markdown h5, .message-markdown h6 {
+  line-height: 1.4;
+  margin: 1.35rem 0 0.55rem;
+  font-size: 1.02em;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+.message-markdown h1 { font-size: 1.24em; }
+.message-markdown h2 { font-size: 1.12em; }
+.message-markdown ul, .message-markdown ol { padding-inline-start: 1.35rem; margin: 0.45rem 0 0.85rem; }
+.message-markdown li { margin: 0.28rem 0; color: var(--text-body); }
+.message-markdown li > p { margin: 0.2rem 0; }
+.message-markdown blockquote {
+  margin: 0.75rem 0;
+  padding: 0.15rem 0 0.15rem 0.9rem;
+  background: transparent;
+  border-inline-start: 2px solid var(--line);
+  border-radius: 0;
+  color: var(--text-secondary);
+}
+.message-markdown code {
+  font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84em;
+  background: var(--bg-secondary);
+  border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 0.08em 0.35em;
+  color: var(--text-primary);
+}
+.message-markdown pre {
+  margin: 0.8rem 0;
+  padding: 0.85rem 1rem;
+  background: var(--bg-secondary);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  white-space: pre;
+  max-width: 100%;
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+.message-markdown pre code { padding: 0; white-space: pre; border: 0; background: transparent; font-size: inherit; }
+.message-table-scroll { overflow-x: auto; max-width: 100%; margin: 0.85rem 0 1.1rem; }
+.message-markdown table { border-collapse: collapse; width: 100%; font-size: 0.84375rem; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.message-markdown th, .message-markdown td {
+  padding: 0.6rem 0.85rem 0.6rem 0;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  text-align: start;
+  min-width: 5.5em;
+  vertical-align: top;
+}
+.message-markdown th {
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.message-markdown td:first-child { color: var(--text-primary); font-weight: 500; }
+.message-markdown tbody tr:last-child td { border-bottom: 0; }
+.message-markdown a { color: var(--accent-primary); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent-primary) 40%, transparent); overflow-wrap: anywhere; }
+.message-markdown a:hover { border-bottom-color: var(--accent-primary); }
+.message-markdown hr { border: 0; border-top: 1px solid var(--line); margin: 1.15rem 0; }
 .message-file-reference { overflow-wrap: anywhere; }
 .message-file-reference small { color: var(--text-secondary); }
 

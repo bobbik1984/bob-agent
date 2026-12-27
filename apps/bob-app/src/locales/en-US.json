@@ -1060,6 +1060,7 @@
   "cardReopened": "Reopened",
   "cardUndoAutoResolve": "Undo completion",
   "cardTechnicalDetails": "Technical Details",
+  "cardFilterAll": "All",
   "cardRiskSideEffect": "Side Effects",
   "cardRiskIrreversible": "Irreversible Action",
   "cardRiskSettings": "Modifies Settings",
