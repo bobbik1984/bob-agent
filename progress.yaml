@@ -11,7 +11,7 @@ project:
   - Desktop
   - Android
   - Web (bob-node)
-  current_task: 基线 c76355f (2026-12-15, v1.0.2) 已合入模型目录 SSOT 实时同步与 Remote Home 对齐、交互三件套（停止/队列/进度条）、OpenAI Vault 密钥同步、全端同步会话改名及默认过滤 ry 原型工作会话（已发布 VPS2 bob-online 与 GitHub Release v1.0.2-57ccf09）；当前推进 Android 真机验收、WP-E1 实景接管与待拍板 PM 视角升级。
+  current_task: 基线 a877bb2 (2026-12-27, v1.0.2) 已合入 Phase 1–4 复验闭环与 BP6 开源审计、外部平台待办合流写回、可选插件中心（AI Forum 开关）、Agent 友好安装与双兼容扫码、跨节点 sandbox:/PDF/CSV/沙箱 HTML 预览全链路、方案 B 线性工作台排版升级及统一成果存储与配额打包拷走契约（VPS2 bob-online 与 VPS3 bob-node-access 均已上线验证）；当前待推进 Phase 3 实人 4 周对照试验、统一 storage_relay/打包拷走实现与新版 Android APK 打包终验。
   development_plan: docs/CURRENT_STAGE.md
 phases:
 - name: ✅ 已交付基座：单一 Rust 内核、三端同源、Jarvis 主脑与多参谋长总线 (BP0–BP5 / WP-J1–J6 / WP-C1)
@@ -36,7 +36,21 @@ phases:
     status: done
   - text: 全端同步会话改名（不破坏项目与历史关联）及默认过滤 ry 原型工作区会话（c76355f 已上线 VPS2 bob-online，X1T Codex 同步升至 0.177.4）
     status: done
-  - text: v1.0.2 (v1.0.2-57ccf09 / c76355f) Android 真机覆盖安装与端到端验收（Standalone / Remote Home、模型同步与 OpenAI Key 状态、队列/停止/进度条、全端改名过滤与 BOB-D-020）
+  - text: v1.0.2 (v1.0.2-57ccf09 / a877bb2) Android 真机覆盖安装与端到端验收（Standalone / Remote Home、模型同步、全端改名过滤、方案 B 排版与插件代理）
+    status: todo
+- name: 🎯 2026-12-27 高频体验打磨、HTML 返修复验 MVP、可选插件与成果预览全链路 (d50184f–a877bb2)
+  tasks:
+  - text: Phase 1–4 本体打磨与复验闭环：无前缀随手一甩、多源链接速筛、Codex 悬浮决策卡、单页 HTML 返修复验台 + 可导出规则库、5/5 A/B 基准套件、BP6 审计与部署清单修复（d50184f–e6035d4）
+    status: done
+  - text: Agent 友好安装（AGENT_INSTALL.md + bob-node doctor/onboard + Web/App 双兼容扫码 + release CI）与外部设计平台待办合流写回（367de4d–347c5da）
+    status: done
+  - text: 可选插件中心与 AI Forum 一键开关（订阅优先 + 加密保险箱 BYOK/API 显式授权 + 主对话深度评审弹窗 + Remote Home 代理，5b18f69–b8ba54c）
+    status: done
+  - text: '跨节点成果预览全链路（sandbox: URI 剥离、CSV 表格、原生 PDF 降级、Google Drive HTML 沙箱内联预览，VPS2+VPS3 已上线）与方案 B 线性工作台排版 + Markdown 语义 Color Code（d585a6c–a877bb2）'
+    status: done
+  - text: 统一成果存储、冷热分层与双阈值配额「打包拷走」实现（storage_relay + rclone 通用适配器 + 零落盘流式 .zip 两步释放）
+    status: todo
+  - text: Phase 3 外部实人验证：60 秒真实演示录屏与 5–10 名对客开发者 4 周配对对照试验
     status: todo
 - name: 🧠 WP-E1 实景闭环、主助理连续性与长期记忆 (WP-E1 / WP-E1-M)
   tasks:

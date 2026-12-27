@@ -2,6 +2,14 @@
 
 > 只记录用户可感知的变化；必须按时间严格倒序维护。日常细粒度提交、候选迭代与本地检查记录归档于 [archive_done.md](archive_done.md) 与 [evidence/](evidence/)。
 
+## 2026-12-27 方案 B 对话视觉升级、成果预览全链路修复、可选插件中心与首月复验闭环（`d50184f`～`a877bb2`）
+
+- **去 AI 味方案 B 线性工作台排版与全局对齐**：全局对话正文升级为克制的中性阅读体系（助手消息去外框、统一 `54rem` 居中列宽与底部输入框/回底按钮对齐、`14.5px / 1.72` 柔和字重）；`ActionCard` 与纯 Markdown 表格/列表统一升级为方案 B 平铺单层细边面板，支持 `TODO` 编号不换行等宽列、自动按来源分页签筛选，以及 `P1` 红点 / `进行中` 绿点 / `截止·未录入` 琥珀色语义 Color Code；文件附件条与 Google Drive 卡片同步收敛为暗色/亮色自适应中性样式。
+- **跨节点成果预览全链路修复（`sandbox:` / PDF / CSV / Google Drive HTML）**：前后端双端安全剥离 Codex 等模型生成的 `sandbox:` URI 前缀并同步升级 VPS3 `bob-node-access`；新增 `.csv` / `.tsv` 表格预览及常见代码/日志文本白名单；无 `poppler-utils` 的节点对 PDF 优雅降级返回原生 PDF（内置浏览器查看器 + 新标签页打开/下载，读取上限提升至 16 MB）；Google Drive 中转 `.html`/`.htm`「看原件」支持以同源隔离 `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups` 直接在浏览器内联交互打开。
+- **外部设计平台待办打通主助理与待办筛选**：`BobToolBus` `schedule_list` / `schedule_update` 打通关联外部平台（如「万象龙华」）待办实时合流查询与原位写回，修复用户气泡重复挂载卡片与卡片/正文重复输出；待办页新增搜索栏与来源快筛。
+- **可选插件中心与 `AI Forum` 一键开关**：新增默认关闭、零必经依赖的可选插件中心（支持一键从 GitHub 拉取安装、本机订阅优先或加密保险箱 BYOK/API 显式授权），并将 `AI Forum` 深度评审收口至主对话输入框与单条回复操作栏，同步放行手机 Remote Home 代理通道；修复左侧栏「设置」路由与冗余「待办」按钮。
+- **本体高频打磨、单页 HTML 返修复验台与 Agent 友好安装**：上线无前缀「随手一甩」智能归类、多源链接速筛（YouTube / 微信防抓降级 / GitHub）、Codex `requestUserInput` 悬浮决策卡与顶栏「待拍板」胶囊、单页 HTML 跨 Agent 返修复验台（含 Artifact 一键送审与手机分栏切换）及 Phase 3/4 自动化基准与 `BP6` 审计；新增 `AGENT_INSTALL.md`、`bob-node doctor/onboard`、Web+App 双兼容 `#pair=`/`#setup=` 扫码与 CI 预编译发布流；在 [ARCHITECTURE.md](ARCHITECTURE.md) 确立「统一成果存储、冷热分层与配额水位线流式打包拷走」契约。
+
 ## 2026-12-08 对话优先跟进减噪、额度精简与 v1.0.2 发布（BOB-D-020）
 
 - **对话优先跟进抽取与自然消解（`BOB-D-020`）**：禁止把对话中交给 Bob 当场执行的即时操作指令误抽为「待确认的跟进」；用户在源对话继续推进、自然收尾取消或完成产物交付时，自动静默消解过时软建议卡（标注「已在对话中处理」），并对来源于对话本身的普通待办支持收尾后乐观核销与「撤销」一键恢复；高危 `Action Gate`、会议及第三方材料更新确认继续保留显式审批门禁。

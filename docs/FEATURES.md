@@ -4,13 +4,13 @@
 
 | ID | 功能与已登记能力 | 阶段 | 状态与剩余验收缺口 |
 |---|---|---|---|
-| F1 | 基础助理（置顶 Jarvis 单一交流窗口、水滴球与桌面小组件、`Resident Clerk + Async Worker`、按模型预设自动绑定、分层长期记忆与多问题覆盖、沉浸保留汉堡包与闪念图片捕获） | BP3 / WP-E1 | partial（网页与长期记忆已上线，本地及两条商用模型对话通过；Android 覆盖安装 `d740979`/`e6da7e7`、手机键盘适配与浏览器视觉终验待执行） |
+| F1 | 基础助理（置顶 Jarvis 单一交流窗口、水滴球与桌面小组件、`Resident Clerk + Async Worker`、按模型预设自动绑定、分层长期记忆与多问题覆盖、无前缀随手一甩与多源链接速筛、可选插件中心 `AI Forum` 深度评审、方案 B 线性排版与沉浸闪念捕获） | BP3 / WP-E1 | partial（网页、长期记忆、外部待办合流与方案 B 排版已上线验证；Android 新版覆盖安装与手机键盘终验待执行） |
 | F2 | 跨设备连续（`project_registry.yaml` 正式项目 SSOT、按项目/按设备双视图、`bob-agent` 与 `bob-bot` 分立、测试/探索/运行态 `/opt/*` 降噪隔离、草稿/阅读位置恢复、64MiB 缓存） | BP3–BP4 | partial（内核、节点与网页已验并上线；手机端零对话/归档跨端收敛、成果返回栈真机复验待补） |
-| F3 | 个人事务域（统一收集箱 + 手动输入新项目、日程/待办 `schedule_items` ISO 日期防偏移、CAS 原位修改、日历拖动改期/手机三天视图、已完成待办按年折叠、票据卡夹、记忆与决定记录） | BP3–BP4 / WP-E1 | partial（后端与网页已上线；`BOB-D-014` 每日定时分拣写入 `todo.md` Step 4 及真机日程/提醒通知与原图跨端同步待补） |
-| F4 | 手机让 PC 处理文件（获准工作区只读探测、节点文件与图片预览/下载、PC 本地工具与 `V1→V2` 批注对照修改） | BP3 / WP-J6 | partial（网页节点文件预览、X1T 图片校验与 `V1→V2` 组件已交付；跨端导出审批与 PC→手机 `V1→V2` 端到端实景验收待补） |
-| F5 | Work 与 Harness（`ProjectContextCapsule`、有界只读子代理池、DSH/AGY/Claude/Codex/Pi 统一发现/新建/停用策略、L3 工人会话 `full_auto`/灾难拦截预设、可插拔多参谋长 MCP 总线与待批指令流转） | BP4 / WP-C1 | partial（多 Harness 发现/新建/策略停用与 `chief_service` 已上线；外部独立 CLI 实时旁观、`BP4-07-TP4` 扩展场景与全事件恢复矩阵待补） |
-| F6 | 可选常开节点与能力互借（`bob-node` 托管统一 Vue 3/PWA 前端、`fonts-noto-cjk` 无头浏览器 390px 虚拟窗口接管、`bob-node qr` 紧凑二维码与 Android 可选安全锁、`overseas_model_egress`/`gpu_display_render`） | BP4 / WP-J5 | partial（常驻节点与浏览器本地 E2E 已交付；常驻节点 3～5 真实办公站点 390px 接管+重启 Cookie 保活及真机推送闭环待实测） |
-| F7 | 开源发行（LICENSE、去个人化、安全报告与升级文档） | BP6 | planned |
+| F3 | 个人事务域（统一收集箱 + 手动输入新项目、日程/待办 `schedule_items` ISO 日期防偏移、CAS 原位修改与外部设计平台待办合流写回、待办搜索与来源快筛、日历拖动改期/手机三天视图、已完成待办按年折叠、票据卡夹、记忆与决定记录） | BP3–BP4 / WP-E1 | partial（后端、外部平台待办合流与网页已上线；`BOB-D-014` 每日定时分拣写入 `todo.md` Step 4 及真机提醒通知与原图跨端同步待补） |
+| F4 | 手机让 PC 处理文件（获准工作区只读探测、节点文件/图片/CSV 表格/原生 PDF 与 `sandbox:` 链接预览、Google Drive 沙箱 HTML 内联预览、PC 本地工具与 `V1→V2` 批注及单页 HTML 跨 Agent 返修复验台） | BP3 / WP-J6 | partial（网页跨节点文件/PDF/CSV/沙箱 HTML 预览、VPS3 实测与 HTML 返修复验台已交付；统一 `storage_relay`/`rclone` 适配器、配额流式打包拷走与外部实人 4 周对照验收待补） |
+| F5 | Work 与 Harness（`ProjectContextCapsule`、有界只读子代理池、DSH/AGY/Claude/Codex/Pi 统一发现/新建/停用策略、Codex `requestUserInput` 悬浮决策卡与全局待拍板胶囊、L3 工人会话 `full_auto`/灾难拦截预设、可插拔多参谋长 MCP 总线与待批指令流转） | BP4 / WP-C1 | partial（多 Harness 发现/新建/策略停用、Codex 决策卡与 `chief_service` 已上线；外部独立 CLI 实时旁观、`BP4-07-TP4` 扩展场景与全事件恢复矩阵待补） |
+| F6 | 可选常开节点与能力互借（`bob-node` 托管统一 Vue 3/PWA 前端、`bob-node doctor/onboard` 与 Agent 友好安装、Web+App 双兼容 `#pair=` 扫码、`fonts-noto-cjk` 无头浏览器 390px 虚拟窗口接管、Android 可选安全锁、`overseas_model_egress`/`gpu_display_render`） | BP4 / WP-J5 | partial（常驻节点、双兼容扫码与浏览器本地 E2E 已交付；常驻节点 3～5 真实办公站点 390px 接管+重启 Cookie 保活及真机推送闭环待实测） |
+| F7 | 开源发行（`BP6` 自动审计、隐私与数据流说明、1Panel/Docker/90 秒脚本与 CI 预编译发布流、LICENSE 与品牌定案） | BP6 | partial（代码审计、隐私文档、部署清单与 release CI 已落地；根目录 `LICENSE`、最终品牌名及外部干净机实测待拍板） |
 
 ## F1 基础助理
 
