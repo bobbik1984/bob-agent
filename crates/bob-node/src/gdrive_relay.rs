@@ -639,20 +639,16 @@ pub fn handle_stream(mut stream: TcpStream, data_dir: &Path, query: &str, range_
     } else {
         upstream_ct.as_deref().unwrap_or("application/octet-stream")
     };
-    let inline_ok = !download
-        && !mime.to_ascii_lowercase().contains("svg")
-        && (mime.starts_with("image/")
-            || mime.starts_with("video/")
-            || mime.starts_with("audio/")
-            || mime == "application/pdf"
-            || mime == "text/plain");
-    let disp = if inline_ok { "inline" } else { "attachment" };
+    let (effective_mime, disp, sandbox_csp) = resolve_stream_headers(mime, &meta.name, download);
     let enc_name = percent_encode_filename(&meta.name);
     let reason = if status_code == 206 { "Partial Content" } else { "OK" };
 
     let mut hdr = format!(
-        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {mime}\r\nContent-Disposition: {disp}; filename*=UTF-8''{enc_name}\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\nCache-Control: private, no-store\r\nConnection: close\r\n"
+        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {effective_mime}\r\nContent-Disposition: {disp}; filename*=UTF-8''{enc_name}\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\nCache-Control: private, no-store\r\nConnection: close\r\n"
     );
+    if let Some(csp) = sandbox_csp {
+        hdr.push_str(&format!("Content-Security-Policy: {csp}\r\n"));
+    }
     if let Some(cl) = content_length {
         hdr.push_str(&format!("Content-Length: {cl}\r\n"));
     }
@@ -684,4 +680,60 @@ pub fn handle_stream(mut stream: TcpStream, data_dir: &Path, query: &str, range_
         }
     }
     let _ = child.wait();
+}
+
+fn resolve_stream_headers<'a>(
+    mime: &'a str,
+    filename: &str,
+    download: bool,
+) -> (&'a str, &'static str, Option<&'static str>) {
+    let lower_mime = mime.to_ascii_lowercase();
+    let lower_name = filename.to_ascii_lowercase();
+    let is_html = lower_mime.starts_with("text/html")
+        || lower_mime.starts_with("application/xhtml")
+        || lower_name.ends_with(".html")
+        || lower_name.ends_with(".htm");
+    let is_plain_doc = lower_name.ends_with(".csv")
+        || lower_name.ends_with(".md")
+        || lower_name.ends_with(".json");
+
+    if download {
+        return (mime, "attachment", None);
+    }
+    if is_html {
+        return (
+            "text/html; charset=utf-8",
+            "inline",
+            Some("sandbox allow-scripts allow-forms allow-popups"),
+        );
+    }
+    if is_plain_doc {
+        return ("text/plain; charset=utf-8", "inline", None);
+    }
+    let inline_ok = !lower_mime.contains("svg")
+        && (lower_mime.starts_with("image/")
+            || lower_mime.starts_with("video/")
+            || lower_mime.starts_with("audio/")
+            || lower_mime == "application/pdf"
+            || lower_mime.starts_with("text/plain"));
+    (mime, if inline_ok { "inline" } else { "attachment" }, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_stream_headers;
+
+    #[test]
+    fn html_preview_is_inline_with_origin_isolating_sandbox_csp() {
+        let (ct, disp, csp) = resolve_stream_headers("text/html", "compare.html", false);
+        assert_eq!(ct, "text/html; charset=utf-8");
+        assert_eq!(disp, "inline");
+        let csp = csp.expect("html inline preview must carry sandbox CSP");
+        assert!(csp.contains("sandbox"));
+        assert!(!csp.contains("allow-same-origin"));
+
+        let (_, dl_disp, dl_csp) = resolve_stream_headers("text/html", "compare.html", true);
+        assert_eq!(dl_disp, "attachment");
+        assert!(dl_csp.is_none());
+    }
 }
