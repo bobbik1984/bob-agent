@@ -557,17 +557,18 @@ impl BobToolBus {
 
         self.specs.insert("schedule_update".to_owned(), ToolSpec {
             name: "schedule_update".to_owned(),
-            description: "Edits an existing event or todo after schedule_list. Never creates a new item. Omitted fields are preserved; null clears optional todo dates. Read the returned saved item before claiming success.".to_owned(),
+            description: "Edits an existing local or external platform (ext:*) event/todo after schedule_list. Never creates a new item. Supports status changes (scheduled/in_progress/completed/cancelled) and in-place writeback to linked design/project platforms. Omitted fields are preserved; null clears optional todo dates. Read the returned saved item before claiming success.".to_owned(),
             input_schema: json!({"type":"object","properties":{
                 "id":{"type":"string"},
-                "expected_version":{"type":"integer","description":"Version from schedule_list; stale writes are rejected"},
+                "expected_version":{"type":"integer","description":"Version from schedule_list; required for local field edits, optional for ext:* external platform items"},
+                "status":{"type":"string","enum":["scheduled","in_progress","completed","cancelled"],"description":"Optional status transition"},
                 "title":{"type":"string"},
                 "notes":{"type":"string","description":"Full revised notes; preserve existing details"},
                 "append_notes":{"type":"string","description":"Append new content without replacing existing notes"},
                 "start_time":{"type":["string","null"],"description":"Local YYYY-MM-DD or YYYY-MM-DD HH:mm; null clears todo start"},
                 "end_time":{"type":["string","null"],"description":"Todo deadline or event end; date-only todos remain all-day"},
                 "allow_past":{"type":"boolean"}
-            },"required":["id","expected_version"]}),
+            },"required":["id"]}),
             // Same personal-edit gate as creation; deletion remains approval-gated.
             risk_level: ActionRiskLevel::ReadOnly,
         });
@@ -576,9 +577,17 @@ impl BobToolBus {
             "schedule_list".to_string(),
             ToolSpec {
                 name: "schedule_list".to_string(),
-                description: "Lists schedule items (events and todos)."
+                description: "Lists personal schedule items/todos AND linked external work-platform todos (such as design platforms configured in external_todos.json). Returns source_type ('local' vs 'external') and source_label so daily personal items and work-platform items can be reported clearly."
                     .to_string(),
-                input_schema: json!({ "type": "object", "properties": {} }),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "source": { "type": "string", "description": "Optional filter: 'all' (default), 'local', 'external', or a platform label/id (e.g. '万象龙华' or 'longhua')" },
+                        "status": { "type": "string", "description": "Optional status filter: 'open', 'scheduled', 'in_progress', 'completed', 'cancelled', or 'all'" },
+                        "query": { "type": "string", "description": "Optional keyword search across title, notes, project_id, source_label, location, and counterparty" },
+                        "include_completed": { "type": "boolean", "description": "Include completed/cancelled external platform items (default false for external items to keep output concise)" }
+                    }
+                }),
                 risk_level: ActionRiskLevel::ReadOnly,
             },
         );
@@ -1589,6 +1598,86 @@ impl BobToolBus {
             }
             "schedule_update" => {
                 let id = args["id"].as_str().ok_or("MISSING_ID")?;
+                let req_status = args.get("status").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                if crate::external_todos::parse_external_schedule_id(id).is_some() {
+                    let dir = self.data_dir.as_deref().ok_or("EXTERNAL_TODO_DATA_DIR_UNAVAILABLE")?;
+                    if args.get("notes").is_some() && args.get("append_notes").is_some() {
+                        return Err("Use notes OR append_notes".to_owned());
+                    }
+                    let mut edit_patch = serde_json::Map::new();
+                    if let Some(title) = args.get("title").and_then(Value::as_str) {
+                        edit_patch.insert("title".to_owned(), json!(title));
+                    }
+                    if let Some(notes) = args.get("notes").and_then(Value::as_str) {
+                        edit_patch.insert("notes".to_owned(), json!(notes));
+                    } else if let Some(extra) = args.get("append_notes").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                        let existing_notes = crate::external_todos::fetch_external_schedules(dir)
+                            .into_iter()
+                            .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+                            .and_then(|item| item.get("notes").and_then(Value::as_str).map(str::to_owned))
+                            .unwrap_or_default();
+                        let merged = if existing_notes.trim().is_empty() {
+                            extra.to_owned()
+                        } else if existing_notes.contains(extra) {
+                            existing_notes
+                        } else {
+                            format!("{}\n\n{}", existing_notes.trim_end(), extra)
+                        };
+                        edit_patch.insert("notes".to_owned(), json!(merged));
+                    }
+                    if let Some(end_val) = args.get("end_time") {
+                        let due = if end_val.is_null() {
+                            Value::Null
+                        } else {
+                            let raw = end_val.as_str().ok_or("INVALID_TIME")?;
+                            json!(raw.chars().take(10).collect::<String>())
+                        };
+                        edit_patch.insert("timing".to_owned(), json!({ "due_date": due }));
+                    }
+
+                    let mut last_result: Option<Value> = None;
+                    if !edit_patch.is_empty() {
+                        last_result = crate::external_todos::update_external_schedule_edit(
+                            dir,
+                            id,
+                            &Value::Object(edit_patch),
+                            now,
+                        )
+                        .map_err(|e| format!("SCHEDULE_UPDATE_ERROR: {e}"))?;
+                    }
+                    if let Some(st) = req_status {
+                        last_result = crate::external_todos::update_external_schedule_status(
+                            dir, id, st, now,
+                        )
+                        .map_err(|e| format!("SCHEDULE_UPDATE_ERROR: {e}"))?;
+                    }
+                    let mut out = last_result.ok_or("SCHEDULE_UPDATE_NO_CHANGES")?;
+                    if let Some(obj) = out.as_object_mut() {
+                        obj.insert("source_type".to_owned(), json!("external"));
+                    }
+                    return Ok(ToolBusOutcome::Executed {
+                        output: out,
+                        card: None,
+                    });
+                }
+
+                let has_field_edits = args.get("title").is_some()
+                    || args.get("notes").is_some()
+                    || args.get("append_notes").is_some()
+                    || args.get("start_time").is_some()
+                    || args.get("end_time").is_some();
+                if !has_field_edits {
+                    if let Some(st) = req_status {
+                        let updated = app
+                            .update_schedule_status(id, st, now)
+                            .map_err(|e| format!("SCHEDULE_UPDATE_ERROR: {e:?}"))?;
+                        return Ok(ToolBusOutcome::Executed {
+                            output: annotate_schedule_item_json(&updated)?,
+                            card: None,
+                        });
+                    }
+                }
+
                 let expected = args["expected_version"].as_i64().ok_or("MISSING_VERSION")?;
                 let old = app.list_schedule_items().map_err(|_| "SCHEDULE_LIST_ERROR")?
                     .into_iter().find(|s| s.id == id).ok_or("SCHEDULE_NOT_FOUND")?;
@@ -1619,25 +1708,146 @@ impl BobToolBus {
                         }
                     }
                 }
-                let item = if old.kind == "todo" {
+                let mut item = if old.kind == "todo" {
                     app.edit_todo_item_with_timing(id, expected, title, old.project_id.as_deref(), start, end, &notes, Some(timing), now)
                 } else {
                     app.edit_schedule_interval(id, expected, title, start.ok_or("EVENT_REQUIRES_START")?,
                         args.get("end_time").map(|_| end), &notes, now)
                 }.map_err(|e| format!("SCHEDULE_UPDATE_ERROR: {e:?}"))?;
+                if let Some(st) = req_status {
+                    item = app
+                        .update_schedule_status(&item.id, st, now)
+                        .map_err(|e| format!("SCHEDULE_UPDATE_ERROR: {e:?}"))?;
+                }
                 Ok(ToolBusOutcome::Executed { output: annotate_schedule_item_json(&item)?, card: None })
             }
             "schedule_list" => {
-                let items = app
-                    .list_schedule_items()
-                    .map_err(|e| format!("SCHEDULE_LIST_ERROR: {e:?}"))?;
-                let annotated: Vec<Value> = items
-                    .iter()
-                    .map(annotate_schedule_item_json)
-                    .collect::<Result<Vec<_>, _>>()?;
+                let source_filter = args
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("all")
+                    .to_ascii_lowercase();
+                let status_filter = args
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_lowercase);
+                let query_filter = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_lowercase);
+                let include_completed = args
+                    .get("include_completed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+
+                let mut combined: Vec<Value> = Vec::new();
+
+                if source_filter != "external" {
+                    let items = app
+                        .list_schedule_items()
+                        .map_err(|e| format!("SCHEDULE_LIST_ERROR: {e:?}"))?;
+                    for item in &items {
+                        let mut v = annotate_schedule_item_json(item)?;
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("source_type".to_owned(), json!("local"));
+                            obj.entry("source_label".to_owned())
+                                .or_insert_with(|| json!("日常/本地"));
+                        }
+                        combined.push(v);
+                    }
+                }
+
+                if source_filter != "local" {
+                    if let Some(dir) = self.data_dir.as_deref() {
+                        for mut ext_item in crate::external_todos::fetch_external_schedules(dir) {
+                            if let Some(obj) = ext_item.as_object_mut() {
+                                obj.insert("source_type".to_owned(), json!("external"));
+                            }
+                            combined.push(ext_item);
+                        }
+                    }
+                }
+
+                let filtered: Vec<Value> = combined
+                    .into_iter()
+                    .filter(|item| {
+                        let is_external = item.get("source_type").and_then(Value::as_str) == Some("external");
+                        if !matches!(source_filter.as_str(), "all" | "local" | "external") {
+                            let label = item
+                                .get("source_label")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            let proj = item
+                                .get("project_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            let item_id = item
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            if !label.contains(&source_filter)
+                                && !proj.contains(&source_filter)
+                                && !item_id.starts_with(&format!("ext:{source_filter}:"))
+                            {
+                                return false;
+                            }
+                        }
+
+                        let st = item
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("scheduled")
+                            .to_ascii_lowercase();
+                        let is_closed = matches!(st.as_str(), "completed" | "cancelled");
+                        match status_filter.as_deref() {
+                            Some("all") => {}
+                            Some("open") => {
+                                if is_closed {
+                                    return false;
+                                }
+                            }
+                            Some(exact) => {
+                                if st != exact {
+                                    return false;
+                                }
+                            }
+                            None => {
+                                if is_external && !include_completed && is_closed {
+                                    return false;
+                                }
+                            }
+                        }
+
+                        if let Some(ref q) = query_filter {
+                            let haystack = [
+                                item.get("title").and_then(Value::as_str).unwrap_or(""),
+                                item.get("notes").and_then(Value::as_str).unwrap_or(""),
+                                item.get("project_id").and_then(Value::as_str).unwrap_or(""),
+                                item.get("source_label").and_then(Value::as_str).unwrap_or(""),
+                                item.get("location").and_then(Value::as_str).unwrap_or(""),
+                                item.get("counterparty").and_then(Value::as_str).unwrap_or(""),
+                            ]
+                            .join(" ")
+                            .to_ascii_lowercase();
+                            if !haystack.contains(q) {
+                                return false;
+                            }
+                        }
+                        true
+                    })
+                    .collect();
 
                 Ok(ToolBusOutcome::Executed {
-                    output: Value::Array(annotated),
+                    output: Value::Array(filtered),
                     card: None,
                 })
             }
@@ -3706,5 +3916,171 @@ mod tests {
         assert!(wx_text.contains("核心内容二"));
         assert!(!wx_text.contains("微信扫一扫"));
         assert!(!wx_text.contains("color:red"));
+    }
+
+    #[test]
+    fn test_schedule_list_and_update_bridge_external_design_platform() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_posts: Arc<StdMutex<Vec<Value>>> = Arc::new(StdMutex::new(Vec::new()));
+        let posts_bg = Arc::clone(&captured_posts);
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).is_err() {
+                    continue;
+                }
+                let parts: Vec<&str> = req_line.split_whitespace().collect();
+                let method = parts.first().copied().unwrap_or("");
+                let path = parts.get(1).copied().unwrap_or("");
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.trim().split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let resp_json = if method == "GET" && path == "/api/todo" {
+                    json!({
+                        "items": [
+                            {
+                                "id": "TODO-20261010-03",
+                                "title": "MUJI店铺轮廓调整",
+                                "status": "待处理",
+                                "priority": "P1",
+                                "next_action": "核对东侧柱位尺寸"
+                            },
+                            {
+                                "id": "TODO-20261010-99",
+                                "title": "历史已完成施工图",
+                                "status": "已完成",
+                                "priority": "P2"
+                            },
+                            {
+                                "id": "TODO-20261216-01",
+                                "title": "自动扫描3D模型",
+                                "status": "待处理",
+                                "assignee_kind": "agent"
+                            }
+                        ]
+                    })
+                    .to_string()
+                } else {
+                    if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+                        posts_bg.lock().unwrap().push(v);
+                    }
+                    json!({
+                        "ok": true,
+                        "item": {
+                            "id": "TODO-20261010-03",
+                            "title": "MUJI店铺轮廓调整",
+                            "status": "已完成",
+                            "next_action": "核对东侧柱位尺寸\n\n已确认无误"
+                        }
+                    })
+                    .to_string()
+                };
+                let mut s = stream;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let td = tempfile::tempdir().unwrap();
+        std::fs::write(
+            td.path().join("external_todos.json"),
+            json!({
+                "sources": [{
+                    "id": "longhua",
+                    "label": "万象龙华",
+                    "project_id": "万象龙华",
+                    "list_url": format!("http://{addr}/api/todo"),
+                    "upsert_url": format!("http://{addr}/api/v1/issues/upsert"),
+                    "web_url": "https://map.example.com/cadence/#todo"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mut app = bob_kernel::app::LocalApp::open(&td.path().join("kernel.sqlite")).unwrap();
+        let mut bus = BobToolBus::with_approval_store(td.path()).unwrap();
+        bus.execute(
+            "todo_add",
+            &json!({ "title": "买二手 PC 替换 MiniPC" }),
+            ToolExecutionMode::Interactive,
+            &mut app,
+        )
+        .unwrap();
+
+        // 1. Default schedule_list returns BOTH local daily todo AND open design-platform todo (excluding agent tasks & completed external items).
+        let list_out = bus
+            .execute("schedule_list", &json!({}), ToolExecutionMode::Interactive, &mut app)
+            .unwrap();
+        let ToolBusOutcome::Executed { output, .. } = list_out else {
+            panic!("expected Executed");
+        };
+        let arr = output.as_array().unwrap();
+        assert_eq!(arr.len(), 2, "expected 1 local + 1 open external todo, got {arr:?}");
+        assert!(arr.iter().any(|x| x["source_type"] == "local" && x["title"] == "买二手 PC 替换 MiniPC"));
+        assert!(arr.iter().any(|x| x["source_type"] == "external" && x["source_label"] == "万象龙华" && x["id"] == "ext:longhua:TODO-20261010-03"));
+
+        // 2. Query filter locates design-platform work item by keyword.
+        let q_out = bus
+            .execute("schedule_list", &json!({ "query": "MUJI" }), ToolExecutionMode::Interactive, &mut app)
+            .unwrap();
+        if let ToolBusOutcome::Executed { output, .. } = q_out {
+            assert_eq!(output.as_array().unwrap().len(), 1);
+        }
+
+        // 3. include_completed: true surfaces completed external history too.
+        let all_out = bus
+            .execute("schedule_list", &json!({ "source": "万象龙华", "include_completed": true }), ToolExecutionMode::Interactive, &mut app)
+            .unwrap();
+        if let ToolBusOutcome::Executed { output, .. } = all_out {
+            assert_eq!(output.as_array().unwrap().len(), 2);
+        }
+
+        // 4. schedule_update writes both appended note and status back to design platform in place.
+        let upd_out = bus
+            .execute(
+                "schedule_update",
+                &json!({
+                    "id": "ext:longhua:TODO-20261010-03",
+                    "append_notes": "已确认无误",
+                    "status": "completed"
+                }),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+        if let ToolBusOutcome::Executed { output, .. } = upd_out {
+            assert_eq!(output["status"], "completed");
+            assert_eq!(output["source_type"], "external");
+        }
+        let posts = captured_posts.lock().unwrap();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0]["todo_id"], "TODO-20261010-03");
+        assert!(posts[0]["next_action"].as_str().unwrap().contains("已确认无误"));
+        assert_eq!(posts[1]["status"], "已完成");
     }
 }

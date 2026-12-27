@@ -1,4 +1,4 @@
-use bob_runtime::reqwest;
+use reqwest;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -115,7 +115,7 @@ fn load_sources(data_dir: &Path) -> Vec<ExternalSourceConfig> {
         .collect()
 }
 
-pub(crate) fn parse_external_schedule_id(id: &str) -> Option<(&str, &str)> {
+pub fn parse_external_schedule_id(id: &str) -> Option<(&str, &str)> {
     let rest = id.strip_prefix("ext:")?;
     let (source_id, ext_id) = rest.split_once(':')?;
     if !is_valid_source_id(source_id) || ext_id.trim().is_empty() {
@@ -402,7 +402,7 @@ fn fetch_source_items(data_dir: &Path, source: &ExternalSourceConfig) -> Vec<Val
     }
 }
 
-pub(crate) fn fetch_external_schedules(data_dir: &Path) -> Vec<Value> {
+pub fn fetch_external_schedules(data_dir: &Path) -> Vec<Value> {
     let sources = load_sources(data_dir);
     if sources.is_empty() {
         return Vec::new();
@@ -423,7 +423,7 @@ pub(crate) fn fetch_external_schedules(data_dir: &Path) -> Vec<Value> {
 
 /// Exposes external agent/3D automation tickets separately from personal Human Todos (`BOB-D-024`).
 #[allow(dead_code)]
-pub(crate) fn fetch_external_agent_jobs(data_dir: &Path) -> Vec<Value> {
+pub fn fetch_external_agent_jobs(data_dir: &Path) -> Vec<Value> {
     let sources = load_sources(data_dir);
     if sources.is_empty() {
         return Vec::new();
@@ -462,7 +462,7 @@ fn post_upsert(
     Ok(body)
 }
 
-pub(crate) fn update_external_schedule_status(
+pub fn update_external_schedule_status(
     data_dir: &Path,
     id: &str,
     status: &str,
@@ -501,7 +501,7 @@ pub(crate) fn update_external_schedule_status(
     })))
 }
 
-pub(crate) fn update_external_schedule_edit(
+pub fn update_external_schedule_edit(
     data_dir: &Path,
     id: &str,
     args: &Value,

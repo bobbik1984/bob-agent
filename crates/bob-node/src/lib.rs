@@ -27,7 +27,7 @@ pub mod orchestration;
 pub mod link_triage;
 pub mod html_review_guard;
 mod quota_sync;
-mod external_todos;
+use bob_runtime::external_todos;
 
 use bob_kernel::app::LocalApp;
 use bob_runtime::{now_millis, ModelHubRuntime, RuntimeCapabilityManifest};

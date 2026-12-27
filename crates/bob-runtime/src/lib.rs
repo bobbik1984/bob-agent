@@ -20,6 +20,7 @@ pub mod context_capsule;
 mod dsh_file_context;
 pub mod dsh_session;
 pub mod dsh_transport;
+pub mod external_todos;
 pub mod features;
 pub mod followup_lifecycle;
 pub mod growth;
