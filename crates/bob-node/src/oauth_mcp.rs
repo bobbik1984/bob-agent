@@ -74,11 +74,13 @@ pub fn public_origin(host_header: Option<&str>, forwarded_proto: Option<&str>) -
     let is_local = raw_host.starts_with("127.0.0.1")
         || raw_host.starts_with("localhost")
         || raw_host.starts_with("[::1]");
-    let proto = match forwarded_proto.map(str::trim) {
-        Some(p) if p.eq_ignore_ascii_case("http") => "http",
-        Some(p) if p.eq_ignore_ascii_case("https") => "https",
-        _ if is_local => "http",
-        _ => "https",
+    let proto = if is_local {
+        match forwarded_proto.map(str::trim) {
+            Some(p) if p.eq_ignore_ascii_case("https") => "https",
+            _ => "http",
+        }
+    } else {
+        "https"
     };
     format!("{proto}://{raw_host}")
 }

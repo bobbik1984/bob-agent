@@ -4033,6 +4033,17 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
             return;
         }
+        if auth_header.is_none() {
+            let extra = vec![("WWW-Authenticate".to_owned(), oauth_mcp::www_authenticate_header(&origin))];
+            write_bytes_response_with_headers(
+                &mut stream,
+                401,
+                "application/json; charset=utf-8",
+                &extra,
+                br#"{"error":"BOT_AUTH_REQUIRED"}"#,
+            );
+            return;
+        }
         if body_bytes.len() > 65_536 {
             write_json_response(&mut stream, 413, r#"{"error":"REQUEST_TOO_LARGE"}"#);
             return;
