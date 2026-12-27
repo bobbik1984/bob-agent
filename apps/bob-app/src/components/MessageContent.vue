@@ -191,8 +191,50 @@ export default defineComponent({
       ]);
     }
 
-    function renderNode(node) {
+    function nodePlainText(node) {
       if (typeof node === 'string') return node;
+      if (!node) return '';
+      if (node.label) return String(node.label);
+      if (Array.isArray(node.children)) return node.children.map(nodePlainText).join('');
+      return '';
+    }
+
+    function detectHeadingTone(text) {
+      if (/\bP[01]\b|高优先|紧急/i.test(text)) return 'p1';
+      if (/进行中|已在待办/i.test(text)) return 'ok';
+      if (/逾期|未录入|阻塞/i.test(text)) return 'warn';
+      if (/\bP2\b|待开始|已排期/i.test(text)) return 'neutral';
+      return null;
+    }
+
+    function detectRowTone(rowText, sectionTone) {
+      const hasTodo = /TODO-\d{8}-\d{2,4}|\bP[0-3]\b|进行中|待开始|已排期|逾期|未录入|\u2705|\u274c/i.test(rowText);
+      if (!hasTodo) return null;
+      if (/\bP[01]\b|高优先/i.test(rowText) || sectionTone === 'p1') return 'p1';
+      if (/进行中|已在待办|\u2705/i.test(rowText)) return 'ok';
+      if (/已逾期|逾期|未录入|\u274c/i.test(rowText)) return 'warn';
+      if (sectionTone === 'ok' || sectionTone === 'warn') return sectionTone;
+      return 'neutral';
+    }
+
+    function renderTextWithPrio(str, inListOrTable) {
+      if (!inListOrTable || typeof str !== 'string') return str;
+      const m = /^(\s*)\[(P[0-3])(?:(\s*[·•]\s*[^\]]+))?\]\s*(.*)$/i.exec(str);
+      if (m) {
+        const prio = m[2].toUpperCase();
+        const extra = m[3] || '';
+        const isP1 = prio === 'P0' || prio === 'P1';
+        return [
+          h('span', { class: `md-tone-dot ${isP1 ? 'tone-p1' : 'tone-neutral'}`, 'aria-hidden': 'true' }),
+          h('span', { class: `md-prio-tag ${isP1 ? 'prio-p1' : 'prio-p2'}` }, `${prio}${extra}`),
+          m[4],
+        ];
+      }
+      return str;
+    }
+
+    function renderNode(node, ctx = {}) {
+      if (typeof node === 'string') return renderTextWithPrio(node, Boolean(ctx.inListOrTable));
       if (node.tag === 'reference' || node.tag === 'image-reference') {
         const label = node.label || node.url;
         if (node.href) {
@@ -213,19 +255,90 @@ export default defineComponent({
           h('code', node.url),
         ]);
       }
-      if (node.tag === 'table-wrap')
+      if (node.tag === 'strong' && ctx.inListOrTable) {
+        const txt = nodePlainText(node).trim();
+        if (/^(?:原标)?截止|^已逾期|^逾期|^未录入/.test(txt)) {
+          return h('strong', { class: 'md-tone-warn-text' }, node.children?.map(c => renderNode(c, ctx)));
+        }
+        if (/^已在待办|^进行中/.test(txt)) {
+          return h('strong', { class: 'md-tone-ok-text' }, node.children?.map(c => renderNode(c, ctx)));
+        }
+      }
+      if (node.tag === 'table-wrap') {
+        const tableNode = node.children?.[0];
+        if (tableNode && tableNode.tag === 'table') {
+          const thead = tableNode.children?.find(c => c.tag === 'thead');
+          const tbody = tableNode.children?.find(c => c.tag === 'tbody');
+          const renderedTbody = tbody
+            ? h(
+                'tbody',
+                null,
+                (tbody.children || []).map(tr => {
+                  const rowText = nodePlainText(tr);
+                  const tone = detectRowTone(rowText, ctx.sectionTone);
+                  const tds = (tr.children || []).map((td, colIdx) => {
+                    const cellChildren = (td.children || []).map(c => renderNode(c, { ...ctx, inListOrTable: true }));
+                    if (colIdx === 0 && tone) {
+                      const firstTxt = nodePlainText(td).trim();
+                      const wrapNowrap = /^TODO-\d{8}-\d{2,4}$/i.test(firstTxt);
+                      return h(
+                        'td',
+                        null,
+                        wrapNowrap
+                          ? [h('span', { class: 'md-todo-cell' }, [h('span', { class: `md-tone-dot tone-${tone}`, 'aria-hidden': 'true' }), ...cellChildren])]
+                          : [h('span', { class: `md-tone-dot tone-${tone}`, 'aria-hidden': 'true' }), ...cellChildren],
+                      );
+                    }
+                    return h('td', null, cellChildren);
+                  });
+                  return h('tr', null, tds);
+                }),
+              )
+            : null;
+          return h(
+            'div',
+            { class: 'message-table-scroll', tabindex: 0, role: 'region', 'aria-label': t('messageTable') },
+            [h('table', null, [thead ? renderNode(thead, ctx) : null, renderedTbody].filter(Boolean))],
+          );
+        }
         return h(
           'div',
           { class: 'message-table-scroll', tabindex: 0, role: 'region', 'aria-label': t('messageTable') },
-          node.children.map(renderNode),
+          node.children.map(c => renderNode(c, ctx)),
         );
+      }
       if (node.tag === 'pre')
-        return h('pre', { tabindex: 0, 'aria-label': t('messageCode') }, node.children.map(renderNode));
+        return h('pre', { tabindex: 0, 'aria-label': t('messageCode') }, node.children.map(c => renderNode(c, ctx)));
+      const childCtx = node.tag === 'li' ? { ...ctx, inListOrTable: true } : ctx;
       return h(
         node.tag,
         node.start === undefined ? null : { start: node.start },
-        node.children?.map(renderNode),
+        node.children?.map(c => renderNode(c, childCtx)),
       );
+    }
+
+    function renderMarkdownBlocks(blocks) {
+      let sectionTone = null;
+      return blocks.map(block => {
+        const isBoldSectionLine =
+          block.tag === 'p' &&
+          Array.isArray(block.children) &&
+          block.children.length === 1 &&
+          typeof block.children[0] === 'object' &&
+          block.children[0]?.tag === 'strong';
+        if (/^h[1-6]$/.test(block.tag) || isBoldSectionLine) {
+          const detected = detectHeadingTone(nodePlainText(block));
+          if (/^h[1-6]$/.test(block.tag) || detected) {
+            sectionTone = detected;
+          }
+          const renderedChildren = (block.children || []).map(c => renderNode(c, { sectionTone }));
+          if (detected) {
+            return h(block.tag, null, [h('span', { class: `md-tone-dot tone-${detected}`, 'aria-hidden': 'true' }), ...renderedChildren]);
+          }
+          return h(block.tag, null, renderedChildren);
+        }
+        return renderNode(block, { sectionTone });
+      });
     }
 
     function renderAuditBox(lines, keyIdx) {
@@ -364,7 +477,7 @@ export default defineComponent({
             const shown =
               activelyStreaming && rem < seg.text.length ? seg.text.slice(0, Math.max(1, rem)) : seg.text;
             rem -= seg.text.length + 2;
-            const mdNodes = parseMessageMarkdown(shown).map(renderNode);
+            const mdNodes = renderMarkdownBlocks(parseMessageMarkdown(shown));
             if (activelyStreaming && !cursorPlaced && rem <= 0) {
               mdNodes.push(h('span', { class: 'streaming-cursor', 'aria-hidden': 'true' }, '▋'));
               cursorPlaced = true;
@@ -385,7 +498,7 @@ export default defineComponent({
             const shown =
               activelyStreaming && rem < seg.text.length ? seg.text.slice(0, Math.max(1, rem)) : seg.text;
             rem -= seg.text.length + 2;
-            const mdNodes = parseMessageMarkdown(shown).map(renderNode);
+            const mdNodes = renderMarkdownBlocks(parseMessageMarkdown(shown));
             if (activelyStreaming && !cursorPlaced && rem <= 0) {
               mdNodes.push(h('span', { class: 'streaming-cursor', 'aria-hidden': 'true' }, '▋'));
               cursorPlaced = true;

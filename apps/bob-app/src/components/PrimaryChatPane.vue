@@ -958,8 +958,9 @@ async function handleUndoQuickTodo() {
 </style>
 
 <style scoped>
-.chat-jump-row{height:0;position:relative;z-index:2;display:flex;justify-content:flex-end;padding:0 20px;transform:translateY(-46px)}
-.chat-jump-latest{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--accent-primary);cursor:pointer}
+.chat-jump-row{height:0;position:relative;z-index:2;display:flex;justify-content:center;padding:0;transform:translateY(-44px)}
+.chat-jump-latest{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-secondary);cursor:pointer;transition:color .14s ease,border-color .14s ease}
+.chat-jump-latest:hover{color:var(--text-primary);border-color:color-mix(in srgb,var(--text-primary) 28%,var(--border-color))}
 
 /* Centre the empty assistant in the available area above the composer.
    The supporting copy places the sphere slightly above the optical midpoint. */

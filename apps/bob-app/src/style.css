@@ -474,7 +474,7 @@ body,
 .main {
   flex: 1;
   min-height: 0;
-  width: min(100%, 62rem);
+  width: min(100%, 54rem);
   margin: auto;
   padding: 0.5rem 0.9rem;
   display: flex;
@@ -889,9 +889,9 @@ textarea {
   font-size: var(--text-xs);
 }
 .assistant-message {
-  margin: 0.25rem auto 1.35rem 0;
+  margin: 0.25rem 0 1.35rem;
   width: 100%;
-  max-width: 46.25rem;
+  max-width: 100%;
   padding: 0.2rem 0;
   background: transparent;
   border: 0;
@@ -3573,26 +3573,82 @@ dialog::backdrop {
   line-height: 1.55;
 }
 .message-markdown pre code { padding: 0; white-space: pre; border: 0; background: transparent; font-size: inherit; }
-.message-table-scroll { overflow-x: auto; max-width: 100%; margin: 0.85rem 0 1.1rem; }
+.message-table-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 0.85rem 0 1.15rem;
+  background: var(--bg-secondary);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
 .message-markdown table { border-collapse: collapse; width: 100%; font-size: 0.84375rem; line-height: 1.55; font-variant-numeric: tabular-nums; }
 .message-markdown th, .message-markdown td {
-  padding: 0.6rem 0.85rem 0.6rem 0;
+  padding: 0.56rem 0.85rem;
   border: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
   text-align: start;
-  min-width: 5.5em;
-  vertical-align: top;
+  min-width: 4.5em;
+  vertical-align: middle;
 }
 .message-markdown th {
-  background: transparent;
+  background: var(--bg-subtle);
   color: var(--text-secondary);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 500;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   white-space: nowrap;
 }
+.message-markdown tbody tr {
+  transition: background 0.12s ease;
+}
+.message-markdown tbody tr:hover {
+  background: var(--bg-tertiary);
+}
 .message-markdown td:first-child { color: var(--text-primary); font-weight: 500; }
+.message-markdown td code {
+  white-space: nowrap;
+  font-size: 0.81em;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--text-secondary);
+}
 .message-markdown tbody tr:last-child td { border-bottom: 0; }
+.md-tone-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  vertical-align: middle;
+  margin-inline-end: 0.5rem;
+  background: var(--text-tertiary);
+}
+.md-tone-dot.tone-p1 { background: var(--color-error); }
+.md-tone-dot.tone-ok { background: var(--color-success); }
+.md-tone-dot.tone-warn { background: var(--color-warning); }
+.md-tone-dot.tone-neutral { background: var(--text-tertiary); }
+.md-todo-cell {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.md-prio-tag {
+  font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  font-weight: 600;
+  margin-inline-end: 0.45rem;
+}
+.md-prio-tag.prio-p1 { color: var(--error-text); }
+.md-prio-tag.prio-p2 { color: var(--text-secondary); font-weight: 500; }
+.md-tone-warn-text {
+  color: var(--warning-text);
+  font-weight: 500;
+}
+.md-tone-ok-text {
+  color: var(--success-text);
+  font-weight: 500;
+}
 .message-markdown a { color: var(--accent-primary); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent-primary) 40%, transparent); overflow-wrap: anywhere; }
 .message-markdown a:hover { border-bottom-color: var(--accent-primary); }
 .message-markdown hr { border: 0; border-top: 1px solid var(--line); margin: 1.15rem 0; }
