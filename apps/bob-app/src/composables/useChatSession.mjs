@@ -268,8 +268,16 @@ function dshSetupBridge(owner) {
 const creationNode = computed(() => creationNodes.value.find(node => node.id === creationConnectionId.value));
 let workspaceRead = 0;
 
+function isInternalTestWorkspacePath(path) {
+  const norm = String(path || '').replace(/\\/g, '/').toLowerCase();
+  return /(^|\/)(tmp|temp|intake_runs|verification-workspaces|bob-agy-candidates|bob-codex-candidates|bob-native-setup)(\/|$)/i.test(norm);
+}
+
 function workspacesForNodeTool(inventory, tool) {
-  return [...new Set((inventory?.workspaces || []).filter(w=>w.read_only!==true).map(w=>w.path).filter(Boolean))].sort();
+  return [...new Set((inventory?.workspaces || [])
+    .filter(w => w.read_only !== true)
+    .map(w => w.path)
+    .filter(p => p && !isInternalTestWorkspacePath(p)))].sort();
 }
 let inventoryTimer;
 async function pollCreationInventory(connectionId, deviceId) {
@@ -1514,7 +1522,22 @@ function unlockRemoteCreation() {
   } catch {}
 }
 
+function suggestProjectSlug(title) {
+  const ascii = String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 48);
+  if (ascii.length >= 2) return ascii;
+  const now = new Date();
+  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  return ascii ? `proj-${ascii}-${stamp}` : `project-${stamp}`;
+}
+
 function chooseBestWorkspaceForSelection(workspaces) {
+  if (creatingKind.value === 'project') {
+    return suggestProjectSlug(newItemTitle.value);
+  }
   if (!Array.isArray(workspaces) || !workspaces.length) return '';
   if (typeof catalog !== 'undefined' && creatingForProjectId.value) {
     const project = (catalog.value?.projects || []).find(item => item.id === creatingForProjectId.value);

@@ -58,6 +58,44 @@ const unavailableTools = computed(() =>
   ),
 );
 const recentWorkspaceChips = computed(() => (creationWorkspaces.value || []).slice(0, 6));
+const workspacePickMode = ref('auto'); // 'auto' (new folder by project name) | 'existing'
+const manualAutoSlugEdited = ref(false);
+
+function buildAutoSlug(title) {
+  const ascii = String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, 48);
+  if (ascii.length >= 2) return ascii;
+  const now = new Date();
+  const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  return ascii ? `proj-${ascii}-${stamp}` : `project-${stamp}`;
+}
+
+function setWorkspacePickMode(mode) {
+  workspacePickMode.value = mode;
+  if (mode === 'auto') {
+    manualAutoSlugEdited.value = false;
+    creationWorkspace.value = buildAutoSlug(newItemTitle.value);
+  } else {
+    if (!isAbsoluteWorkspacePath(creationWorkspace.value)) {
+      creationWorkspace.value = recentWorkspaceChips.value[0] || '';
+    }
+  }
+}
+
+watch(creatingKind, (kind) => {
+  manualAutoSlugEdited.value = false;
+  workspacePickMode.value = kind === 'project' ? 'auto' : 'existing';
+}, { immediate: true });
+
+watch(newItemTitle, (title) => {
+  if (creatingKind.value === 'project' && workspacePickMode.value === 'auto' && !manualAutoSlugEdited.value && isRemoteMode.value) {
+    creationWorkspace.value = buildAutoSlug(title);
+  }
+});
+
 const showsShortNameHint = computed(() => {
   const ws = String(creationWorkspace.value || '').trim();
   return ws.length > 0 && !isAbsoluteWorkspacePath(ws);
@@ -342,38 +380,6 @@ function submitLabelKey() {
                     </span>
                   </button>
                 </div>
-
-                <div v-if="unavailableTools.length" class="unavailable-tools-wrap">
-                  <button
-                    type="button"
-                    class="tool-toggle-btn"
-                    @click="showUnavailableTools = !showUnavailableTools"
-                  >
-                    {{ showUnavailableTools ? t('createHideUnavailableTools') : t('createShowUnavailableTools', { count: unavailableTools.length }) }}
-                  </button>
-                  <div v-if="showUnavailableTools" class="tool-grid tool-grid-muted">
-                    <button
-                      v-for="tool in unavailableTools"
-                      :key="tool.id"
-                      type="button"
-                      class="tool-chip unavailable"
-                      disabled
-                    >
-                      <span class="tool-chip-name">{{ tool.label || t(tool.labelKey) }}</span>
-                      <span class="tool-chip-count">{{ t(tool.state==='login_required'?'createToolLoginRequired':'createToolUnavailable') }}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <button v-if="creationConnectionId" type="button" :disabled="creationNodeLoading || creationBusy || Boolean(remoteCreation)" @click="selectCreationDevice(creationDeviceId, true)">{{ t('createReloadTools') }}</button>
-
-              <div v-if="isRemoteMode" class="daemon-hint">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <circle cx="12" cy="12" r="10" />
-                  <path d="M12 16v-4M12 8h.01" />
-                </svg>
-                <span>{{ t('createDetachedDaemonHint') }}</span>
               </div>
             </section>
 
@@ -384,7 +390,45 @@ function submitLabelKey() {
                 <span>{{ t('createStepWorkspace') }}</span>
               </div>
 
-              <label class="field-label">
+              <div v-if="creatingKind === 'project'" class="ws-mode-switch" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  class="ws-mode-btn"
+                  :class="{ active: workspacePickMode === 'auto' }"
+                  :aria-selected="workspacePickMode === 'auto'"
+                  @click="setWorkspacePickMode('auto')"
+                >
+                  {{ t('createWsModeAuto') }}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  class="ws-mode-btn"
+                  :class="{ active: workspacePickMode === 'existing' }"
+                  :aria-selected="workspacePickMode === 'existing'"
+                  @click="setWorkspacePickMode('existing')"
+                >
+                  {{ t('createWsModeExisting') }}
+                </button>
+              </div>
+
+              <label v-if="creatingKind === 'project' && workspacePickMode === 'auto'" class="field-label">
+                <span>{{ t('createWsAutoFolderLabel') }}</span>
+                <input
+                  v-model="creationWorkspace"
+                  type="text"
+                  class="modal-control"
+                  :disabled="creationBusy || Boolean(remoteCreation)"
+                  :placeholder="buildAutoSlug(newItemTitle)"
+                  @input="manualAutoSlugEdited = true"
+                />
+                <small class="field-hint field-hint-accent">
+                  {{ t('createWsAutoFolderHint', { name: creationWorkspace.trim() || buildAutoSlug(newItemTitle) }) }}
+                </small>
+              </label>
+
+              <label v-else class="field-label">
                 <span>{{ t('createSessionWorkspace') }}</span>
                 <div v-if="recentWorkspaceChips.length" class="workspace-chip-row" :aria-label="t('createWorkspaceQuickPick')">
                   <button
@@ -413,7 +457,7 @@ function submitLabelKey() {
                 <small v-else class="field-hint">{{ t('createWorkspaceAuthorization') }}</small>
               </label>
 
-              <div v-if="creationMode !== 'dsh'" class="turn-options-grid">
+              <div v-if="creationMode !== 'dsh' && (creationSupportsModel || creationSupportsEffort)" class="turn-options-grid">
                 <label v-if="creationSupportsModel" class="field-label">
                   <span>{{ t('createSessionModel') }}</span>
                   <select v-model="creationModel" class="modal-control">
@@ -430,14 +474,6 @@ function submitLabelKey() {
                     </option>
                   </select>
                 </label>
-                <label class="field-label">
-                  <span>{{ t('createSessionPermission') }}</span>
-                  <select v-model="creationApprovalMode" class="modal-control">
-                    <option v-for="opt in CREATION_PERMISSION_OPTIONS" :key="opt.value" :value="opt.value">
-                      {{ t(opt.labelKey) }}
-                    </option>
-                  </select>
-                </label>
               </div>
 
               <label v-if="creationMode !== 'dsh' && creationWorkspace" class="field-label">
@@ -450,6 +486,58 @@ function submitLabelKey() {
                   required
                 />
               </label>
+
+              <details class="create-advanced-details">
+                <summary class="create-advanced-summary">{{ t('createAdvancedSummary') }}</summary>
+                <div class="create-advanced-body">
+                  <label v-if="creationMode !== 'dsh'" class="field-label">
+                    <span>{{ t('createSessionPermission') }}</span>
+                    <select v-model="creationApprovalMode" class="modal-control">
+                      <option v-for="opt in CREATION_PERMISSION_OPTIONS" :key="opt.value" :value="opt.value">
+                        {{ t(opt.labelKey) }}
+                      </option>
+                    </select>
+                  </label>
+                  <div class="create-advanced-actions">
+                    <button
+                      v-if="creationConnectionId"
+                      type="button"
+                      class="tool-toggle-btn"
+                      :disabled="creationNodeLoading || creationBusy || Boolean(remoteCreation)"
+                      @click="selectCreationDevice(creationDeviceId, true)"
+                    >
+                      {{ t('createReloadTools') }}
+                    </button>
+                    <button
+                      v-if="unavailableTools.length"
+                      type="button"
+                      class="tool-toggle-btn"
+                      @click="showUnavailableTools = !showUnavailableTools"
+                    >
+                      {{ showUnavailableTools ? t('createHideUnavailableTools') : t('createShowUnavailableTools', { count: unavailableTools.length }) }}
+                    </button>
+                  </div>
+                  <div v-if="showUnavailableTools && unavailableTools.length" class="tool-grid tool-grid-muted">
+                    <button
+                      v-for="tool in unavailableTools"
+                      :key="tool.id"
+                      type="button"
+                      class="tool-chip unavailable"
+                      disabled
+                    >
+                      <span class="tool-chip-name">{{ tool.label || t(tool.labelKey) }}</span>
+                      <span class="tool-chip-count">{{ t(tool.state==='login_required'?'createToolLoginRequired':'createToolUnavailable') }}</span>
+                    </button>
+                  </div>
+                  <div class="daemon-hint">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10" />
+                      <path d="M12 16v-4M12 8h.01" />
+                    </svg>
+                    <span>{{ t('createDetachedDaemonHint') }}</span>
+                  </div>
+                </div>
+              </details>
             </section>
           </fieldset>
 
@@ -1074,5 +1162,72 @@ function submitLabelKey() {
 .create-bg-pill.error {
   border-color: color-mix(in srgb, var(--color-error) 50%, var(--border-color));
   color: var(--error-text, var(--color-error));
+}
+
+.ws-mode-switch {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+}
+
+.ws-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-xs, 0.78rem);
+  font-weight: 500;
+  padding: 0.32rem 0.7rem;
+  border-radius: var(--radius-sm, 6px);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ws-mode-btn:hover {
+  color: var(--text-primary);
+}
+
+.ws-mode-btn.active {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.create-advanced-details {
+  margin-top: 0.2rem;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  padding-top: 0.45rem;
+}
+
+.create-advanced-summary {
+  cursor: pointer;
+  font-size: var(--text-xs, 0.76rem);
+  color: var(--text-secondary);
+  user-select: none;
+  list-style: none;
+}
+
+.create-advanced-summary:hover {
+  color: var(--text-primary);
+}
+
+.create-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.create-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+.create-advanced-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
 }
 </style>
