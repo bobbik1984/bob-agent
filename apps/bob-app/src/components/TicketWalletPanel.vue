@@ -1,6 +1,7 @@
 <script setup>
-import { computed, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import QRCode from 'qrcode';
 import CaptureImage from './CaptureImage.vue';
 import CustomSelect from './CustomSelect.vue';
 
@@ -24,7 +25,13 @@ const emit = defineEmits(['save-ticket', 'delete-ticket', 'recognize-ticket-file
 const { t, locale } = useI18n();
 const fileInputRef = ref(null);
 const showManualForm = ref(false);
-const activeDetailId = ref(null);
+const activeModalId = ref(null);
+const qrZoomOpen = ref(false);
+const copiedField = ref('');
+const desktopLayout = ref('grid');
+const modalQrCanvas = ref(null);
+const zoomQrCanvas = ref(null);
+let copyTimer = null;
 
 const categoryOptions = computed(() => [
   { value: 'flight', label: t('ticketCategoryFlight') },
@@ -53,6 +60,17 @@ const form = reactive({
   bookingId: '',
   mediaId: '',
 });
+
+function extractTerminalBadge(meta) {
+  if (meta.gate) return meta.gate;
+  const origin = String(meta.origin || '');
+  const m = origin.match(/\b(T\d+)\b/i);
+  if (m) return m[1].toUpperCase();
+  if (meta.coach && (meta.category === 'movie' || meta.category === 'exhibition' || meta.category === 'concert')) {
+    return meta.coach;
+  }
+  return '';
+}
 
 function parseTicketNote(note) {
   if (!note) return null;
@@ -88,33 +106,133 @@ function parseTicketNote(note) {
   };
   const resolvedStartTime = combineDateTime(meta.start_time, meta.departure_time || meta.depart_time);
   const resolvedEndTime = combineDateTime(meta.end_time, meta.arrival_time || meta.arrive_time);
-  const parseLocalMs = (str) => {
+  const parseLocalMs = str => {
     if (!str) return 0;
     const ms = Date.parse(String(str).replace(' ', 'T'));
     return Number.isFinite(ms) ? ms : 0;
   };
-  const startAtMs = Number(parsed?.start_at_ms || 0) || parseLocalMs(resolvedStartTime) || (rawDate ? parseLocalMs(`${rawDate} 00:00`) : 0);
+  const startAtMs =
+    Number(parsed?.start_at_ms || 0) ||
+    parseLocalMs(resolvedStartTime) ||
+    (rawDate ? parseLocalMs(`${rawDate} 00:00`) : 0);
   const endAtMs = Number(parsed?.end_at_ms || 0) || parseLocalMs(resolvedEndTime) || 0;
 
   const airline = meta.airline || meta.carrier || '';
   const aircraft = meta.aircraft || '';
   const duration = meta.duration || '';
-  const bookingId = meta.booking_id || meta.ticket_no || meta.ticket_number || meta.order_no || meta.flight_info?.pnr || '';
+  const bookingId =
+    meta.booking_id || meta.ticket_no || meta.ticket_number || meta.order_no || meta.flight_info?.pnr || '';
+  const pickupCode = meta.pickup_code || meta.qr_code || meta.barcode || meta.barcode_data || '';
   const frequentFlyer = meta.frequent_flyer || '';
   const price = meta.price || meta.amount || '';
   const meal = meta.meal || '';
   const checkinAdvice = meta.checkin_advice || meta.notes || parsed?.notes || '';
-  const perks = Array.isArray(meta.perks) ? meta.perks.filter(Boolean).join(' · ') : (meta.perks || '');
+  const perks = Array.isArray(meta.perks) ? meta.perks.filter(Boolean).join(' · ') : meta.perks || '';
+
+  const normalizedMeta = {
+    category,
+    origin:
+      meta.origin ||
+      meta.departure_airport ||
+      meta.departure_station ||
+      meta.departure ||
+      meta.from ||
+      meta.flight_info?.origin ||
+      '',
+    destination:
+      meta.destination ||
+      meta.arrival_airport ||
+      meta.arrival_station ||
+      meta.arrival ||
+      meta.to ||
+      meta.flight_info?.destination ||
+      '',
+    venue: meta.venue || '',
+    number:
+      meta.number ||
+      meta.flight_no ||
+      meta.flight_number ||
+      meta.train_no ||
+      meta.flight_info?.flight_number ||
+      '',
+    start_time: resolvedStartTime,
+    end_time: resolvedEndTime,
+    seat: meta.seat || meta.seat_info || '',
+    coach: meta.coach || meta.cabin || meta.cabin_class || meta.hall || meta.flight_info?.cabin || '',
+    gate: meta.gate || meta.platform || '',
+    passenger: meta.passenger || meta.passenger_name || meta.holder || '',
+    pickup_code: pickupCode,
+    booking_id: bookingId,
+    airline,
+    aircraft,
+    duration,
+    price: price ? String(price) : '',
+    meal,
+    frequent_flyer: frequentFlyer,
+    perks,
+    checkin_advice: checkinAdvice,
+    media_id: meta.media_id || '',
+  };
 
   const extraDetails = [];
-  if (airline || aircraft) {
-    extraDetails.push({ key: 'ticketAirlineLabel', value: [airline, aircraft, meal].filter(Boolean).join(' · ') });
+  if (airline || aircraft || meal) {
+    extraDetails.push({
+      key: 'ticketAirlineLabel',
+      value: [airline, aircraft, meal].filter(Boolean).join(' · '),
+      mono: false,
+      copyable: false,
+    });
   }
-  if (bookingId) extraDetails.push({ key: 'ticketBookingIdLabel', value: bookingId });
-  if (frequentFlyer) extraDetails.push({ key: 'ticketFrequentFlyerLabel', value: frequentFlyer });
-  if (price) extraDetails.push({ key: 'ticketPriceLabel', value: String(price) });
-  if (perks) extraDetails.push({ key: 'ticketPerksLabel', value: perks });
-  if (checkinAdvice) extraDetails.push({ key: 'ticketCheckinLabel', value: checkinAdvice });
+  if (pickupCode) {
+    extraDetails.push({
+      key: 'ticketPickupCodeLabel',
+      value: String(pickupCode),
+      mono: true,
+      copyable: true,
+    });
+  }
+  if (bookingId) {
+    extraDetails.push({
+      key: 'ticketBookingIdLabel',
+      value: String(bookingId),
+      mono: true,
+      copyable: true,
+    });
+  }
+  if (frequentFlyer) {
+    extraDetails.push({
+      key: 'ticketFrequentFlyerLabel',
+      value: String(frequentFlyer),
+      mono: true,
+      copyable: true,
+    });
+  }
+  if (price) {
+    extraDetails.push({
+      key: 'ticketPriceLabel',
+      value: String(price),
+      mono: false,
+      copyable: false,
+    });
+  }
+  if (perks) {
+    extraDetails.push({
+      key: 'ticketPerksLabel',
+      value: perks,
+      mono: false,
+      copyable: false,
+    });
+  }
+  if (checkinAdvice) {
+    extraDetails.push({
+      key: 'ticketCheckinLabel',
+      value: checkinAdvice,
+      mono: false,
+      copyable: false,
+    });
+  }
+
+  const qrPayload = String(pickupCode || bookingId || '').trim();
 
   return {
     id: note.id,
@@ -123,23 +241,9 @@ function parseTicketNote(note) {
     startAtMs: Number.isFinite(startAtMs) ? startAtMs : 0,
     endAtMs: Number.isFinite(endAtMs) ? endAtMs : 0,
     updatedAt: note.updated_at || 0,
-    meta: {
-      origin: meta.origin || meta.departure_airport || meta.departure_station || meta.departure || meta.from || meta.flight_info?.origin || '',
-      destination: meta.destination || meta.arrival_airport || meta.arrival_station || meta.arrival || meta.to || meta.flight_info?.destination || '',
-      venue: meta.venue || '',
-      number: meta.number || meta.flight_no || meta.flight_number || meta.train_no || meta.flight_info?.flight_number || '',
-      start_time: resolvedStartTime,
-      end_time: resolvedEndTime,
-      seat: meta.seat || meta.seat_info || '',
-      coach: meta.coach || meta.cabin || meta.cabin_class || meta.hall || meta.flight_info?.cabin || '',
-      gate: meta.gate || meta.platform || '',
-      passenger: meta.passenger || meta.passenger_name || meta.holder || '',
-      pickup_code: meta.pickup_code || '',
-      booking_id: bookingId,
-      duration,
-      price: price ? String(price) : '',
-      media_id: meta.media_id || '',
-    },
+    meta: normalizedMeta,
+    terminalBadge: extractTerminalBadge(normalizedMeta),
+    qrPayload,
     extraDetails,
     rawNote: note,
   };
@@ -169,6 +273,17 @@ const walletGroups = computed(() => {
   }
   upcoming.sort((a, b) => a.startAtMs - b.startAtMs);
   return { upcoming, undated, expired };
+});
+
+const activeTicket = computed(() => {
+  if (!activeModalId.value) return null;
+  return tickets.value.find(item => item.id === activeModalId.value) || null;
+});
+
+const activeTicketExpired = computed(() => {
+  const item = activeTicket.value;
+  if (!item || !item.startAtMs) return false;
+  return item.startAtMs < Date.now() - 4 * 3600 * 1000;
 });
 
 function normalizeCategory(cat) {
@@ -209,10 +324,43 @@ function categoryLabel(cat) {
 }
 
 function passSubText(item) {
-  const parts = [categoryLabel(item.category)];
+  const parts = [];
+  if (item.meta.airline) parts.push(item.meta.airline);
+  else parts.push(categoryLabel(item.category));
   if (item.meta.number) parts.push(item.meta.number);
   if (item.meta.coach) parts.push(item.meta.coach);
   return parts.join(' · ');
+}
+
+function formatCountdownText(item, expired) {
+  if (expired) return t('ticketCountdownArchived');
+  if (!item.startAtMs) return t('ticketCountdownUndated');
+  const diffMs = item.startAtMs - Date.now();
+  if (diffMs <= 0) return t('ticketCountdownSoon');
+  const hours = Math.ceil(diffMs / 3600000);
+  if (hours < 24) return t('ticketCountdownHours', { count: Math.max(1, hours) });
+  const days = Math.ceil(diffMs / 86400000);
+  return t('ticketCountdownDays', { count: days });
+}
+
+function formatStatusChip(item, expired) {
+  if (expired) return t('ticketStatusExpired');
+  if (!item.startAtMs) return t('ticketStatusUndated');
+  const diffMs = item.startAtMs - Date.now();
+  if (diffMs > 0 && diffMs < 14 * 86400000) {
+    return formatCountdownText(item, false);
+  }
+  return t('ticketStatusUpcoming');
+}
+
+function bayHeadline(item, expired) {
+  if (expired) return t('ticketBayArchivedTitle');
+  if (!item.startAtMs) return t('ticketBayUndatedTitle');
+  const cat = normalizeCategory(item.category);
+  if (cat === 'movie' || cat === 'exhibition' || cat === 'concert') {
+    return t('ticketBayMovieTitle');
+  }
+  return t('ticketBayReadyTitle');
 }
 
 function formatTicketTime(ms, rawStr) {
@@ -266,6 +414,60 @@ function formatDateOnly(ms, rawStr) {
   }
 }
 
+async function renderQrCanvas(canvasRef, payload, width) {
+  await nextTick();
+  if (!canvasRef.value || !payload) return;
+  try {
+    // QR's default black/white modules guarantee machine scanability in dark & light themes.
+    await QRCode.toCanvas(canvasRef.value, payload, {
+      width,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+    });
+  } catch {
+    // Keep canvas empty if QR encoding fails for malformed input.
+  }
+}
+
+watch(
+  () => [activeTicket.value?.id, activeTicket.value?.qrPayload],
+  ([, payload]) => {
+    if (payload) renderQrCanvas(modalQrCanvas, payload, 180);
+  },
+  { immediate: true },
+);
+
+watch(
+  () => [qrZoomOpen.value, activeTicket.value?.qrPayload],
+  ([open, payload]) => {
+    if (open && payload) renderQrCanvas(zoomQrCanvas, payload, 320);
+  },
+);
+
+function openPassModal(item) {
+  activeModalId.value = item.id;
+  qrZoomOpen.value = false;
+}
+
+function closePassModal() {
+  qrZoomOpen.value = false;
+  activeModalId.value = null;
+}
+
+function copyCode(key, value) {
+  if (!value) return;
+  try {
+    navigator.clipboard?.writeText(String(value));
+  } catch {
+    // Clipboard unavailable in restricted contexts.
+  }
+  copiedField.value = key;
+  if (copyTimer) clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => {
+    copiedField.value = '';
+  }, 1500);
+}
+
 function openCreateForm() {
   Object.assign(form, {
     id: `ticket-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -313,7 +515,13 @@ function openEditForm(item) {
     bookingId: item.meta.booking_id || '',
     mediaId: item.meta.media_id || '',
   });
+  closePassModal();
   showManualForm.value = true;
+}
+
+function handleDeleteFromModal(item) {
+  closePassModal();
+  emit('delete-ticket', item);
 }
 
 function submitTicketForm() {
@@ -330,6 +538,20 @@ function submitTicketForm() {
   const startAt = form.startTime ? Date.parse(form.startTime) : null;
   const endAt = form.endTime ? Date.parse(form.endTime) : null;
 
+  const existing = tickets.value.find(item => item.id === form.id);
+  const preservedExtra = existing
+    ? {
+        airline: existing.meta.airline || null,
+        aircraft: existing.meta.aircraft || null,
+        duration: existing.meta.duration || null,
+        price: existing.meta.price || null,
+        meal: existing.meta.meal || null,
+        frequent_flyer: existing.meta.frequent_flyer || null,
+        perks: existing.meta.perks || null,
+        checkin_advice: existing.meta.checkin_advice || null,
+      }
+    : {};
+
   const summaryParts = [];
   if (form.number.trim()) summaryParts.push(form.number.trim());
   if (form.seat.trim()) summaryParts.push(`${t('ticketSeatLabel')}: ${form.seat.trim()}`);
@@ -343,6 +565,7 @@ function submitTicketForm() {
     endAt: Number.isFinite(endAt) ? endAt : null,
     notesSummary: summaryParts.join(' · '),
     ticketMeta: {
+      ...preservedExtra,
       category: form.category || 'general',
       origin: form.origin.trim() || null,
       destination: form.destination.trim() || null,
@@ -369,9 +592,23 @@ function handleFileSelect(event) {
   emit('recognize-ticket-file', file);
 }
 
-function toggleDetail(id) {
-  activeDetailId.value = activeDetailId.value === id ? null : id;
+function handleKeydown(event) {
+  if (event.key !== 'Escape') return;
+  if (qrZoomOpen.value) {
+    qrZoomOpen.value = false;
+  } else if (activeModalId.value) {
+    closePassModal();
+  }
 }
+
+onMounted(() => {
+  window.addEventListener('keydown', handleKeydown);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleKeydown);
+  if (copyTimer) clearTimeout(copyTimer);
+});
 </script>
 
 <template>
@@ -384,26 +621,47 @@ function toggleDetail(id) {
         accept="image/png,image/jpeg,image/webp"
         @change="handleFileSelect"
       />
-      <button
-        type="button"
-        class="primary-action-btn"
-        :disabled="busy || recognizing"
-        @click="fileInputRef?.click()"
-      >
-        <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 6h4l2-3h4l2 3h4v15H4z" />
-          <circle cx="12" cy="13" r="4" />
-        </svg>
-        <span>{{ t(recognizing ? 'ticketRecognizingBtn' : 'ticketUploadAndRecognizeBtn') }}</span>
-      </button>
-      <button
-        type="button"
-        class="mini-ghost-btn"
-        :disabled="busy || recognizing"
-        @click="showManualForm ? (showManualForm = false) : openCreateForm()"
-      >
-        + {{ t('ticketManualCreateBtn') }}
-      </button>
+      <div class="toolbar-primary-actions">
+        <button
+          type="button"
+          class="primary-action-btn"
+          :disabled="busy || recognizing"
+          @click="fileInputRef?.click()"
+        >
+          <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 6h4l2-3h4l2 3h4v15H4z" />
+            <circle cx="12" cy="13" r="4" />
+          </svg>
+          <span>{{ t(recognizing ? 'ticketRecognizingBtn' : 'ticketUploadAndRecognizeBtn') }}</span>
+        </button>
+        <button
+          type="button"
+          class="mini-ghost-btn"
+          :disabled="busy || recognizing"
+          @click="showManualForm ? (showManualForm = false) : openCreateForm()"
+        >
+          + {{ t('ticketManualCreateBtn') }}
+        </button>
+      </div>
+
+      <div v-if="tickets.length > 1" class="layout-switch-group" role="group">
+        <button
+          type="button"
+          class="layout-switch-btn"
+          :class="{ active: desktopLayout === 'grid' }"
+          @click="desktopLayout = 'grid'"
+        >
+          {{ t('ticketLayoutGrid') }}
+        </button>
+        <button
+          type="button"
+          class="layout-switch-btn"
+          :class="{ active: desktopLayout === 'stack' }"
+          @click="desktopLayout = 'stack'"
+        >
+          {{ t('ticketLayoutStack') }}
+        </button>
+      </div>
     </div>
 
     <form
@@ -478,6 +736,11 @@ function toggleDetail(id) {
           type="text"
           :placeholder="t('ticketPickupCodeLabel')"
         />
+        <input
+          v-model="form.bookingId"
+          type="text"
+          :placeholder="t('ticketBookingIdLabel')"
+        />
       </div>
       <div class="ticket-form-actions">
         <button type="button" class="mini-ghost-btn" @click="showManualForm = false">
@@ -508,29 +771,159 @@ function toggleDetail(id) {
           <span class="subtab-count">{{ group.list.length }}</span>
         </header>
 
-        <div class="ticket-cards-grid">
-          <article
-            v-for="item in group.list"
+        <div
+          class="ticket-cards-grid"
+          :class="{ 'is-stack-mode': desktopLayout === 'stack' }"
+        >
+          <button
+            v-for="(item, idx) in group.list"
             :key="item.id"
+            type="button"
             class="boarding-pass-card"
             :class="[normalizeCategory(item.category), { expired: group.expired }]"
+            :style="{ zIndex: idx + 1 }"
+            @click="openPassModal(item)"
           >
-            <div class="pass-head" @click="toggleDetail(item.id)">
-              <div class="pass-head-row1">
-                <div class="pass-id-group">
-                  <span class="pass-icon-badge" :class="normalizeCategory(item.category)" aria-hidden="true">
-                    <svg v-if="normalizeCategory(item.category) === 'flight'" viewBox="0 0 24 24" class="pass-svg-fill">
+            <div class="pass-upper">
+              <div class="pass-head">
+                <div class="pass-head-row1">
+                  <div class="pass-id-group">
+                    <span class="pass-icon-badge" :class="normalizeCategory(item.category)" aria-hidden="true">
+                      <svg v-if="normalizeCategory(item.category) === 'flight'" viewBox="0 0 24 24" class="pass-svg-fill">
+                        <path d="M12 2c.55 0 1 .45 1 1v7l7.5 4v2L13 14v5l2 1.5V22l-3-1-3 1v-1.5l2-1.5v-5l-7.5 2v-2L11 10V3c0-.55.45-1 1-1Z" />
+                      </svg>
+                      <svg v-else-if="normalizeCategory(item.category) === 'train'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                        <rect x="5" y="3" width="14" height="16" rx="3" />
+                        <path d="M5 10h14M8 22l2-3m6 0 2 3M9 6h1m4 0h1" />
+                      </svg>
+                      <svg v-else-if="normalizeCategory(item.category) === 'movie'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                        <rect x="3" y="5" width="18" height="15" rx="2" />
+                        <path d="M3 10h18M8 5l3 5m3-5 3 5" />
+                      </svg>
+                      <svg v-else-if="normalizeCategory(item.category) === 'exhibition'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                        <path d="M3 9l9-5 9 5M4 10h16M6 10v9m4-9v9m4-9v9m4-9v9M3 20h18" />
+                      </svg>
+                      <svg v-else viewBox="0 0 24 24" class="pass-svg-stroke">
+                        <path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3a2 2 0 0 0 0 4v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3a2 2 0 0 0 0-4V7z" />
+                        <path d="M13 5v2m0 4v2m0 4v2" />
+                      </svg>
+                    </span>
+                    <strong class="pass-title" :title="item.title">{{ item.title }}</strong>
+                  </div>
+                  <span class="pass-date">{{ formatDateOnly(item.startAtMs, item.meta.start_time) }}</span>
+                </div>
+                <div class="pass-head-row2">
+                  <span class="pass-sub">{{ passSubText(item) }}</span>
+                  <span
+                    class="pass-status-tag"
+                    :class="{
+                      'is-expired': group.expired,
+                      'is-undated': !group.expired && !item.startAtMs,
+                    }"
+                  >
+                    <span class="pass-status-dot" aria-hidden="true"></span>
+                    <span>{{ formatStatusChip(item, group.expired) }}</span>
+                  </span>
+                </div>
+              </div>
+
+              <div class="pass-body">
+                <template v-if="item.meta.origin || item.meta.destination">
+                  <div class="pass-stations-row">
+                    <span class="pass-station-name">{{ item.meta.origin || '--' }}</span>
+                    <span class="pass-station-name align-end">{{ item.meta.destination || '--' }}</span>
+                  </div>
+                  <div class="pass-times-row">
+                    <strong class="pass-clock" :class="{ 'is-empty': !item.startAtMs && !item.meta.start_time }">
+                      {{ formatClockOnly(item.startAtMs, item.meta.start_time) }}
+                    </strong>
+                    <div class="pass-track">
+                      <span class="pass-track-dot"></span>
+                      <span class="pass-track-line"></span>
+                      <span v-if="item.meta.duration || item.meta.number" class="pass-track-pill">
+                        {{ [item.meta.number, item.meta.duration].filter(Boolean).join(' · ') }}
+                      </span>
+                      <span class="pass-track-line"></span>
+                      <span class="pass-track-dot"></span>
+                    </div>
+                    <strong class="pass-clock" :class="{ 'is-empty': !item.endAtMs && !item.meta.end_time }">
+                      {{ (item.endAtMs || item.meta.end_time) ? formatClockOnly(item.endAtMs, item.meta.end_time) : '--:--' }}
+                    </strong>
+                  </div>
+                </template>
+
+                <div v-else-if="item.meta.venue" class="pass-venue-row">
+                  <span class="pass-venue-name">{{ item.meta.venue }}</span>
+                  <span v-if="item.startAtMs || item.meta.start_time" class="pass-venue-time">
+                    {{ formatTicketTime(item.startAtMs, item.meta.start_time) }}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div class="pass-bay">
+              <div class="pass-meta-strip">
+                <span v-if="item.terminalBadge" class="pass-terminal-pill">{{ item.terminalBadge }}</span>
+                <span v-if="item.meta.seat">
+                  {{ t('ticketSeatLabel') }} <strong>{{ item.meta.seat }}</strong>
+                </span>
+                <span v-if="item.meta.passenger">
+                  <strong>{{ item.meta.passenger }}</strong>
+                </span>
+                <span v-if="item.meta.coach">
+                  {{ item.meta.coach }}
+                </span>
+                <span v-if="item.meta.price">
+                  <strong>{{ item.meta.price }}</strong>
+                </span>
+              </div>
+              <span class="pass-bay-cue">
+                <svg v-if="item.qrPayload || item.meta.media_id" class="pass-qr-mini-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1" />
+                  <rect x="14" y="3" width="7" height="7" rx="1" />
+                  <rect x="3" y="14" width="7" height="7" rx="1" />
+                  <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z" />
+                </svg>
+                <span>{{ t(item.qrPayload ? 'ticketBayQrHint' : 'ticketBayDetailHint') }}</span>
+              </span>
+            </div>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Boarding Pass Detail Modal -->
+    <Teleport to="body">
+      <div
+        v-if="activeTicket"
+        class="pass-modal-backdrop"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="activeTicket.title"
+        @click.self="closePassModal"
+      >
+        <div class="pass-modal-shell">
+          <div
+            class="pass-modal-card"
+            :class="[normalizeCategory(activeTicket.category), { expired: activeTicketExpired }]"
+          >
+            <!-- Zone 1: Upper Journey Surface -->
+            <div class="modal-upper">
+              <div class="modal-head">
+                <div class="modal-head-left">
+                  <span class="pass-icon-badge modal-badge" :class="normalizeCategory(activeTicket.category)" aria-hidden="true">
+                    <svg v-if="normalizeCategory(activeTicket.category) === 'flight'" viewBox="0 0 24 24" class="pass-svg-fill">
                       <path d="M12 2c.55 0 1 .45 1 1v7l7.5 4v2L13 14v5l2 1.5V22l-3-1-3 1v-1.5l2-1.5v-5l-7.5 2v-2L11 10V3c0-.55.45-1 1-1Z" />
                     </svg>
-                    <svg v-else-if="normalizeCategory(item.category) === 'train'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                    <svg v-else-if="normalizeCategory(activeTicket.category) === 'train'" viewBox="0 0 24 24" class="pass-svg-stroke">
                       <rect x="5" y="3" width="14" height="16" rx="3" />
                       <path d="M5 10h14M8 22l2-3m6 0 2 3M9 6h1m4 0h1" />
                     </svg>
-                    <svg v-else-if="normalizeCategory(item.category) === 'movie'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                    <svg v-else-if="normalizeCategory(activeTicket.category) === 'movie'" viewBox="0 0 24 24" class="pass-svg-stroke">
                       <rect x="3" y="5" width="18" height="15" rx="2" />
                       <path d="M3 10h18M8 5l3 5m3-5 3 5" />
                     </svg>
-                    <svg v-else-if="normalizeCategory(item.category) === 'exhibition'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                    <svg v-else-if="normalizeCategory(activeTicket.category) === 'exhibition'" viewBox="0 0 24 24" class="pass-svg-stroke">
                       <path d="M3 9l9-5 9 5M4 10h16M6 10v9m4-9v9m4-9v9m4-9v9M3 20h18" />
                     </svg>
                     <svg v-else viewBox="0 0 24 24" class="pass-svg-stroke">
@@ -538,107 +931,184 @@ function toggleDetail(id) {
                       <path d="M13 5v2m0 4v2m0 4v2" />
                     </svg>
                   </span>
-                  <strong class="pass-title" :title="item.title">{{ item.title }}</strong>
+                  <div class="modal-head-text">
+                    <h3 class="modal-title">{{ activeTicket.title }}</h3>
+                    <p class="modal-sub">{{ passSubText(activeTicket) }}</p>
+                  </div>
                 </div>
-                <span class="pass-date">{{ formatDateOnly(item.startAtMs, item.meta.start_time) }}</span>
+                <div class="modal-head-right">
+                  <div class="pass-date">{{ formatDateOnly(activeTicket.startAtMs, activeTicket.meta.start_time) }}</div>
+                  <span
+                    class="pass-status-tag"
+                    :class="{
+                      'is-expired': activeTicketExpired,
+                      'is-undated': !activeTicketExpired && !activeTicket.startAtMs,
+                    }"
+                  >
+                    <span class="pass-status-dot" aria-hidden="true"></span>
+                    <span>{{ formatStatusChip(activeTicket, activeTicketExpired) }}</span>
+                  </span>
+                </div>
               </div>
-              <div class="pass-head-row2">
-                <span class="pass-sub">{{ passSubText(item) }}</span>
-                <span
-                  class="pass-status-tag"
-                  :class="{
-                    'is-expired': group.expired,
-                    'is-undated': !group.expired && !item.startAtMs,
-                  }"
-                >
-                  <span class="pass-status-dot" aria-hidden="true"></span>
-                  <span>{{ group.expired ? t('ticketStatusExpired') : item.startAtMs ? t('ticketStatusUpcoming') : t('ticketStatusUndated') }}</span>
-                </span>
-              </div>
-            </div>
 
-            <div class="pass-body" @click="toggleDetail(item.id)">
-              <template v-if="item.meta.origin || item.meta.destination">
+              <div v-if="activeTicket.meta.origin || activeTicket.meta.destination" class="modal-route">
                 <div class="pass-stations-row">
-                  <span class="pass-station-name">{{ item.meta.origin || '--' }}</span>
-                  <span class="pass-station-name align-end">{{ item.meta.destination || '--' }}</span>
+                  <span class="pass-station-name">{{ activeTicket.meta.origin || '--' }}</span>
+                  <span class="pass-station-name align-end">{{ activeTicket.meta.destination || '--' }}</span>
                 </div>
-                <div class="pass-times-row">
-                  <strong class="pass-clock">{{ formatClockOnly(item.startAtMs, item.meta.start_time) }}</strong>
+                <div class="pass-times-row modal-times-row">
+                  <strong class="pass-clock modal-clock" :class="{ 'is-empty': !activeTicket.startAtMs && !activeTicket.meta.start_time }">
+                    {{ formatClockOnly(activeTicket.startAtMs, activeTicket.meta.start_time) }}
+                  </strong>
                   <div class="pass-track">
                     <span class="pass-track-dot"></span>
                     <span class="pass-track-line"></span>
-                    <span v-if="item.meta.number || item.meta.duration" class="pass-track-pill">
-                      {{ [item.meta.number, item.meta.duration].filter(Boolean).join(' · ') }}
+                    <span v-if="activeTicket.meta.duration || activeTicket.meta.number" class="pass-track-pill">
+                      {{ [activeTicket.meta.number, activeTicket.meta.duration].filter(Boolean).join(' · ') }}
                     </span>
                     <span class="pass-track-line"></span>
                     <span class="pass-track-dot"></span>
                   </div>
-                  <strong class="pass-clock">{{ (item.endAtMs || item.meta.end_time) ? formatClockOnly(item.endAtMs, item.meta.end_time) : '--:--' }}</strong>
+                  <strong class="pass-clock modal-clock" :class="{ 'is-empty': !activeTicket.endAtMs && !activeTicket.meta.end_time }">
+                    {{ (activeTicket.endAtMs || activeTicket.meta.end_time) ? formatClockOnly(activeTicket.endAtMs, activeTicket.meta.end_time) : '--:--' }}
+                  </strong>
                 </div>
-              </template>
+              </div>
 
-              <div v-else-if="item.meta.venue" class="pass-venue-row">
-                <span class="pass-venue-name">{{ item.meta.venue }}</span>
-                <span v-if="item.startAtMs || item.meta.start_time" class="pass-venue-time">
-                  {{ formatTicketTime(item.startAtMs, item.meta.start_time) }}
+              <div v-else-if="activeTicket.meta.venue" class="modal-venue-block">
+                <strong class="pass-venue-name">{{ activeTicket.meta.venue }}</strong>
+                <span v-if="activeTicket.startAtMs || activeTicket.meta.start_time" class="pass-venue-time">
+                  {{ formatTicketTime(activeTicket.startAtMs, activeTicket.meta.start_time) }}
+                </span>
+              </div>
+
+              <div class="modal-meta-grid">
+                <div class="modal-meta-cell">
+                  <small>{{ t('ticketPassengerLabel') }}</small>
+                  <strong>{{ activeTicket.meta.passenger || '--' }}</strong>
+                </div>
+                <div class="modal-meta-cell align-end">
+                  <small>{{ t('ticketSeatLabel') }}</small>
+                  <strong>{{ activeTicket.meta.seat || '--' }}</strong>
+                </div>
+                <div class="modal-meta-cell align-end">
+                  <small>{{ t('ticketCoachLabel') }}</small>
+                  <strong>{{ activeTicket.meta.coach || '--' }}</strong>
+                </div>
+              </div>
+            </div>
+
+            <!-- Zone 2: Middle Rich Ticket Ledger -->
+            <div v-if="activeTicket.extraDetails.length" class="modal-ledger">
+              <div v-for="row in activeTicket.extraDetails" :key="row.key" class="modal-ledger-row">
+                <span class="modal-ledger-label">{{ t(row.key) }}</span>
+                <span class="modal-ledger-val" :class="{ 'is-mono': row.mono }">
+                  <span>{{ row.value }}</span>
+                  <button
+                    v-if="row.copyable"
+                    type="button"
+                    class="copy-inline-btn"
+                    @click.stop="copyCode(row.key, row.value)"
+                  >
+                    {{ t(copiedField === row.key ? 'ticketCopiedBtn' : 'ticketCopyBtn') }}
+                  </button>
                 </span>
               </div>
             </div>
 
-            <div v-if="activeDetailId === item.id && item.extraDetails?.length" class="pass-extra-details">
-              <div v-for="row in item.extraDetails" :key="row.key" class="pass-extra-row">
-                <span class="pass-extra-label">{{ t(row.key) }}</span>
-                <span class="pass-extra-val">{{ row.value }}</span>
+            <!-- Zone 3: Lower Verification & QR Code Bay (Always Preserved) -->
+            <div class="modal-verification-bay">
+              <div class="modal-bay-info">
+                <span v-if="activeTicket.terminalBadge" class="pass-terminal-pill">
+                  {{ activeTicket.terminalBadge }}
+                </span>
+                <div class="modal-bay-title">{{ bayHeadline(activeTicket, activeTicketExpired) }}</div>
+                <div class="modal-bay-sub">{{ formatCountdownText(activeTicket, activeTicketExpired) }}</div>
               </div>
-            </div>
 
-            <div v-if="activeDetailId === item.id && item.meta.media_id" class="pass-media-preview">
-              <CaptureImage :media-id="item.meta.media_id" />
-            </div>
-
-            <div class="pass-foot">
-              <div class="pass-meta-strip">
-                <span v-if="item.meta.seat">
-                  {{ t('ticketSeatLabel') }} <strong>{{ item.meta.seat }}</strong>
-                </span>
-                <span v-if="item.meta.coach">
-                  <strong>{{ item.meta.coach }}</strong>
-                </span>
-                <span v-if="item.meta.gate">
-                  {{ t('ticketGateLabel') }} <strong>{{ item.meta.gate }}</strong>
-                </span>
-                <span v-if="item.meta.passenger">
-                  {{ t('ticketPassengerLabel') }} <strong>{{ item.meta.passenger }}</strong>
-                </span>
-                <span v-if="item.meta.price">
-                  <strong>{{ item.meta.price }}</strong>
-                </span>
-                <span v-if="item.meta.pickup_code">
-                  {{ t('ticketPickupCodeLabel') }} <strong>{{ item.meta.pickup_code }}</strong>
-                </span>
-              </div>
-              <div class="pass-actions-row">
+              <div class="modal-qr-col">
                 <button
-                  v-if="item.extraDetails?.length || item.meta.media_id"
+                  v-if="activeTicket.qrPayload"
                   type="button"
-                  class="mini-ghost-btn"
-                  @click="toggleDetail(item.id)"
+                  class="modal-qr-frame is-active"
+                  :aria-label="t('ticketQrTapZoom')"
+                  @click="qrZoomOpen = true"
                 >
-                  {{ t(activeDetailId === item.id ? 'ticketCloseBtn' : 'ticketExpandBtn') }}
+                  <canvas ref="modalQrCanvas" class="modal-qr-canvas" />
                 </button>
-                <button type="button" class="mini-ghost-btn" @click="openEditForm(item)">
-                  {{ t('ticketEditBtn') }}
+                <button
+                  v-else
+                  type="button"
+                  class="modal-qr-frame is-placeholder"
+                  @click="openEditForm(activeTicket)"
+                >
+                  <svg class="modal-qr-empty-svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="3" width="7" height="7" rx="1" />
+                    <rect x="14" y="3" width="7" height="7" rx="1" />
+                    <rect x="3" y="14" width="7" height="7" rx="1" />
+                    <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z" />
+                  </svg>
+                  <span class="modal-qr-empty-cta">{{ t('ticketQrEmptyAction') }}</span>
                 </button>
-                <button type="button" class="mini-ghost-btn" @click="emit('delete-ticket', item)">
-                  {{ t('ticketDeleteBtn') }}
-                </button>
+                <span class="modal-qr-caption">
+                  {{ t(activeTicket.qrPayload ? 'ticketQrTapZoom' : 'ticketQrEmptyHint') }}
+                </span>
               </div>
             </div>
-          </article>
+
+            <div v-if="activeTicket.meta.media_id" class="modal-photo-section">
+              <span class="modal-photo-label">{{ t('ticketOriginalPhotoLabel') }}</span>
+              <CaptureImage :media-id="activeTicket.meta.media_id" />
+            </div>
+
+            <div class="modal-footer-actions">
+              <button type="button" class="mini-ghost-btn" @click="openEditForm(activeTicket)">
+                {{ t('ticketEditBtn') }}
+              </button>
+              <button
+                type="button"
+                class="mini-ghost-btn danger-ghost-btn"
+                @click="handleDeleteFromModal(activeTicket)"
+              >
+                {{ t('ticketDeleteBtn') }}
+              </button>
+            </div>
+          </div>
+
+          <button type="button" class="modal-close-pill" @click="closePassModal">
+            {{ t('ticketModalCloseBtn') }}
+          </button>
         </div>
-      </section>
-    </div>
+      </div>
+
+      <!-- Fullscreen Scannable QR Zoom Lightbox -->
+      <div
+        v-if="qrZoomOpen && activeTicket?.qrPayload"
+        class="pass-modal-backdrop qr-zoom-backdrop"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="t('ticketQrModalTitle')"
+        @click.self="qrZoomOpen = false"
+      >
+        <div class="qr-zoom-card">
+          <div class="qr-zoom-title">{{ activeTicket.title }}</div>
+          <canvas ref="zoomQrCanvas" class="qr-zoom-canvas" />
+          <div class="qr-zoom-code">
+            <span>{{ activeTicket.qrPayload }}</span>
+            <button
+              type="button"
+              class="copy-inline-btn"
+              @click="copyCode('zoom', activeTicket.qrPayload)"
+            >
+              {{ t(copiedField === 'zoom' ? 'ticketCopiedBtn' : 'ticketCopyBtn') }}
+            </button>
+          </div>
+          <button type="button" class="modal-close-pill" @click="qrZoomOpen = false">
+            {{ t('scheduleClose') }}
+          </button>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -646,15 +1116,45 @@ function toggleDetail(id) {
 .ticket-wallet-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 .ticket-wallet-toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   padding: 10px 14px;
+}
+.toolbar-primary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.layout-switch-group {
+  display: inline-flex;
+  background: var(--bg-secondary);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 2px;
+  gap: 2px;
+}
+.layout-switch-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.layout-switch-btn.active {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow);
 }
 .ticket-manual-form {
   display: flex;
@@ -675,65 +1175,115 @@ function toggleDetail(id) {
 .ticket-groups-container {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 .ticket-group-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .ticket-group-header {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.85rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
 }
+
+/* ── Desktop Grid & Optional Apple Wallet Stack ── */
 .ticket-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 14px;
 }
+.ticket-cards-grid.is-stack-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  max-width: 420px;
+}
+.ticket-cards-grid.is-stack-mode > .boarding-pass-card:not(:first-child) {
+  margin-top: -138px;
+}
+.ticket-cards-grid.is-stack-mode > .boarding-pass-card:hover {
+  transform: translateY(-6px);
+  z-index: 40 !important;
+}
+
+/* Mobile automatically adopts the 82px-step Apple Wallet stacked deck */
+@media (max-width: 680px) {
+  .layout-switch-group {
+    display: none;
+  }
+  .ticket-cards-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+  .ticket-cards-grid > .boarding-pass-card:not(:first-child) {
+    margin-top: -138px;
+  }
+  .ticket-cards-grid > .boarding-pass-card:active,
+  .ticket-cards-grid > .boarding-pass-card:hover {
+    transform: translateY(-4px);
+    z-index: 40 !important;
+  }
+}
+
+/* ── Segmented Boarding Pass Card (Zero Button Noise) ── */
 .boarding-pass-card {
+  position: relative;
+  width: 100%;
   display: flex;
   flex-direction: column;
   padding: 0;
-  border-radius: 14px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  border-radius: 16px;
   background: var(--bg-primary);
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
   overflow: hidden;
+  cursor: pointer;
   transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
 }
 .boarding-pass-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
+  border-color: color-mix(in srgb, var(--text-primary) 20%, transparent);
   box-shadow: var(--shadow-lg);
 }
-.boarding-pass-card.expired .pass-head,
-.boarding-pass-card.expired .pass-body,
-.boarding-pass-card.expired .pass-meta-strip {
-  opacity: 0.56;
-  filter: grayscale(0.85);
+.boarding-pass-card:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+.boarding-pass-card.expired .pass-upper,
+.boarding-pass-card.expired .pass-bay {
+  opacity: 0.5;
+  filter: grayscale(0.88);
   transition: opacity 0.15s ease, filter 0.15s ease;
 }
-.boarding-pass-card.expired:hover .pass-head,
-.boarding-pass-card.expired:hover .pass-body,
-.boarding-pass-card.expired:hover .pass-meta-strip {
-  opacity: 0.85;
-  filter: grayscale(0.3);
+.boarding-pass-card.expired:hover .pass-upper,
+.boarding-pass-card.expired:hover .pass-bay {
+  opacity: 0.82;
+  filter: grayscale(0.35);
 }
 .boarding-pass-card.expired .pass-icon-badge {
   background: var(--bg-secondary);
   color: var(--text-tertiary);
 }
+.pass-upper {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+}
 .pass-head {
-  padding: 12px 14px 10px;
+  padding: 12px 15px 10px;
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-height: 70px;
   border-bottom: 1px solid var(--line);
-  background: var(--bg-primary);
-  cursor: pointer;
 }
 .pass-head-row1 {
   display: flex;
@@ -758,8 +1308,13 @@ function toggleDetail(id) {
   background: var(--bg-secondary);
   color: var(--text-secondary);
 }
+.pass-icon-badge.modal-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
 .pass-icon-badge.flight {
-  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-primary));
+  background: var(--accent-soft);
   color: var(--accent-primary);
 }
 .pass-icon-badge.train {
@@ -767,7 +1322,7 @@ function toggleDetail(id) {
   color: var(--success-text);
 }
 .pass-icon-badge.movie {
-  background: color-mix(in srgb, var(--orb-core-magenta) 12%, var(--bg-primary));
+  background: color-mix(in srgb, var(--orb-core-magenta) 13%, var(--bg-primary));
   color: var(--orb-core-magenta);
 }
 .pass-icon-badge.exhibition,
@@ -778,6 +1333,10 @@ function toggleDetail(id) {
 .pass-icon-badge svg {
   width: 17px;
   height: 17px;
+}
+.pass-icon-badge.modal-badge svg {
+  width: 20px;
+  height: 20px;
 }
 .pass-svg-fill {
   fill: currentColor;
@@ -791,7 +1350,7 @@ function toggleDetail(id) {
   stroke-linejoin: round;
 }
 .pass-title {
-  font-size: 0.92rem;
+  font-size: var(--text-base);
   font-weight: 700;
   color: var(--text-primary);
   white-space: nowrap;
@@ -800,9 +1359,10 @@ function toggleDetail(id) {
   min-width: 0;
 }
 .pass-date {
-  font-size: 0.78rem;
+  font-size: var(--text-xs);
   font-weight: 700;
   color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex: none;
 }
@@ -814,7 +1374,7 @@ function toggleDetail(id) {
   padding-left: 42px;
 }
 .pass-sub {
-  font-size: 0.74rem;
+  font-size: var(--text-xs);
   font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -826,7 +1386,7 @@ function toggleDetail(id) {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 0.72rem;
+  font-size: var(--text-2xs);
   font-weight: 700;
   color: var(--success-text);
   white-space: nowrap;
@@ -852,15 +1412,13 @@ function toggleDetail(id) {
   background: var(--text-tertiary);
 }
 .pass-body {
-  padding: 14px 16px 12px;
-  background: var(--bg-primary);
-  cursor: pointer;
+  padding: 14px 16px 13px;
 }
 .pass-stations-row {
   display: flex;
   justify-content: space-between;
   gap: 12px;
-  font-size: 0.78rem;
+  font-size: var(--text-xs);
   color: var(--text-secondary);
 }
 .pass-station-name {
@@ -880,13 +1438,16 @@ function toggleDetail(id) {
   margin-top: 4px;
 }
 .pass-clock {
-  font-size: 1.45rem;
-  font-weight: 800;
-  line-height: 1.1;
-  letter-spacing: -0.02em;
+  font-size: 1.55rem;
+  font-weight: 750;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   white-space: nowrap;
+}
+.pass-clock.is-empty {
+  color: var(--text-tertiary);
 }
 .pass-track {
   display: flex;
@@ -912,8 +1473,8 @@ function toggleDetail(id) {
   border-radius: var(--radius-pill);
   background: var(--bg-secondary);
   color: var(--text-secondary);
-  font-size: 0.72rem;
-  font-weight: 700;
+  font-size: var(--text-2xs);
+  font-weight: 600;
   white-space: nowrap;
 }
 .pass-venue-row {
@@ -921,68 +1482,397 @@ function toggleDetail(id) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  font-size: 0.86rem;
+  font-size: var(--text-base);
   color: var(--text-primary);
 }
 .pass-venue-name {
   font-weight: 700;
 }
 .pass-venue-time {
-  font-size: 0.78rem;
+  font-size: var(--text-xs);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.pass-extra-details {
-  padding: 10px 16px;
+
+/* ── Lower Boarding Bay on Card Face ── */
+.pass-bay {
+  background: var(--bg-secondary);
   border-top: 1px solid var(--line);
-  background: var(--bg-secondary);
+  padding: 10px 15px;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.pass-extra-row {
-  display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  align-items: baseline;
-  font-size: 0.78rem;
-  line-height: 1.5;
-}
-.pass-extra-label {
-  color: var(--text-tertiary);
-  white-space: nowrap;
-}
-.pass-extra-val {
-  color: var(--text-primary);
-  word-break: break-word;
-}
-.pass-media-preview {
-  padding: 0 14px 12px;
-  background: var(--bg-primary);
-}
-.pass-foot {
-  background: var(--bg-secondary);
-  border-top: 1px dashed var(--line);
-  padding: 10px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 .pass-meta-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  font-size: 0.78rem;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(--text-xs);
   color: var(--text-secondary);
+  min-width: 0;
 }
 .pass-meta-strip strong {
   color: var(--text-primary);
-  font-weight: 700;
+  font-weight: 600;
 }
-.pass-actions-row {
+.pass-terminal-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.pass-bay-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  flex: none;
+}
+.pass-qr-mini-icon {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ── Boarding Pass Detail Modal ── */
+.pass-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: color-mix(in srgb, var(--bg-root) 66%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow-y: auto;
+}
+.qr-zoom-backdrop {
+  z-index: 105;
+}
+.pass-modal-shell {
+  width: min(410px, 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin: auto;
+}
+.pass-modal-card {
+  width: 100%;
+  border-radius: 18px;
+  background: var(--bg-primary);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.modal-upper {
+  padding: 18px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.modal-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+.modal-head-text {
+  min-width: 0;
+}
+.modal-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+.modal-sub {
+  margin: 2px 0 0;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.modal-head-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex: none;
+}
+.modal-route {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.modal-times-row {
+  margin-top: 2px;
+}
+.modal-clock {
+  font-size: 1.85rem;
+}
+.modal-venue-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.modal-meta-grid {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1fr;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.modal-meta-cell small {
+  display: block;
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+.modal-meta-cell strong {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--text-base);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.modal-meta-cell.align-end {
+  text-align: right;
+}
+
+/* Middle Ticket Ledger */
+.modal-ledger {
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.modal-ledger-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+  font-size: var(--text-xs);
+  line-height: 1.45;
+}
+.modal-ledger-label {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.modal-ledger-val {
+  color: var(--text-primary);
+  word-break: break-word;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.modal-ledger-val.is-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.copy-inline-btn {
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  padding: 1px 7px;
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+.copy-inline-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+/* Lower Verification & QR Code Bay */
+.modal-verification-bay {
+  padding: 16px 20px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.modal-bay-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.modal-bay-title {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.modal-bay-sub {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+.modal-qr-col {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.modal-qr-frame {
+  width: 92px;
+  height: 92px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+.modal-qr-frame:hover {
+  transform: scale(1.03);
+  border-color: var(--accent-primary);
+}
+.modal-qr-frame.is-placeholder {
+  border-style: dashed;
+  color: var(--text-tertiary);
+}
+.modal-qr-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+}
+.modal-qr-empty-svg {
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.modal-qr-empty-cta {
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+.modal-qr-caption {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+.modal-photo-section {
+  padding: 12px 20px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.modal-photo-label {
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.modal-footer-actions {
+  padding: 10px 20px 14px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--line);
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+.danger-ghost-btn {
+  color: var(--error-text);
+  border-color: color-mix(in srgb, var(--color-error) 35%, var(--line));
+  background: var(--error-soft);
+}
+.modal-close-pill {
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  border-radius: var(--radius-pill);
+  padding: 8px 24px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  box-shadow: var(--shadow-lg);
+  cursor: pointer;
+}
+.modal-close-pill:hover {
+  background: var(--bg-tertiary);
+}
+
+/* Fullscreen QR Zoom Lightbox */
+.qr-zoom-card {
+  width: min(340px, 100%);
+  padding: 20px;
+  border-radius: 18px;
+  background: var(--bg-primary);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.qr-zoom-title {
+  font-size: var(--text-base);
+  font-weight: 700;
+  color: var(--text-primary);
+  text-align: center;
+}
+.qr-zoom-canvas {
+  display: block;
+  width: min(260px, 100%);
+  height: auto;
+  border-radius: 12px;
+}
+.qr-zoom-code {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--text-primary);
+  word-break: break-all;
 }
 </style>
