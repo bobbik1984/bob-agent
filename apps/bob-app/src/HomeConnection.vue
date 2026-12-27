@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n';
 import {readingCache,connectionPrefix} from './reading-cache.mjs';
 import { kernelBridge, flushActiveRemoteHomeOutbox } from './native-bridge.mjs';
 import { listRemoteHomeOutbox, subscribeRemoteHomeOutbox } from './remote-home-outbox.mjs';
-import { isBobNodeRuntime } from './http-bridge.mjs';
+import { BOB_PREFILL_PAIR_KEY, BOB_PREFILL_SETUP_KEY, isBobNodeRuntime } from './http-bridge.mjs';
 import PairingQr from './PairingQr.vue';
 import ManualPairing from './ManualPairing.vue';
 import QrScanModal from './components/QrScanModal.vue';
@@ -409,6 +409,16 @@ onMounted(async () => {
     outboxItems.value = items;
   });
   await loadConnections();
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.sessionStorage &&
+      (window.sessionStorage.getItem(BOB_PREFILL_PAIR_KEY) ||
+        window.sessionStorage.getItem(BOB_PREFILL_SETUP_KEY))
+    ) {
+      addNode.value = true;
+    }
+  } catch {}
   try {
     const caps = await kernelBridge.pairingCapabilities();
     capabilities.value = caps;

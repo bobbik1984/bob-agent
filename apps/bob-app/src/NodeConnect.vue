@@ -5,6 +5,7 @@ import { kernelBridge } from './native-bridge.mjs';
 import PairingQr from './PairingQr.vue';
 import QrScanModal from './components/QrScanModal.vue';
 import { extractPairingCode } from './qr-image-decoder.mjs';
+import { consumeStoredOnboardingPrefill } from './http-bridge.mjs';
 import { nodeAddress } from './node-connection.mjs';
 
 const { t } = useI18n();
@@ -26,6 +27,14 @@ const connected = ref(false);
 
 onMounted(async () => {
   capabilities.value = await kernelBridge.pairingCapabilities().catch(() => null);
+  const prefill = consumeStoredOnboardingPrefill();
+  if (prefill.pairUri) {
+    mode.value = 'qr';
+    void connectByQr(prefill.pairUri);
+  } else if (prefill.setupCode) {
+    pairingCode.value = prefill.setupCode;
+    authChoice.value = 'pairing_code';
+  }
 });
 
 function clearSecrets() {

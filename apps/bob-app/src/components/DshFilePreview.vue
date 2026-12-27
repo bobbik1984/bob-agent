@@ -15,6 +15,17 @@ function quoteForFeedback() {
   emit('quote', { path, name });
 }
 const {t} = useI18n();
+const bobAppShell = inject('bobAppShell', null);
+
+function sendHtmlToReviewGuard() {
+  if (!text.value) return;
+  const name = props.address?.path?.split?.(/[\\/]/)?.pop?.() || 'candidate.html';
+  bobAppShell?.openHtmlDeliveryReview?.({
+    candidateHtml: text.value,
+    candidateName: name,
+  });
+  closeAll();
+}
 
 provide('dshOpenFile', null);
 const getFile = inject('dshPreviewGet', a => kernelBridge.dshPreview(a.connectionId, a.sessionId, a.path, null, a.messageSequence));
@@ -248,6 +259,7 @@ async function downloadOriginal() {
   <div v-if="file?.extension === 'html' && !error" class="dsh-inspector-toolbar" role="toolbar" aria-label="Viewport toolbar">
     <div class="toolbar-group">
       <button type="button" class="toolbar-btn" :class="{active: viewportMode === 'responsive'}" @click="viewportMode = 'responsive'">{{ t('viewportResponsive') }}</button>
+      <button v-if="text && bobAppShell?.openHtmlDeliveryReview" type="button" class="toolbar-btn" @click="sendHtmlToReviewGuard">{{ t('htmlGuardSendToReviewBtn') }}</button>
       <button type="button" class="toolbar-btn" :class="{active: viewportMode === 'mobile_720'}" @click="viewportMode = 'mobile_720'">720p 手机</button>
       <button type="button" class="toolbar-btn" :class="{active: viewportMode === 'mobile_1080'}" @click="viewportMode = 'mobile_1080'">1080p 手机</button>
       <button type="button" class="toolbar-btn" :class="{active: viewportMode === 'tablet'}" @click="viewportMode = 'tablet'">{{ t('viewportTablet') }}</button>

@@ -6,9 +6,12 @@ import { kernelBridge } from '../native-bridge.mjs';
 const props = defineProps({
   projectId: { type: String, default: 'demo-qian-studio' },
   taskId: { type: String, default: 'task-open-day' },
+  initialCandidateHtml: { type: String, default: '' },
+  initialCandidateName: { type: String, default: '' },
 });
 const emit = defineEmits(['close']);
 const { t } = useI18n();
+const mobilePreviewTab = ref('cand'); // 'cand' | 'prev' on narrow viewports
 
 const activeProjectId = ref(props.projectId || 'demo-qian-studio');
 const activeTaskId = ref(props.taskId || 'task-open-day');
@@ -308,9 +311,18 @@ watch(
   },
 );
 
-onMounted(() => {
-  loadSampleScenario('regression');
-  void refreshRules();
+onMounted(async () => {
+  await refreshRules();
+  if (props.initialCandidateHtml && props.initialCandidateHtml.trim()) {
+    candidateHtml.value = props.initialCandidateHtml;
+    previousHtml.value = '';
+    expectedVersionId.value = 'V2';
+    latestVersionId.value = 'V2';
+    mobilePreviewTab.value = 'cand';
+    void runVerify();
+  } else {
+    loadSampleScenario('regression');
+  }
 });
 </script>
 
@@ -408,9 +420,31 @@ onMounted(() => {
 
         <p v-if="errorMessage" class="html-guard-error" role="alert">{{ errorMessage }}</p>
 
-        <!-- Visual Side-by-Side Sandboxed Preview -->
-        <section class="html-guard-preview-grid">
-          <div class="html-guard-pane">
+        <!-- Visual Side-by-Side Sandboxed Preview (Tabbed on Mobile <= 760px) -->
+        <div class="html-guard-mobile-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            class="mini-ghost-btn"
+            :class="{ active: mobilePreviewTab === 'cand' }"
+            :aria-selected="mobilePreviewTab === 'cand'"
+            @click="mobilePreviewTab = 'cand'"
+          >
+            {{ t('htmlGuardCandHtmlLabel') }}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mini-ghost-btn"
+            :class="{ active: mobilePreviewTab === 'prev' }"
+            :aria-selected="mobilePreviewTab === 'prev'"
+            @click="mobilePreviewTab = 'prev'"
+          >
+            {{ t('htmlGuardPrevHtmlLabel') }}
+          </button>
+        </div>
+        <section class="html-guard-preview-grid" :data-mobile-tab="mobilePreviewTab">
+          <div class="html-guard-pane pane-prev">
             <div class="pane-head">
               <span>{{ t('htmlGuardPrevHtmlLabel') }}</span>
               <input type="file" accept=".html,.htm" @change="handleFileUpload($event, 'prev')" />
@@ -418,9 +452,9 @@ onMounted(() => {
             <iframe class="html-guard-frame" sandbox="" :srcdoc="previousHtml" :title="t('htmlGuardPrevHtmlLabel')" />
             <textarea v-model="previousHtml" rows="3" class="html-guard-code" :placeholder="t('htmlGuardPastePrevPlaceholder')" />
           </div>
-          <div class="html-guard-pane">
+          <div class="html-guard-pane pane-cand">
             <div class="pane-head">
-              <span>{{ t('htmlGuardCandHtmlLabel') }}</span>
+              <span>{{ props.initialCandidateName ? `${t('htmlGuardCandHtmlLabel')} · ${props.initialCandidateName}` : t('htmlGuardCandHtmlLabel') }}</span>
               <input type="file" accept=".html,.htm" @change="handleFileUpload($event, 'cand')" />
             </div>
             <iframe class="html-guard-frame" sandbox="" :srcdoc="candidateHtml" :title="t('htmlGuardCandHtmlLabel')" />
@@ -551,5 +585,6 @@ onMounted(() => {
 .rule-draft-grid{margin-top:8px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .rule-promote-check{display:flex;align-items:center;gap:6px;font-size:var(--text-xs);color:var(--text-primary)}
 .rule-export-pre{margin:0;padding:10px;max-height:180px;overflow:auto;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:var(--text-2xs);white-space:pre-wrap}
-@media(max-width:760px){.html-guard-preview-grid,.html-guard-extra-row,.rule-draft-grid{grid-template-columns:1fr}}
+.html-guard-mobile-tabs{display:none;gap:6px}
+@media(max-width:760px){.html-guard-mobile-tabs{display:flex}.html-guard-preview-grid,.html-guard-extra-row,.rule-draft-grid{grid-template-columns:1fr}.html-guard-preview-grid[data-mobile-tab="cand"] .pane-prev,.html-guard-preview-grid[data-mobile-tab="prev"] .pane-cand{display:none}}
 </style>

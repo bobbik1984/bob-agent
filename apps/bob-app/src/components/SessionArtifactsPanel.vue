@@ -8,7 +8,14 @@ const props = defineProps({
   open: { type: Boolean, default: false },
 });
 
-const emit = defineEmits(['close', 'preview-file', 'jump-message', 'quote-file']);
+const emit = defineEmits(['close', 'preview-file', 'jump-message', 'quote-file', 'review-html']);
+
+function isHtmlArtifact(item) {
+  if (!item || item.kind !== 'file') return false;
+  const ext = String(item.ext || '').toLowerCase();
+  if (ext === 'html' || ext === 'htm') return true;
+  return /\.html?$/i.test(String(item.path || item.name || ''));
+}
 const { t } = useI18n();
 const activeTab = ref('all');
 
@@ -174,6 +181,19 @@ function onOpenArtifact(item) {
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
           </a>
+          <button
+            v-if="isHtmlArtifact(item)"
+            type="button"
+            class="artifact-act-btn"
+            :title="t('htmlGuardSendToReviewBtn')"
+            :aria-label="t('htmlGuardSendToReviewBtn')"
+            @click.stop="$emit('review-html', { path: item.path, name: item.name, messageSequence: item.messageSequence })"
+          >
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 11l3 3L22 4" />
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+            </svg>
+          </button>
           <button
             v-if="item.kind === 'file'"
             type="button"

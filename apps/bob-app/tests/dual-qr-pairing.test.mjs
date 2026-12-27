@@ -5,6 +5,7 @@ import {
   BOB_PREFILL_PAIR_KEY,
   BOB_PREFILL_SETUP_KEY,
   consumeOnboardingHashFromLocation,
+  consumeStoredOnboardingPrefill,
 } from '../src/http-bridge.mjs';
 
 test('extractPairingCode accepts both legacy bob://pair and dual web https://.../#pair URLs', () => {
@@ -45,6 +46,7 @@ test('parseOnboardingHash and consumeOnboardingHashFromLocation stash & scrub se
     sessionStorage: {
       setItem: (k, v) => stored.set(k, v),
       getItem: k => stored.get(k) ?? null,
+      removeItem: k => stored.delete(k),
     },
     history: {
       replaceState: (_state, _title, url) => {
@@ -65,4 +67,10 @@ test('parseOnboardingHash and consumeOnboardingHashFromLocation stash & scrub se
     stored.get(BOB_PREFILL_PAIR_KEY),
     'https://demo.trycloudflare.com/#pair=p=qr2&c=xyz',
   );
+
+  const consumed = consumeStoredOnboardingPrefill(fakeWin);
+  assert.equal(consumed.setupCode, '123456');
+  assert.equal(consumed.pairUri, 'https://demo.trycloudflare.com/#pair=p=qr2&c=xyz');
+  assert.equal(stored.get(BOB_PREFILL_SETUP_KEY), undefined);
+  assert.equal(stored.get(BOB_PREFILL_PAIR_KEY), undefined);
 });

@@ -41,6 +41,20 @@ export function consumeOnboardingHashFromLocation(win = globalThis.window) {
   return { setupCode, pairUri };
 }
 
+export function consumeStoredOnboardingPrefill(win = globalThis.window) {
+  let setupCode = '';
+  let pairUri = '';
+  try {
+    if (win?.sessionStorage) {
+      setupCode = String(win.sessionStorage.getItem(BOB_PREFILL_SETUP_KEY) || '').trim();
+      pairUri = String(win.sessionStorage.getItem(BOB_PREFILL_PAIR_KEY) || '').trim();
+      if (setupCode) win.sessionStorage.removeItem(BOB_PREFILL_SETUP_KEY);
+      if (pairUri) win.sessionStorage.removeItem(BOB_PREFILL_PAIR_KEY);
+    }
+  } catch {}
+  return { setupCode, pairUri };
+}
+
 export function isBobNodeRuntime() {
   if (typeof globalThis.window === 'undefined') return false;
   return Boolean(

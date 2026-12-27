@@ -51,7 +51,22 @@ const emit = defineEmits([
 ]);
 
 const { t } = useI18n();
-const activeSubtab = ref('timeline'); // 'timeline' | 'todo' | 'cron'
+const SCHEDULE_SUBTAB_KEY = 'bob_schedule_subtab';
+function loadInitialSubtab() {
+  try {
+    const saved = globalThis.localStorage?.getItem(SCHEDULE_SUBTAB_KEY);
+    if (saved === 'timeline' || saved === 'todo' || saved === 'cron') return saved;
+  } catch {}
+  return 'todo';
+}
+const activeSubtab = ref(loadInitialSubtab()); // 'timeline' | 'todo' | 'cron'
+watch(activeSubtab, next => {
+  try {
+    globalThis.localStorage?.setItem(SCHEDULE_SUBTAB_KEY, next);
+  } catch {}
+});
+const todoSearchQuery = ref('');
+const todoSourceFilter = ref('__all__'); // '__all__' | '__personal__' | 'ext:<label>'
 const showCreateForm = ref(false);
 const editor = ref(null), editingItem = ref(null), saving = ref(false), saveError = ref('');
 let returnFocus = null;
@@ -151,13 +166,59 @@ const todoItems = computed(() =>
   (props.schedules || []).filter(item => item.kind !== 'event'),
 );
 
-const filteredTodoItems = computed(() => {
-  const list = todoItems.value;
-  if (selectedProjectFilter.value === '__all__') return list;
-  if (selectedProjectFilter.value === '__unassigned__') {
-    return list.filter(item => !item.project_id);
+const activePersonalTodoCount = computed(() =>
+  activeTodoItems.value.filter(i => !isExternalTodo(i)).length,
+);
+
+const activeExternalSources = computed(() => {
+  const counts = new Map();
+  for (const item of activeTodoItems.value) {
+    if (!isExternalTodo(item)) continue;
+    const label = String(item.source_label || item.project_id || 'External').trim();
+    counts.set(label, (counts.get(label) || 0) + 1);
   }
-  return list.filter(item => item.project_id === selectedProjectFilter.value);
+  return Array.from(counts.entries()).map(([label, count]) => ({
+    key: `ext:${label}`,
+    label,
+    count,
+  }));
+});
+
+const filteredTodoItems = computed(() => {
+  let list = todoItems.value;
+  if (todoSourceFilter.value === '__personal__') {
+    list = list.filter(item => !isExternalTodo(item));
+  } else if (todoSourceFilter.value.startsWith('ext:')) {
+    const wantLabel = todoSourceFilter.value.slice(4);
+    list = list.filter(
+      item =>
+        isExternalTodo(item) &&
+        String(item.source_label || item.project_id || 'External').trim() === wantLabel,
+    );
+  }
+  if (selectedProjectFilter.value === '__unassigned__') {
+    list = list.filter(item => !item.project_id);
+  } else if (selectedProjectFilter.value !== '__all__') {
+    list = list.filter(item => item.project_id === selectedProjectFilter.value);
+  }
+  const q = todoSearchQuery.value.trim().toLowerCase();
+  if (q) {
+    list = list.filter(item => {
+      const hay = [
+        item.title,
+        item.notes,
+        item.project_id,
+        item.source_label,
+        item.location,
+        item.counterparty,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }
+  return list;
 });
 
 const todoDisplaySections = computed(() => todoPrioritySections(filteredTodoItems.value));
@@ -902,6 +963,55 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
 
       <!-- SUBTAB 2: HIGH-READABILITY PRIORITY TODO LIST -->
       <template v-else-if="activeSubtab === 'todo'">
+        <div class="todo-toolbar-compact">
+          <div class="todo-search-wrap">
+            <input
+              v-model="todoSearchQuery"
+              type="search"
+              class="todo-search-input"
+              :placeholder="t('todoSearchPlaceholder')"
+              :aria-label="t('todoSearchPlaceholder')"
+            />
+            <button
+              v-if="todoSearchQuery"
+              type="button"
+              class="todo-search-clear"
+              :aria-label="t('close')"
+              @click="todoSearchQuery = ''"
+            >
+              ×
+            </button>
+          </div>
+          <div v-if="activeExternalSources.length > 0" class="todo-source-pills" role="tablist">
+            <button
+              type="button"
+              class="node-status-chip"
+              :class="{ active: todoSourceFilter === '__all__' }"
+              @click="todoSourceFilter = '__all__'"
+            >
+              {{ t('todoFilterAll') }} ({{ activeTodoItems.length }})
+            </button>
+            <button
+              type="button"
+              class="node-status-chip"
+              :class="{ active: todoSourceFilter === '__personal__' }"
+              @click="todoSourceFilter = '__personal__'"
+            >
+              {{ t('todoSourceDaily') }} ({{ activePersonalTodoCount }})
+            </button>
+            <button
+              v-for="src in activeExternalSources"
+              :key="src.key"
+              type="button"
+              class="node-status-chip"
+              :class="{ active: todoSourceFilter === src.key }"
+              @click="todoSourceFilter = src.key"
+            >
+              {{ src.label }} ({{ src.count }})
+            </button>
+          </div>
+        </div>
+
         <div v-if="(activeProjectsWithTodos.length + (unassignedTodoCount > 0 ? 1 : 0)) > 1" class="todo-project-filter-bar">
           <button
             type="button"

@@ -1566,6 +1566,44 @@ function onQuoteToPrompt({path, name}){
     }
   });
 }
+async function onReviewHtmlArtifact({ path, name, messageSequence }) {
+  if (!path || !selected.value || !props.node?.id) return;
+  try {
+    const orig = await kernelBridge.dshPreview(
+      props.node.id,
+      selected.value.id,
+      path,
+      { original: true },
+      messageSequence ?? null,
+    );
+    const bytes = Uint8Array.from(atob(orig?.data || ''), c => c.charCodeAt(0));
+    const html = new TextDecoder('utf-8').decode(bytes);
+    bobAppShell?.openHtmlDeliveryReview?.({
+      candidateHtml: html,
+      candidateName: name || path.split('/').pop() || 'candidate.html',
+      projectId: selected.value.projectId || selected.value.workspace || 'demo-qian-studio',
+      taskId: selected.value.id || 'task-open-day',
+    });
+  } catch (err) {
+    error.value = String(err?.message || err || 'DSH_PREVIEW_UNAVAILABLE');
+  }
+}
+watch(
+  () => [
+    selected.value?.id || '',
+    Boolean(pendingDecision.value),
+    Boolean(dshQuestionView.value?.questions?.length),
+  ],
+  ([_sid, hasDecision, hasQuestion]) => {
+    const count = (hasDecision ? 1 : 0) + (hasQuestion ? 1 : 0);
+    bobAppShell?.setRemoteDecisionBadge?.(
+      count > 0 && selected.value && props.node
+        ? { count, node: props.node, session: selected.value }
+        : { count: 0, node: null, session: null },
+    );
+  },
+  { immediate: true },
+);
 function removeAttachment(id){
   const target=attachments.value.find(a=>a.id===id);
   if(target?.thumbUrl&&typeof URL!=='undefined'&&typeof URL.revokeObjectURL==='function'){try{URL.revokeObjectURL(target.thumbUrl);}catch{}}
@@ -2056,6 +2094,7 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
    @preview-file="({ path, messageSequence }) => openAssetPreview(path, messageSequence)"
    @jump-message="jumpToArtifactMessage"
    @quote-file="onQuoteToPrompt"
+   @review-html="onReviewHtmlArtifact"
  />
  </div>
 </template>
