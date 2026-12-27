@@ -369,7 +369,7 @@ export function useJarvisHome(ctx = {}) {
   });
 
   function cardsForMessage(message) {
-    if (!message) return [];
+    if (!message || message.role !== 'assistant') return [];
     const list = [];
     if (message.id && messageCards.value[message.id]?.length) {
       list.push(...messageCards.value[message.id]);
