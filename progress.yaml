@@ -98,3 +98,5 @@ phases:
     status: todo
   - text: '[B2] bob-node 标准 MCP 适配入口（可选供外部 AI 客户端控制 Bob 节点）'
     status: todo
+
+progress_review: {"date": "2026-12-27", "revision": "0fae0b26", "scope": "研发清单含 U1", "accept": "8 项待验", "note": "U1 A–C 与 D 离线候选已交付。桌面交互、两周试用及原清单 6 项外部或真机验证仍待完成。", "evidence": "docs/CURRENT_STAGE.md", "delivered": ["U1-A", "U1-B", "U1-C", "U1-D offline candidate"], "pending": ["desktop interaction", "two-week trial"]}
