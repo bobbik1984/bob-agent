@@ -10,6 +10,7 @@ import ActionCard from './ActionCard.vue';
 import JarvisWidgetGrid from './JarvisWidgetGrid.vue';
 import FeatureTrialBanner from './FeatureTrialBanner.vue';
 import VirtualBrowserModal from './VirtualBrowserModal.vue';
+import AiForumReviewModal from './AiForumReviewModal.vue';
 
 function isStaleWaitingConfirmation(message) {
   return message?.role === 'assistant' && String(message?.content || '').trim() === '[Waiting for confirmation]';
@@ -111,7 +112,23 @@ const {
   saveQuickLinkToKnowledge,
   dismissQuickTodoReceipt,
   setComposerDraft,
+  aiForumPlugin,
+  setAiForumPluginState,
+  kernelBridge,
+  handleWorkOpenSettingsTab,
 } = inject('bobAppShell');
+
+const aiForumModalOpen = ref(false);
+const aiForumInitialTopic = ref('');
+const aiForumEnabled = computed(() => Boolean(aiForumPlugin?.value?.installed && aiForumPlugin?.value?.enabled));
+function openAiForumModal(prefillText = '') {
+  aiForumInitialTopic.value = String(prefillText || draft?.value || '').trim();
+  aiForumModalOpen.value = true;
+}
+function handleAiForumBringBack(summaryText) {
+  if (typeof setComposerDraft === 'function') setComposerDraft(summaryText);
+  focusComposer?.();
+}
 
 const emptyHome = computed(() => !loading.value && !messages.value.length && !jarvisHome?.widgetSheetOpen?.value);
 const emptyHeight = ref(400);
@@ -400,6 +417,14 @@ async function handleUndoQuickTodo() {
               @click="copyReply(message)"
             >
               {{ t(copyState[message.id] || (message.role === 'assistant' ? 'copyReply' : 'copyMessage')) }}
+            </button>
+            <button
+              v-if="aiForumEnabled && message.content"
+              type="button"
+              class="copy-reply"
+              @click="openAiForumModal(message.content)"
+            >
+              {{ t('aiForumTriggerBtn') }}
             </button>
             <span class="message-state">{{ t(messageStatus(message)) }}</span>
           </div>
@@ -861,6 +886,15 @@ async function handleUndoQuickTodo() {
                 <path d="m6 9 6 6 6-6" />
               </svg>
             </button>
+            <button
+              v-if="isMainJarvisSession && aiForumEnabled"
+              type="button"
+              class="composer-model-pill"
+              :title="t('aiForumModalTitle')"
+              @click="openAiForumModal(draft)"
+            >
+              <span class="pill-model-name">{{ t('aiForumTriggerBtn') }}</span>
+            </button>
             <span v-if="!isMainJarvisSession || dispatchPending || saving || isMainTurnBusy" class="composer-hint-text">
               {{
                 t(
@@ -897,6 +931,16 @@ async function handleUndoQuickTodo() {
       </form>
     </main>
     <VirtualBrowserModal />
+    <AiForumReviewModal
+      :open="aiForumModalOpen"
+      :initial-topic="aiForumInitialTopic"
+      :plugin="aiForumPlugin"
+      :kernel-bridge="kernelBridge"
+      @close="aiForumModalOpen = false"
+      @bring-back="handleAiForumBringBack"
+      @plugin-updated="p => setAiForumPluginState?.(p)"
+      @open-plugin-settings="aiForumModalOpen = false; handleWorkOpenSettingsTab?.('plugins')"
+    />
 </template>
 
 <style scoped>

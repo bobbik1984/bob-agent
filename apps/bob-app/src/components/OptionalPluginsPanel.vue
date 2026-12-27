@@ -13,15 +13,12 @@ const kernelBridge = shell?.kernelBridge;
 const loading = ref(false);
 const installing = ref(false);
 const saving = ref(false);
-const running = ref(false);
 const plugins = ref([]);
 const statusMessage = ref('');
 const errorMessage = ref('');
 const customRepoUrl = ref('');
 const customApiKeyInput = ref('');
-const reviewTopic = ref('');
-const reviewLevel = ref('L2');
-const reviewResult = ref(null);
+const brainEditorOpen = ref(false);
 
 const brainDraft = reactive({
   brain_mode: 'subscription',
@@ -37,6 +34,19 @@ const brainDraft = reactive({
 const aiForum = computed(() => plugins.value.find(p => p.id === 'ai-forum') || null);
 const isEnglish = computed(() => String(locale?.value || '').startsWith('en'));
 
+const brainSummaryText = computed(() => {
+  const b = aiForum.value?.brain;
+  if (!b) return '';
+  if (b.brain_mode === 'bob_byok') {
+    const opt = (aiForum.value?.bob_byok_options || []).find(o => o.ref === b.byok_model_ref);
+    return opt ? opt.label : `${t('pluginBrainModeBobByok')} (${b.byok_model_ref || 'main'})`;
+  }
+  if (b.brain_mode === 'custom_api') {
+    return `${t('pluginBrainModeCustomApi')} · ${b.custom_model || b.custom_base_url || 'API'}`;
+  }
+  return `${t('pluginBrainModeSub')} · ${(b.subscription_cli || 'codex').toUpperCase()}`;
+});
+
 function syncDraftFromPlugin(entry) {
   if (!entry?.brain) return;
   brainDraft.brain_mode = entry.brain.brain_mode || 'subscription';
@@ -48,6 +58,7 @@ function syncDraftFromPlugin(entry) {
   brainDraft.api_budget_limit = Number(entry.brain.api_budget_limit ?? 5);
   brainDraft.api_consent_confirmed = Boolean(entry.brain.api_consent_confirmed);
   customRepoUrl.value = entry.repo_url || '';
+  shell?.setAiForumPluginState?.(entry);
 }
 
 async function refreshPlugins() {
@@ -136,6 +147,7 @@ async function handleSaveBrainConfig() {
     if (updated) {
       plugins.value = [updated];
       syncDraftFromPlugin(updated);
+      brainEditorOpen.value = false;
       statusMessage.value = t('pluginBrainSaved');
     }
   } catch (err) {
@@ -171,12 +183,12 @@ async function handleUninstallAiForum() {
   saving.value = true;
   errorMessage.value = '';
   statusMessage.value = '';
-  reviewResult.value = null;
   try {
     const updated = await kernelBridge.pluginUninstall({ pluginId: 'ai-forum' });
     if (updated) {
       plugins.value = [updated];
       syncDraftFromPlugin(updated);
+      brainEditorOpen.value = false;
       statusMessage.value = t('pluginUninstalledNotice');
     }
   } catch (err) {
@@ -186,39 +198,8 @@ async function handleUninstallAiForum() {
   }
 }
 
-const canRunReview = computed(() => {
-  if (!aiForum.value?.enabled || running.value) return false;
-  if (!reviewTopic.value.trim()) return false;
-  if (brainDraft.brain_mode !== 'subscription' && !brainDraft.api_consent_confirmed) return false;
-  return true;
-});
-
-async function handleRunAiForum() {
-  if (!canRunReview.value || typeof kernelBridge?.pluginAiForumRun !== 'function') return;
-  running.value = true;
-  errorMessage.value = '';
-  statusMessage.value = t('pluginAiForumRunning');
-  reviewResult.value = null;
-  try {
-    await handleSaveBrainConfig();
-    const res = await kernelBridge.pluginAiForumRun({
-      topic: reviewTopic.value.trim(),
-      level: reviewLevel.value,
-      brainMode: brainDraft.brain_mode,
-      subscriptionCli: brainDraft.subscription_cli,
-      approveApi: brainDraft.brain_mode === 'subscription' ? false : Boolean(brainDraft.api_consent_confirmed),
-    });
-    reviewResult.value = res;
-    statusMessage.value = t('pluginAiForumDone', {
-      calls: res?.calls_used || 1,
-      seconds: res?.elapsed_s || 0,
-    });
-  } catch (err) {
-    errorMessage.value = String(err?.message || err || 'AI_FORUM_RUN_FAILED');
-    statusMessage.value = '';
-  } finally {
-    running.value = false;
-  }
+function goUseInChat() {
+  shell?.switchPrimaryDrawer?.('chat');
 }
 
 watch(
@@ -246,7 +227,7 @@ onMounted(() => {
         <h3>{{ t('pluginsSectionTitle') }}</h3>
       </div>
       <button type="button" class="mini-ghost-btn" :disabled="loading" @click="refreshPlugins">
-        {{ t('refresh') }}
+        {{ t('pluginRefreshBtn') }}
       </button>
     </div>
     <p class="view-card-desc">{{ t('pluginsSectionDesc') }}</p>
@@ -303,20 +284,25 @@ onMounted(() => {
         </div>
       </details>
 
-      <!-- Brain Source Configuration (shown once installed) -->
-      <div v-if="aiForum.installed" class="plugin-brain-box">
-        <div class="plugin-brain-head">
-          <h4>{{ t('pluginBrainTitle') }}</h4>
-          <button
-            type="button"
-            class="mini-ghost-btn"
-            :disabled="saving || installing"
-            @click="handleUninstallAiForum"
-          >
-            {{ t('pluginUninstallBtn') }}
+      <!-- Compact Summary Row once installed -->
+      <div v-if="aiForum.installed" class="plugin-summary-row">
+        <div class="plugin-summary-left">
+          <span class="plugin-summary-label">{{ t('pluginCurrentBrainLabel') }}</span>
+          <strong class="plugin-summary-val">{{ brainSummaryText }}</strong>
+          <small v-if="aiForum.enabled" class="plugin-chat-hint">· {{ t('pluginUseInChatHint') }}</small>
+        </div>
+        <div class="plugin-summary-actions">
+          <button v-if="aiForum.enabled" type="button" class="mini-ghost-btn" @click="goUseInChat">
+            {{ t('pluginGoChatBtn') }}
+          </button>
+          <button type="button" class="mini-ghost-btn" @click="brainEditorOpen = !brainEditorOpen">
+            {{ brainEditorOpen ? t('pluginCollapseBrainBtn') : t('pluginChangeBrainBtn') }}
           </button>
         </div>
+      </div>
 
+      <!-- Collapsible Brain Config Drawer -->
+      <div v-if="aiForum.installed && brainEditorOpen" class="plugin-brain-box">
         <div class="plugin-brain-modes" role="radiogroup" :aria-label="t('pluginBrainTitle')">
           <label class="plugin-radio-card" :class="{ selected: brainDraft.brain_mode === 'subscription' }">
             <input v-model="brainDraft.brain_mode" type="radio" value="subscription" />
@@ -343,24 +329,18 @@ onMounted(() => {
           </label>
         </div>
 
-        <!-- Mode 1: Subscription CLI -->
         <div v-if="brainDraft.brain_mode === 'subscription'" class="plugin-mode-fields">
           <div class="plugin-field-grid">
             <label class="plugin-field">
               <span>{{ t('pluginSubCliLabel') }}</span>
               <select v-model="brainDraft.subscription_cli" class="plugin-input">
-                <option value="codex">Codex (ChatGPT 订阅)</option>
-                <option value="agy">Antigravity (AGY 订阅)</option>
+                <option value="codex">Codex (ChatGPT)</option>
+                <option value="agy">Antigravity (AGY)</option>
               </select>
             </label>
             <label class="plugin-field">
               <span>{{ t('pluginSubModelOptional') }}</span>
-              <input
-                v-model="brainDraft.subscription_model"
-                type="text"
-                class="plugin-input"
-                placeholder="gpt-6.3-astra / claude-opus-5-5"
-              />
+              <input v-model="brainDraft.subscription_model" type="text" class="plugin-input" placeholder="gpt-6.3-astra / claude-opus-5-5" />
             </label>
           </div>
           <p class="plugin-hint-line">
@@ -372,7 +352,6 @@ onMounted(() => {
           </p>
         </div>
 
-        <!-- Mode 2: Reuse Bob's Vaulted BYOK Provider -->
         <div v-else-if="brainDraft.brain_mode === 'bob_byok'" class="plugin-mode-fields">
           <div class="plugin-field-grid">
             <label class="plugin-field">
@@ -397,26 +376,15 @@ onMounted(() => {
           </label>
         </div>
 
-        <!-- Mode 3: Custom Dedicated API Key (Vaulted, never plaintext) -->
         <div v-else class="plugin-mode-fields">
           <div class="plugin-field-grid">
             <label class="plugin-field">
               <span>{{ t('pluginCustomBaseUrlLabel') }}</span>
-              <input
-                v-model="brainDraft.custom_base_url"
-                type="text"
-                class="plugin-input"
-                placeholder="https://api.deepseek.com/v1"
-              />
+              <input v-model="brainDraft.custom_base_url" type="text" class="plugin-input" placeholder="https://api.deepseek.com/v1" />
             </label>
             <label class="plugin-field">
               <span>{{ t('pluginCustomModelLabel') }}</span>
-              <input
-                v-model="brainDraft.custom_model"
-                type="text"
-                class="plugin-input"
-                placeholder="deepseek-chat / gpt-4.1"
-              />
+              <input v-model="brainDraft.custom_model" type="text" class="plugin-input" placeholder="deepseek-chat / gpt-4.1" />
             </label>
             <label class="plugin-field">
               <span>{{ t('pluginCustomApiKeyLabel') }}</span>
@@ -445,74 +413,13 @@ onMounted(() => {
           </label>
         </div>
 
-        <div class="plugin-actions-row">
+        <div class="plugin-footer-row">
+          <button type="button" class="plugin-uninstall-link" :disabled="saving || installing" @click="handleUninstallAiForum">
+            {{ t('pluginUninstallBtn') }}
+          </button>
           <button type="button" class="primary-action-btn" :disabled="saving" @click="handleSaveBrainConfig">
             {{ t('pluginSaveBrainBtn') }}
           </button>
-        </div>
-
-        <!-- Live Interactive AI Forum Runner -->
-        <div v-if="aiForum.enabled" class="plugin-runner-box">
-          <div class="plugin-runner-head">
-            <h4>{{ t('pluginRunnerTitle') }}</h4>
-            <div class="plugin-level-pills" role="tablist">
-              <button
-                v-for="lv in ['L1', 'L2', 'L3']"
-                :key="lv"
-                type="button"
-                class="mini-ghost-btn"
-                :class="{ active: reviewLevel === lv }"
-                @click="reviewLevel = lv"
-              >
-                {{ lv }}
-              </button>
-            </div>
-          </div>
-          <textarea
-            v-model="reviewTopic"
-            rows="3"
-            class="plugin-textarea"
-            :placeholder="t('pluginRunnerPlaceholder')"
-          />
-          <div class="plugin-actions-row">
-            <button type="button" class="primary-action-btn" :disabled="!canRunReview" @click="handleRunAiForum">
-              {{ running ? t('pluginAiForumRunning') : t('pluginRunReviewBtn', { level: reviewLevel }) }}
-            </button>
-          </div>
-
-          <div v-if="reviewResult?.summary" class="plugin-result-box">
-            <div class="plugin-result-meta">
-              <span>{{ reviewResult.brain_label }}</span>
-              <span>· {{ reviewResult.level }}</span>
-              <span>· {{ reviewResult.calls_used }} calls</span>
-              <span>· {{ reviewResult.elapsed_s }}s</span>
-              <span>· review_only</span>
-            </div>
-            <div v-if="reviewResult.summary.conclusion" class="plugin-result-item">
-              <strong>{{ t('pluginFieldConclusion') }}</strong>
-              <p>{{ reviewResult.summary.conclusion }}</p>
-            </div>
-            <div v-if="reviewResult.summary.basis" class="plugin-result-item">
-              <strong>{{ t('pluginFieldBasis') }}</strong>
-              <p>{{ reviewResult.summary.basis }}</p>
-            </div>
-            <div v-if="reviewResult.summary.objection" class="plugin-result-item">
-              <strong>{{ t('pluginFieldObjection') }}</strong>
-              <p>{{ reviewResult.summary.objection }}</p>
-            </div>
-            <div v-if="reviewResult.summary.next_action" class="plugin-result-item">
-              <strong>{{ t('pluginFieldNextAction') }}</strong>
-              <p>{{ reviewResult.summary.next_action }}</p>
-            </div>
-            <div v-if="reviewResult.summary.review" class="plugin-result-item">
-              <strong>{{ t('pluginFieldReviewCondition') }}</strong>
-              <p>{{ reviewResult.summary.review }}</p>
-            </div>
-            <details v-if="reviewResult.html" class="plugin-html-details">
-              <summary>{{ t('pluginPreviewHtmlSummary') }}</summary>
-              <iframe class="plugin-html-frame" sandbox="" :srcdoc="reviewResult.html" title="AI Forum Overview" />
-            </details>
-          </div>
         </div>
       </div>
     </div>
@@ -543,9 +450,12 @@ onMounted(() => {
 .plugin-advanced-source{margin-top:10px;font-size:var(--text-xs);color:var(--text-secondary)}
 .plugin-advanced-source summary{cursor:pointer}
 .plugin-field-row{margin-top:8px}
-.plugin-brain-box{margin-top:12px;padding-top:12px;border-top:1px solid var(--border-color);display:flex;flex-direction:column;gap:10px}
-.plugin-brain-head,.plugin-runner-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
-.plugin-brain-head h4,.plugin-runner-head h4{margin:0;font-size:var(--text-xs);color:var(--text-primary)}
+.plugin-summary-row{margin-top:10px;padding-top:10px;border-top:1px solid var(--border-color);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.plugin-summary-left{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:var(--text-xs)}
+.plugin-summary-label,.plugin-chat-hint{color:var(--text-secondary)}
+.plugin-summary-val{color:var(--text-primary)}
+.plugin-summary-actions{display:flex;align-items:center;gap:6px}
+.plugin-brain-box{margin-top:10px;padding-top:10px;border-top:1px solid var(--border-color);display:flex;flex-direction:column;gap:10px}
 .plugin-brain-modes{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 .plugin-radio-card{display:flex;align-items:flex-start;gap:7px;padding:8px 10px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);cursor:pointer;font-size:var(--text-xs)}
 .plugin-radio-card.selected{border-color:var(--accent-primary);background:color-mix(in srgb,var(--accent-primary) 8%,var(--bg-primary))}
@@ -555,19 +465,11 @@ onMounted(() => {
 .plugin-field-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .plugin-field{display:flex;flex-direction:column;gap:4px;font-size:var(--text-2xs);color:var(--text-secondary)}
 .plugin-input{height:32px;padding:0 10px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:var(--text-xs);width:100%;box-sizing:border-box}
-.plugin-textarea{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:var(--text-xs);font-family:inherit;resize:vertical}
 .plugin-hint-line{margin:0;font-size:var(--text-2xs);color:var(--text-secondary)}
 .plugin-key-status-row{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--text-secondary);font-size:var(--text-2xs)}
 .plugin-consent-check{display:flex;align-items:flex-start;gap:6px;font-size:var(--text-xs);color:var(--text-primary);cursor:pointer}
-.plugin-actions-row{display:flex;justify-content:flex-end;gap:8px}
-.plugin-runner-box{margin-top:6px;padding-top:10px;border-top:1px solid var(--border-color);display:flex;flex-direction:column;gap:8px}
-.plugin-level-pills{display:flex;gap:4px}
-.plugin-result-box{padding:10px 12px;border-radius:8px;border:1px solid var(--border-color);background:var(--bg-primary);display:flex;flex-direction:column;gap:8px}
-.plugin-result-meta{display:flex;flex-wrap:wrap;gap:6px;font-size:var(--text-2xs);color:var(--text-secondary)}
-.plugin-result-item strong{display:block;font-size:var(--text-xs);color:var(--text-primary);margin-bottom:2px}
-.plugin-result-item p{margin:0;font-size:var(--text-xs);color:var(--text-secondary);white-space:pre-wrap;line-height:1.5}
-.plugin-html-details{font-size:var(--text-xs);color:var(--text-primary)}
-.plugin-html-details summary{cursor:pointer}
-.plugin-html-frame{margin-top:8px;width:100%;height:320px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-secondary)}
+.plugin-footer-row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.plugin-uninstall-link{border:0;background:transparent;color:var(--text-tertiary);font-size:var(--text-xs);cursor:pointer;padding:2px 4px}
+.plugin-uninstall-link:hover{color:var(--color-error)}
 @media(max-width:760px){.plugin-brain-modes,.plugin-field-grid{grid-template-columns:1fr}}
 </style>

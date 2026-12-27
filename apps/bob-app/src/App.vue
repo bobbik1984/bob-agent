@@ -200,6 +200,14 @@ shell.openHtmlDeliveryReview = (d = {}) => { globalHtmlReviewDraft.value = { pro
 const remoteDecisionBadge = ref({ count: 0, node: null, session: null });
 shell.setRemoteDecisionBadge = next => { remoteDecisionBadge.value = next?.count > 0 ? next : { count: 0, node: null, session: null }; };
 const globalPendingDecisionCount = computed(() => (liveAgentPendingCount.value || 0) + (remoteDecisionBadge.value?.count || 0));
+const aiForumPlugin = ref(null);
+shell.aiForumPlugin = aiForumPlugin;
+shell.setAiForumPluginState = entry => { aiForumPlugin.value = entry || null; };
+async function refreshAiForumPluginState() {
+  if (typeof kernelBridge?.pluginsList !== 'function') return;
+  const res = await kernelBridge.pluginsList().catch(() => null);
+  aiForumPlugin.value = (res?.plugins || []).find(p => p.id === 'ai-forum') || null;
+}
 function handleOpenPendingDecision() {
   if (remoteDecisionBadge.value?.count > 0 && remoteDecisionBadge.value?.node && remoteDecisionBadge.value?.session) {
     void selectRemoteConversation({ node: remoteDecisionBadge.value.node, session: remoteDecisionBadge.value.session });
@@ -270,6 +278,7 @@ onMounted(async () => {
   const bootAfterUnlock = async () => {
     await startup();
     void jarvisHome.refreshJarvisState(sessionId.value);
+    void refreshAiForumPluginState();
     if (available) {
       deviceCapabilities.value = await kernelBridge.pairingCapabilities().catch(() => null);
     }
