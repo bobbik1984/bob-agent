@@ -27,7 +27,11 @@
 - [/] **统一决策卡闭环（Codex `requestUserInput` + Claude `AskUserQuestion` + DSH 提问）**：已完成 `crates/bob-runtime/src/agy_index_probe.py` 对 `codex app-server` `item/tool/requestUserInput` 与新建会话首轮放行的捕获与 `answers` 回传（含 `custom:` 自由补充答案及 `test_codex_user_input.py` 单测通过），并在 `DshSessions.vue` 将多选项与自定义补充收口至悬浮决策卡；剩余：在真实运行中的 Codex 远端会话里触发 `requestUserInput` 并联动手机 Web Push 实机复测。
 - [/] **`BP4-07-TP4` 工具启停策略扩展验证与单节点工具限制**：真实审批等待中途停用工具、长任务取消确认、离线节点断网恢复同步与移动端设置开关；跟踪处理 `VPS3` AGY `1.5.10` ACP 实景验证 / `DSH` 服务接线 / `VPS2` Pi 模型配置与远端无效目录错误穿透。
 - [ ] **`X1T` Claude 官方 `statusLine` `rate_limits` 真实持续显示**：等待并验收真实 `rate_limits` 回调写入持续额度菜单。
-- [/] **`BP4-01/02/03` 跨设备工作区交接与成果渲染补全**：真实跨节点文件/dirty 素材交接与跨实例关联同步；`Codex`/`Claude`/`AGY` 原会话文件链接映射与隔离网页/复杂 PDF/Office（Office 依赖暂缓）实际渲染及不可变 `ArtifactVersion` 历史快照。
+- [/] **`BP4-01/02/03` 跨设备工作区交接与成果渲染补全**：真实跨节点文件/dirty 素材交接与跨实例关联同步；`Codex`/`Claude`/`AGY` 原会话文件链接映射（已完成 `sandbox:` URI 规范化、CSV 表格预览与原生 PDF 降级渲染）与复杂 Office（依赖暂缓）实际渲染及不可变 `ArtifactVersion` 历史快照。
+- [/] **统一成果存储、冷热分层与配额水位线「打包拷走」闭环（2026-12-27，见 [ARCHITECTURE](docs/ARCHITECTURE.md)）**：
+  - `[x]` Step 1（展示层与安全预览对齐）：Google Drive 中转 `.html`/`.csv`/`.md`/`.json` 已支持沙箱隔离内联打开（`CSP: sandbox allow-scripts allow-forms allow-popups`，无 `allow-same-origin`），对话内 Google Drive 卡片视觉已与方案 B 暗色/亮色中性体系及本地图片卡统一；
+  - `[ ]` Step 2（可插拔 `storage_relay` + `rclone` 通用适配器）：将 `gdrive_relay.rs` 抽象为统一 `storage_relay`（默认 `local`，可选挂载宿主机 `rclone` remote / `gdrive-sa` / `s3-r2`）并在「设置 → 存储」提供按需开关与连通性检测；
+  - `[ ]` Step 3（双阈值水位线预警 + 零落盘流式 `.zip` 打包拷走与冷热自动回退）：落地预设配额（`85%`/`100%`）与宿主机磁盘警戒线（`>85%` / `<5 GB`）巡检、主助理方案 B 清理提醒卡、零落盘流式打包下载 + 两步确认释放、`released_local` 缩略图残影态，以及已配云盘节点的“校验远端归档 → 释放本地副本 → 点击流式回拉”冷热闭环。
 - [/] **`BP4-04/05` 主对话任务草案卡前端挂载**：在主对话 UI 补齐 Observe/Ticket 草案确认卡与低置信度（`< 0.90`）复核提示交互。
 - [ ] **主助理自然语言代建会话与设备元数据增强**：主助理自由文本直建指定设备工具会话（与侧栏表单复用同一校验）；设备标识补齐可靠友好名、硬件类型与最后观测时间，区分连接 Home 与执行节点。
 
