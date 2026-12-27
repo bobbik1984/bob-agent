@@ -49,6 +49,8 @@ const REMOTE_HOME_EXACT = new Set([
   'app_provider_key_set',
   'app_custom_model_save',
   'app_custom_model_delete',
+  'app_link_triage',
+  'app_plugins_list',
 ]);
 
 const REMOTE_HOME_PREFIXES = [
@@ -78,6 +80,8 @@ const REMOTE_HOME_PREFIXES = [
   'app_attachment_',
   'app_push_',
   'app_host_',
+  'app_html_review_',
+  'app_plugin_',
 ];
 
 function isPrivateOrLoopbackHostname(hostname) {

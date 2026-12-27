@@ -5013,6 +5013,8 @@ pub(crate) fn is_remote_home_command_allowed(command: &str) -> bool {
             | "app_provider_key_set"
             | "app_custom_model_save"
             | "app_custom_model_delete"
+            | "app_link_triage"
+            | "app_plugins_list"
     ) || cmd.starts_with("app_assistant_")
         || cmd.starts_with("app_jarvis_")
         || cmd.starts_with("app_schedule_")
@@ -5039,6 +5041,8 @@ pub(crate) fn is_remote_home_command_allowed(command: &str) -> bool {
         || cmd.starts_with("app_attachment_")
         || cmd.starts_with("app_push_")
         || cmd.starts_with("app_host_")
+        || cmd.starts_with("app_html_review_")
+        || cmd.starts_with("app_plugin_")
 }
 
 fn is_private_or_loopback_host_str(host_port: &str) -> bool {
