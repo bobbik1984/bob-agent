@@ -501,6 +501,146 @@ pub fn update_external_schedule_status(
     })))
 }
 
+pub fn list_external_source_summaries(data_dir: &Path) -> Vec<Value> {
+    load_sources(data_dir)
+        .into_iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "label": s.label,
+                "project_id": s.project_id,
+                "writable": s.upsert_url.is_some(),
+                "web_url": s.web_url,
+            })
+        })
+        .collect()
+}
+
+fn find_source_by_selector(data_dir: &Path, selector: &str) -> Result<ExternalSourceConfig, &'static str> {
+    let sources = load_sources(data_dir);
+    let q = selector.trim().to_ascii_lowercase();
+    if q.is_empty() || q == "external" {
+        let writable: Vec<ExternalSourceConfig> = sources
+            .into_iter()
+            .filter(|s| s.upsert_url.is_some())
+            .collect();
+        if writable.len() == 1 {
+            return Ok(writable.into_iter().next().unwrap());
+        }
+        return Err("EXTERNAL_TODO_SOURCE_AMBIGUOUS");
+    }
+    sources
+        .into_iter()
+        .find(|s| {
+            s.id.to_ascii_lowercase() == q
+                || s.label.to_ascii_lowercase() == q
+                || s.label.to_ascii_lowercase().contains(&q)
+                || s.project_id
+                    .as_deref()
+                    .is_some_and(|p| p.to_ascii_lowercase() == q)
+        })
+        .ok_or("EXTERNAL_TODO_SOURCE_NOT_FOUND")
+}
+
+pub fn create_external_schedule_item(
+    data_dir: &Path,
+    source_selector: &str,
+    args: &Value,
+    now_ms: i64,
+) -> Result<Value, &'static str> {
+    let source = find_source_by_selector(data_dir, source_selector)?;
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("MISSING_TITLE")?;
+
+    let mut payload = serde_json::Map::new();
+    payload.insert("title".to_owned(), json!(title));
+    let zh_status = args
+        .get("status")
+        .and_then(Value::as_str)
+        .and_then(to_external_status)
+        .unwrap_or("待处理");
+    payload.insert("status".to_owned(), json!(zh_status));
+    let priority = args
+        .get("priority")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_uppercase())
+        .unwrap_or_else(|| "P2".to_owned());
+    payload.insert("priority".to_owned(), json!(priority));
+    if let Some(loc) = args
+        .get("location")
+        .or_else(|| args.get("floor"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload.insert("floor".to_owned(), json!(loc));
+    }
+    if let Some(cp) = args
+        .get("counterparty")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload.insert("counterparty".to_owned(), json!(cp));
+    }
+    if let Some(notes) = args
+        .get("notes")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        payload.insert("next_action".to_owned(), json!(notes));
+    }
+    if let Some(raw_due) = args
+        .get("due_time")
+        .or_else(|| args.get("due_date"))
+        .or_else(|| args.get("end_time"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let date_part: String = raw_due.chars().take(10).collect();
+        if let Some(clean) = normalize_due_date(&date_part) {
+            payload.insert("due_date".to_owned(), json!(clean));
+        }
+    }
+    payload.insert("agent_id".to_owned(), json!("bob-online"));
+    payload.insert("reason".to_owned(), json!("Created from Bob Main Assistant"));
+
+    let body = post_upsert(data_dir, &source, Value::Object(payload))?;
+    if let Some(raw_item) = body.get("item") {
+        if let Some(mut mapped) = map_external_item(&source, raw_item) {
+            if let Some(obj) = mapped.as_object_mut() {
+                obj.insert("source_type".to_owned(), json!("external"));
+            }
+            return Ok(mapped);
+        }
+    }
+    let fallback_ext_id = body
+        .get("todo_id")
+        .or_else(|| body.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("created");
+    Ok(json!({
+        "id": format!("ext:{}:{}", source.id, fallback_ext_id),
+        "external_id": fallback_ext_id,
+        "source_type": "external",
+        "source_label": source.label,
+        "project_id": source.project_id,
+        "title": title,
+        "status": map_external_status(zh_status),
+        "priority": priority,
+        "created_at": now_ms,
+        "updated_at": now_ms,
+    }))
+}
+
 pub fn update_external_schedule_edit(
     data_dir: &Path,
     id: &str,
@@ -533,6 +673,31 @@ pub fn update_external_schedule_edit(
     }
     if let Some(notes) = args.get("notes").and_then(Value::as_str) {
         patch.insert("next_action".to_owned(), json!(notes.trim()));
+    }
+    if let Some(priority) = args
+        .get("priority")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        patch.insert("priority".to_owned(), json!(priority.to_ascii_uppercase()));
+    }
+    if let Some(loc) = args
+        .get("location")
+        .or_else(|| args.get("floor"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        patch.insert("floor".to_owned(), json!(loc));
+    }
+    if let Some(cp) = args
+        .get("counterparty")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        patch.insert("counterparty".to_owned(), json!(cp));
     }
     if let Some(timing) = args.get("timing").and_then(Value::as_object) {
         if let Some(due_val) = timing.get("due_date") {
@@ -633,17 +798,36 @@ mod tests {
                     json!({ "items": [cur] })
                 } else {
                     let patch: Value = serde_json::from_str(&body_str).unwrap();
-                    let mut cur = st_srv.lock().unwrap();
-                    if let Some(st) = patch.get("status").and_then(Value::as_str) {
-                        cur["状态"] = json!(st);
+                    if patch.get("todo_id").is_none() {
+                        let new_item = json!({
+                            "待办编号": "TODO-20261227-01",
+                            "事项简称": patch.get("title").and_then(Value::as_str).unwrap_or(""),
+                            "优先级": patch.get("priority").and_then(Value::as_str).unwrap_or("P2"),
+                            "状态": patch.get("status").and_then(Value::as_str).unwrap_or("待处理"),
+                            "截止日期": patch.get("due_date").and_then(Value::as_str).unwrap_or(""),
+                            "涉及楼层/区域": patch.get("floor").and_then(Value::as_str).unwrap_or(""),
+                            "对接方": patch.get("counterparty").and_then(Value::as_str).unwrap_or(""),
+                            "下一步动作": patch.get("next_action").and_then(Value::as_str).unwrap_or(""),
+                            "创建时间": "2026-12-27 18:00",
+                            "更新时间": "2026-12-27 18:00"
+                        });
+                        json!({ "ok": true, "item": new_item })
+                    } else {
+                        let mut cur = st_srv.lock().unwrap();
+                        if let Some(st) = patch.get("status").and_then(Value::as_str) {
+                            cur["状态"] = json!(st);
+                        }
+                        if let Some(dd) = patch.get("due_date").and_then(Value::as_str) {
+                            cur["截止日期"] = json!(dd);
+                        }
+                        if let Some(t) = patch.get("title").and_then(Value::as_str) {
+                            cur["事项简称"] = json!(t);
+                        }
+                        if let Some(pr) = patch.get("priority").and_then(Value::as_str) {
+                            cur["优先级"] = json!(pr);
+                        }
+                        json!({ "ok": true, "item": cur.clone() })
                     }
-                    if let Some(dd) = patch.get("due_date").and_then(Value::as_str) {
-                        cur["截止日期"] = json!(dd);
-                    }
-                    if let Some(t) = patch.get("title").and_then(Value::as_str) {
-                        cur["事项简称"] = json!(t);
-                    }
-                    json!({ "ok": true, "item": cur.clone() })
                 };
                 let body = resp_json.to_string();
                 let raw = format!(
@@ -710,6 +894,32 @@ mod tests {
         let refreshed = fetch_external_schedules(tmp.path());
         assert_eq!(refreshed[0]["status"], "completed");
         assert_eq!(refreshed[0]["timing"]["due_date"], "2026-12-08");
+
+        // Creating a brand-new external platform todo returns platform-assigned TODO ID
+        let created = create_external_schedule_item(
+            tmp.path(),
+            "万象龙华",
+            &json!({
+                "title": "地库地坪深化图给出意见",
+                "priority": "P2",
+                "location": "地库",
+                "notes": "审阅地库地坪深化图并反馈意见",
+                "due_time": "2026-12-30"
+            }),
+            1796540002000,
+        )
+        .unwrap();
+        assert_eq!(created["id"], "ext:longhua:TODO-20261227-01");
+        assert_eq!(created["external_id"], "TODO-20261227-01");
+        assert_eq!(created["source_type"], "external");
+        assert_eq!(created["location"], "地库");
+
+        let summaries = list_external_source_summaries(tmp.path());
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0]["id"], "longhua");
+        assert_eq!(summaries[0]["writable"], true);
+        assert!(summaries[0].get("auth_token").is_none());
+
         assert_eq!(
             calls.lock().unwrap()[0],
             "GET:/api/todo|Bearer test-only-token"

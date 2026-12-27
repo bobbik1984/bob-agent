@@ -515,13 +515,18 @@ impl BobToolBus {
             "todo_add".to_string(),
             ToolSpec {
                 name: "todo_add".to_string(),
-                description: "Adds a to-do item to the user's personal schedule. Never use this for immediate execution requests directed at Bob right now in chat (BOB-D-020)."
+                description: "Adds a to-do item either to the user's personal local schedule (default) OR directly to a linked external work/project platform (pass source='<platform id or label, e.g. 万象龙华 / longhua>') so it gets an official platform TODO ID without needing shell commands. Never use this for immediate execution requests directed at Bob right now in chat (BOB-D-020)."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "title": { "type": "string", "description": "Todo title" },
-                        "notes": { "type": "string", "description": "Optional notes or details" },
+                        "source": { "type": "string", "description": "Optional target platform: omit or 'local' for personal daily todo; pass platform label/id (e.g. '万象龙华' or 'longhua') to create directly on the external work platform" },
+                        "notes": { "type": "string", "description": "Optional notes, next action, or details" },
+                        "priority": { "type": "string", "enum": ["P1", "P2", "P3"], "description": "Optional priority for external platform todos (default P2)" },
+                        "location": { "type": "string", "description": "Optional floor/area/location for external platform todos (e.g. 'B1', 'L8', '地库')" },
+                        "counterparty": { "type": "string", "description": "Optional counterparty/owner for external platform todos" },
+                        "status": { "type": "string", "enum": ["scheduled", "in_progress"], "description": "Optional initial status for external platform todos (default scheduled)" },
                         "due_time": { "type": "string", "description": "Optional due date/time in local time: 'YYYY-MM-DD HH:mm' or 'YYYY-MM-DD' (use the year from Current local time)" },
                         "reminder_time": { "type": "string", "description": "Optional reminder time in local time: 'YYYY-MM-DD HH:mm'" },
                         "allow_past": { "type": "boolean", "description": "Set true ONLY if the user explicitly asked to record a historical item in a past year" }
@@ -563,6 +568,9 @@ impl BobToolBus {
                 "expected_version":{"type":"integer","description":"Version from schedule_list; required for local field edits, optional for ext:* external platform items"},
                 "status":{"type":"string","enum":["scheduled","in_progress","completed","cancelled"],"description":"Optional status transition"},
                 "title":{"type":"string"},
+                "priority":{"type":"string","enum":["P1","P2","P3"],"description":"Optional priority update for ext:* external platform items"},
+                "location":{"type":"string","description":"Optional floor/area update for ext:* external platform items"},
+                "counterparty":{"type":"string","description":"Optional counterparty update for ext:* external platform items"},
                 "notes":{"type":"string","description":"Full revised notes; preserve existing details"},
                 "append_notes":{"type":"string","description":"Append new content without replacing existing notes"},
                 "start_time":{"type":["string","null"],"description":"Local YYYY-MM-DD or YYYY-MM-DD HH:mm; null clears todo start"},
@@ -1452,10 +1460,16 @@ impl BobToolBus {
                         }
                     }
                 }
+                let external_todo_sources = self
+                    .data_dir
+                    .as_deref()
+                    .map(crate::external_todos::list_external_source_summaries)
+                    .unwrap_or_default();
                 Ok(ToolBusOutcome::Executed { output: json!({"projects":projects,"configured_nodes":nodes,"compute_nodes":compute_nodes,
                     "subscription_quotas":subscription_quotas,
+                    "external_todo_sources":external_todo_sources,
                     "quota_routing_policy":"Prefer included subscription CLIs (agy for Antigravity Claude/Gemini; codex for GPT/Astra) on online nodes with available quota over pay-as-you-go external APIs (e.g. OpenRouter). Never read .env secrets or silently spend PAYG balance without explicit user approval.",
-                    "calendar":"Shared personal events and independent/project todos, read with schedule_list; edit existing IDs with schedule_update.",
+                    "calendar":"Shared personal events and independent/project todos, read with schedule_list; create on local or external platforms with todo_add(source=...); edit existing local or ext:* IDs with schedule_update.",
                     "execution":"Node tool policy is necessary but not sufficient: installation, authentication and workspace grants must also be verified. Readable history is not execution permission."}), card:None })
             }
             "todo_add" => {
@@ -1463,6 +1477,31 @@ impl BobToolBus {
                     .get("title")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "MISSING_TITLE".to_string())?;
+                let target_source = args
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| {
+                        !s.is_empty()
+                            && !matches!(
+                                s.to_ascii_lowercase().as_str(),
+                                "local" | "personal" | "daily" | "日常/本地" | "日常" | "本地"
+                            )
+                    });
+                if let Some(src) = target_source {
+                    let dir = self
+                        .data_dir
+                        .as_deref()
+                        .ok_or_else(|| "EXTERNAL_TODO_DATA_DIR_UNAVAILABLE".to_string())?;
+                    let created = crate::external_todos::create_external_schedule_item(
+                        dir, src, args, now,
+                    )
+                    .map_err(|e| format!("EXTERNAL_TODO_CREATE_ERROR: {e}"))?;
+                    return Ok(ToolBusOutcome::Executed {
+                        output: created,
+                        card: None,
+                    });
+                }
                 let notes = args
                     .get("notes")
                     .and_then(Value::as_str)
@@ -1607,6 +1646,15 @@ impl BobToolBus {
                     let mut edit_patch = serde_json::Map::new();
                     if let Some(title) = args.get("title").and_then(Value::as_str) {
                         edit_patch.insert("title".to_owned(), json!(title));
+                    }
+                    if let Some(priority) = args.get("priority").and_then(Value::as_str) {
+                        edit_patch.insert("priority".to_owned(), json!(priority));
+                    }
+                    if let Some(loc) = args.get("location").and_then(Value::as_str) {
+                        edit_patch.insert("location".to_owned(), json!(loc));
+                    }
+                    if let Some(cp) = args.get("counterparty").and_then(Value::as_str) {
+                        edit_patch.insert("counterparty".to_owned(), json!(cp));
                     }
                     if let Some(notes) = args.get("notes").and_then(Value::as_str) {
                         edit_patch.insert("notes".to_owned(), json!(notes));
