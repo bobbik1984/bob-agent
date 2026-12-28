@@ -167,31 +167,35 @@ fn make_snippet(body: &str, query: &str) -> String {
     if clean_body.is_empty() {
         return String::new();
     }
-    let lower_body = clean_body.to_lowercase();
-    let lower_q = query.trim().to_lowercase();
+    let body_chars: Vec<char> = clean_body.chars().collect();
+    let query_trimmed = query.trim();
 
-    if !lower_q.is_empty() {
-        if let Some(pos) = lower_body.find(&lower_q) {
-            let start = pos.saturating_sub(40);
-            let end = (pos + lower_q.len() + 100).min(clean_body.len());
-            let snippet = &clean_body[start..end];
+    if !query_trimmed.is_empty() {
+        let lower_body = clean_body.to_lowercase();
+        let lower_q = query_trimmed.to_lowercase();
+        if let Some(byte_pos) = lower_body.find(&lower_q) {
+            let match_char_start = lower_body[..byte_pos].chars().count().min(body_chars.len());
+            let match_char_len = query_trimmed.chars().count().max(1);
+            let start = match_char_start.saturating_sub(24);
+            let end = (match_char_start + match_char_len + 64).min(body_chars.len());
+            let snippet: String = body_chars[start..end].iter().collect();
             let mut res = String::new();
             if start > 0 {
                 res.push_str("...");
             }
-            res.push_str(snippet);
-            if end < clean_body.len() {
+            res.push_str(&snippet);
+            if end < body_chars.len() {
                 res.push_str("...");
             }
             return res;
         }
     }
 
-    let limit = clean_body.chars().take(150).collect::<String>();
-    if clean_body.len() > limit.len() {
+    if body_chars.len() > 150 {
+        let limit: String = body_chars[..150].iter().collect();
         format!("{limit}...")
     } else {
-        limit
+        clean_body.to_string()
     }
 }
 
@@ -823,6 +827,19 @@ mod tests {
         assert!(!hits_sched.is_empty());
         assert_eq!(hits_sched[0].doc_id, "sched-1");
         assert_eq!(hits_sched[0].doc_kind, "schedule");
+    }
+
+    #[test]
+    fn make_snippet_handles_multibyte_cjk_without_panicking() {
+        // Reproduces byte-index 599 slicing inside 3-byte UTF-8 char '小' (bytes 597..600).
+        let prefix = "中文项目笔记内容测试".repeat(18);
+        let body = format!("{prefix}关键词命中位置后面跟着很多小微项目想法与详细说明内容持续延伸直到超过六百字节边界小微验证");
+        let snippet = make_snippet(&body, "关键词");
+        assert!(snippet.contains("关键词"));
+        assert!(snippet.starts_with("..."));
+        // Also test unmatched long CJK body
+        let fallback = make_snippet(&body, "不存在的词");
+        assert!(fallback.ends_with("..."));
     }
 }
 

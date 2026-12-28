@@ -3968,13 +3968,13 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
             return;
         }
-        let data_dir = match state.lock() { Ok(g) => g.runtime.data_dir.clone(), Err(_) => return };
+        let data_dir = lock_node_state(&state).runtime.data_dir.clone();
         let r = oauth_mcp::handle_register(&data_dir, &body_str, now_millis());
         write_bytes_response_with_headers(&mut stream, r.status, r.content_type, &r.extra_headers, &r.body);
         return;
     }
     if path == "/oauth/authorize" {
-        let data_dir = match state.lock() { Ok(g) => g.runtime.data_dir.clone(), Err(_) => return };
+        let data_dir = lock_node_state(&state).runtime.data_dir.clone();
         let r = match method {
             "GET" => oauth_mcp::handle_authorize_get(&data_dir, query, &origin, now_millis()),
             "POST" => oauth_mcp::handle_authorize_post(&data_dir, &body_str, &origin, now_millis()),
@@ -3996,7 +3996,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
             return;
         }
-        let data_dir = match state.lock() { Ok(g) => g.runtime.data_dir.clone(), Err(_) => return };
+        let data_dir = lock_node_state(&state).runtime.data_dir.clone();
         let r = oauth_mcp::handle_token(
             &data_dir,
             auth_header.as_deref(),
@@ -4055,7 +4055,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 return;
             }
         };
-        let mut guard = match state.lock() { Ok(g) => g, Err(_) => return };
+        let mut guard = lock_node_state(&state);
         let (status, value) = bot_access::handle(&mut guard, auth_header.as_deref(), &body, now_millis());
         if status == 401 {
             let extra = vec![("WWW-Authenticate".to_owned(), oauth_mcp::www_authenticate_header(&origin))];
@@ -4076,7 +4076,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
     }
 
     // A configured standalone node owns its authentication boundary, including RPC.
-    let access_dir = match state.lock() { Ok(g) => g.runtime.data_dir.clone(), Err(_) => return };
+    let access_dir = lock_node_state(&state).runtime.data_dir.clone();
 
     if method == "OPTIONS" {
         let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Bob-Rpc\r\nConnection: close\r\n\r\n";
@@ -4527,13 +4527,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         } else {
             parsed_body
         };
-        let mut guard = match state.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                write_json_response(&mut stream, 500, r#"{"error":"NODE_LOCK_POISONED"}"#);
-                return;
-            }
-        };
+        let mut guard = lock_node_state(&state);
         if !node_access::enabled(&access_dir)
             && auth_header
                 .as_deref()
@@ -5046,7 +5040,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
     }
 
     // Static file serving for Unified Web UI
-    let static_dir = state.lock().ok().and_then(|g| g.static_dir.clone());
+    let static_dir = lock_node_state(&state).static_dir.clone();
     if let Some(root) = static_dir {
         let rel = path.trim_start_matches('/');
         let safe_rel = if rel.is_empty() || rel.contains("..") {
@@ -5314,7 +5308,17 @@ pub fn spawn_node_server(config: BobNodeConfig) -> Result<RunningNodeServer, &'s
             }
             if let Ok(stream) = incoming {
                 let state = ctx.clone();
-                std::thread::spawn(move || handle_connection(stream, state));
+                std::thread::spawn(move || {
+                    let state_for_recover = state.clone();
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                        handle_connection(stream, state);
+                    }))
+                    .is_err()
+                    {
+                        state_for_recover.clear_poison();
+                        eprintln!("[bob-node] ERROR: caught panic in HTTP connection handler; mutex poison cleared");
+                    }
+                });
             }
         }
     });
@@ -5324,6 +5328,19 @@ pub fn spawn_node_server(config: BobNodeConfig) -> Result<RunningNodeServer, &'s
         stop,
         state: ctx_handle,
     })
+}
+
+fn lock_node_state<'a>(
+    state: &'a Arc<Mutex<NodeContext>>,
+) -> std::sync::MutexGuard<'a, NodeContext> {
+    match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            eprintln!("[bob-node] WARNING: recovering poisoned NodeContext mutex after request panic");
+            state.clear_poison();
+            poisoned.into_inner()
+        }
+    }
 }
 
 #[cfg(test)]
