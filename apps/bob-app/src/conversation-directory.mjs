@@ -24,7 +24,7 @@ export function resolveRemoteSessionTitle(remoteTitles, connectionId, sessionId)
   if (!sid) return '';
   const exact = String(remoteTitles[`${connectionId || ''}::${sid}`] || '').trim();
   if (exact) return exact;
-  if (/^(?:codex|claude-jsonl|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose):[A-Za-z0-9_-]{8,}$|^session-[0-9a-f-]{16,}$/.test(sid)) {
+  if (/^(?:codex|claude-jsonl|grok|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose):[A-Za-z0-9_-]{8,}$|^session-[0-9a-f-]{16,}$/.test(sid)) {
     const suffix = `::${sid}`;
     for (const [key, value] of Object.entries(remoteTitles)) {
       if (key.endsWith(suffix)) {
@@ -247,6 +247,7 @@ export function rowHarnessLabel(row) {
   if (row.toolLabel || row.tool_label) return String(row.toolLabel || row.tool_label);
   const h = rowHarnessKey(row);
   if (h === 'claude') return 'Claude';
+  if (h === 'grok') return 'Grok';
   if (h === 'agy') return 'AGY';
   if (h === 'copilot') return 'Copilot';
   if (h === 'kimi') return 'Kimi Code';

@@ -4,7 +4,7 @@ use serde_json::{Value,json};
 static UPDATING: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 pub fn executable(tool:&str)->Option<PathBuf>{
  let home=std::env::var_os("BOB_LOCAL_HOME").or_else(||std::env::var_os("HOME")).or_else(||std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
- let mut dirs=vec![home.join(".local/bin"),home.join(".npm-global/bin"),home.join(".cargo/bin")];
+ let mut dirs=vec![home.join(".local/bin"),home.join(".npm-global/bin"),home.join(".cargo/bin"),home.join(".grok/bin")];
  if let Some(path)=std::env::var_os("PATH"){dirs.extend(std::env::split_paths(&path));}
  let aliases = crate::harness_registry::executable_aliases(tool);
  let names: Vec<&str> = if aliases.is_empty() { vec![tool] } else { aliases.to_vec() };
@@ -83,6 +83,7 @@ pub fn refresh(data:&Path){
        && p["reason"]!="CONFIGURED_MODEL_UNAVAILABLE";
       let mut row=json!({"id":tool,"installed":true,"auth_state":p["auth_state"],"version":p["version"],"can_create":can_create,"reason":p["reason"],"observed_at":now,"stale":false});
       if tool=="codex" { if let Some(models)=read_codex_models() { row["models"]=json!(models); } }
+      else if let Some(models)=p.get("models").and_then(Value::as_array) { if !models.is_empty() { row["models"]=json!(models); } }
       row
      },
      _=>{let mut x=old.cloned().unwrap_or_else(||json!({"id":tool,"installed":true,"auth_state":"unknown","can_create":false,"observed_at":0}));x["stale"]=json!(true);x["reason"]=json!("HARNESS_PROBE_UNCONFIRMED");x}

@@ -110,6 +110,19 @@ pub const BUILTIN_HARNESSES: &[BuiltinHarnessSpec] = &[
         login_hint: "Run `claude` on the node under the target OS user to complete official login or configure ANTHROPIC_API_KEY in the host environment.",
     },
     BuiltinHarnessSpec {
+        id: "grok",
+        label: "Grok",
+        transport: HarnessTransport::StructuredCli,
+        session_prefix: "grok",
+        executables: &["grok"],
+        acp_args: &[],
+        data_dir_rel: ".grok",
+        dispatchable: true,
+        probeable: true,
+        supports_approval: true,
+        login_hint: "Run `grok login` on the node under the target OS user to sign in with grok.com; Bob reuses native local session state without extracting credentials.",
+    },
+    BuiltinHarnessSpec {
         id: "pi",
         label: "Pi",
         transport: HarnessTransport::StdioRpc,
@@ -241,11 +254,12 @@ pub const BUILTIN_HARNESSES: &[BuiltinHarnessSpec] = &[
     },
 ];
 
-pub const ALL_TOOL_IDS: [&str; 14] = [
+pub const ALL_TOOL_IDS: [&str; 15] = [
     "dsh",
     "codex",
     "agy",
     "claude",
+    "grok",
     "pi",
     "copilot",
     "kimi",
@@ -258,11 +272,12 @@ pub const ALL_TOOL_IDS: [&str; 14] = [
     "openclaw",
 ];
 
-pub const INVENTORY_TOOL_IDS: [&str; 12] = [
+pub const INVENTORY_TOOL_IDS: [&str; 13] = [
     "dsh",
     "codex",
     "agy",
     "claude",
+    "grok",
     "pi",
     "copilot",
     "kimi",
@@ -273,11 +288,12 @@ pub const INVENTORY_TOOL_IDS: [&str; 12] = [
     "doubao",
 ];
 
-pub const DISPATCHABLE_TOOL_IDS: [&str; 11] = [
+pub const DISPATCHABLE_TOOL_IDS: [&str; 12] = [
     "dsh",
     "codex",
     "agy",
     "claude",
+    "grok",
     "pi",
     "copilot",
     "kimi",
@@ -342,6 +358,7 @@ pub fn session_tool_id(session_id: &str) -> &'static str {
 pub fn owns_native_session_prefix(session_id: &str) -> bool {
     if session_id.starts_with("agy:")
         || session_id.starts_with("claude-jsonl:")
+        || session_id.starts_with("grok:")
         || session_id.starts_with("pi:")
         || session_id.starts_with("codex:")
         || session_id.starts_with("copilot:")
@@ -368,6 +385,7 @@ pub fn session_supports_cancel(session_id: &str) -> bool {
         || session_id.starts_with("agy:")
         || session_id.starts_with("copilot:")
         || session_id.starts_with("claude-jsonl:")
+        || session_id.starts_with("grok:")
     {
         return true;
     }
@@ -448,10 +466,13 @@ mod tests {
     #[test]
     fn builtin_registry_covers_acp_and_doubao_cli() {
         assert_eq!(BUILTIN_HARNESSES.len(), ALL_TOOL_IDS.len());
-        for id in ["codex", "agy", "claude", "pi", "copilot", "kimi", "qoder", "zcode", "workbuddy", "goose"] {
+        for id in ["codex", "agy", "claude", "grok", "pi", "copilot", "kimi", "qoder", "zcode", "workbuddy", "goose"] {
             assert!(is_dispatchable_tool(id), "{id} should be dispatchable");
             assert!(supports_native_setup(id), "{id} should support native setup");
         }
+        assert_eq!(session_tool_id("grok:01a2bd30-09d2"), "grok");
+        assert!(owns_native_session_prefix("grok:01a2bd30-09d2"));
+        assert!(session_supports_cancel("grok:01a2bd30-09d2"));
         assert!(is_acp_tool("kimi"));
         assert!(is_acp_tool("qoder"));
         assert!(is_acp_tool("zcode"));

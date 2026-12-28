@@ -162,7 +162,7 @@ const newItemTitle = ref('');
 const creationMode = ref('local');
 const firstSessionMessage = ref('');
 const nativeSetupReply = ref('');
-const remoteHarnesses = {dsh:'DSH',claude:'Claude Code',codex:'Codex',agy:'AGY',pi:'Pi',copilot:'Copilot',kimi:'Kimi Code',qoder:'Qoder',zcode:'ZCode',workbuddy:'WorkBuddy',goose:'Goose'};
+const remoteHarnesses = {dsh:'DSH',claude:'Claude Code',grok:'Grok',codex:'Codex',agy:'AGY',pi:'Pi',copilot:'Copilot',kimi:'Kimi Code',qoder:'Qoder',zcode:'ZCode',workbuddy:'WorkBuddy',goose:'Goose'};
 let nativeSetupTimer;
 let nativeSetupCheckRetries = 0;
 let nativeSetupPollStartedAt = 0;
@@ -187,7 +187,7 @@ const remoteCreation = ref(null);
 const directoryCreationRevision = ref(0);
 const creationJournalKey = 'bob-dsh-create-v1';
 const CREATE_PREFS_KEY = 'bob.createPrefs:v1';
-const creationToolOrder = ['dsh', 'claude', 'codex', 'agy', 'pi', 'copilot', 'kimi', 'qoder', 'zcode', 'workbuddy', 'goose'];
+const creationToolOrder = ['dsh', 'claude', 'codex', 'grok', 'agy', 'pi', 'copilot', 'kimi', 'qoder', 'zcode', 'workbuddy', 'goose'];
 function loadSavedCreatePrefs() {
   try {
     if (typeof localStorage === 'undefined') return null;
@@ -322,10 +322,10 @@ const creationAvailableTools = computed(() => {
 });
 
 const creationSupportsModel = computed(() =>
-  ['codex', 'claude', 'copilot', 'pi', 'dsh'].includes(creationMode.value),
+  ['codex', 'claude', 'grok', 'copilot', 'pi', 'dsh'].includes(creationMode.value),
 );
 const creationSupportsEffort = computed(() =>
-  ['codex', 'claude', 'pi', 'dsh'].includes(creationMode.value),
+  ['codex', 'claude', 'grok', 'pi', 'dsh'].includes(creationMode.value),
 );
 const creationModelOptions = computed(() => {
   const dynamicList = creationNodeSessionsCache.value[creationConnectionId.value]?.tools?.find(
@@ -2447,7 +2447,7 @@ async function send(opts = {}) {
   const directText = typeof opts?.directText === 'string' ? opts.directText.trim() : '';
   const isolatedPrompt = fromQueue || Boolean(directText);
   if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
-      && /^(?:\/new-(?:dsh|claude|codex|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose)|新建\s*(?:DSH|Claude(?: Code)?|Codex|AGY|Pi|Copilot|Kimi(?: Code)?|Qoder|ZCode|WorkBuddy|Goose)\s*(?:会话|对话))(?:\s*\||$)/i.test(draft.value.trim())
+      && /^(?:\/new-(?:dsh|claude|grok|codex|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose)|新建\s*(?:DSH|Claude(?: Code)?|Grok|Codex|AGY|Pi|Copilot|Kimi(?: Code)?|Qoder|ZCode|WorkBuddy|Goose)\s*(?:会话|对话))(?:\s*\||$)/i.test(draft.value.trim())
       && await openAssistantSessionDraft(draft.value.trim())) return;
   if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length) {
     const drop = classifyUniversalDrop(draft.value, {

@@ -3,7 +3,7 @@
 use std::{path::Path,sync::{Mutex,OnceLock}};
 use serde_json::{Value,json};
 static WRITE:OnceLock<Mutex<()>>=OnceLock::new();
-pub const TOOLS: [&str; 12] = crate::harness_registry::INVENTORY_TOOL_IDS;
+pub const TOOLS: [&str; 13] = crate::harness_registry::INVENTORY_TOOL_IDS;
 pub fn read(data:&Path)->Result<Value,&'static str>{
  match std::fs::read(data.join("tool_policy.json")){
   Ok(b)=>{

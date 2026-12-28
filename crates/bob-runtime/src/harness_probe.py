@@ -21,7 +21,7 @@ TOOLS = {
     'codex': 'app_server_stdio', 'agy': 'acp_stdio', 'copilot': 'acp_stdio',
     'kimi': 'acp_stdio', 'qoder': 'acp_stdio', 'zcode': 'acp_stdio',
     'workbuddy': 'acp_stdio', 'goose': 'acp_stdio',
-    'pi': 'stdio_rpc', 'claude': 'structured_cli', 'doubao': 'structured_cli',
+    'pi': 'stdio_rpc', 'claude': 'structured_cli', 'grok': 'structured_cli', 'doubao': 'structured_cli',
     'dsh': 'native_service', 'hermes': 'http_service', 'openclaw': 'native_gateway',
 }
 TOOL_EXECUTABLES = {
@@ -165,7 +165,7 @@ def environment():
     env = os.environ.copy()
     home = Path.home()
     env['PATH'] = os.pathsep.join(str(home / p) for p in
-        ['.local/bin', '.npm-global/bin', '.cargo/bin']) + os.pathsep + env.get('PATH', '')
+        ['.local/bin', '.npm-global/bin', '.cargo/bin', '.grok/bin']) + os.pathsep + env.get('PATH', '')
     return env
 
 
@@ -378,6 +378,31 @@ def probe(config):
                 else:
                     report['auth_state'] = 'unknown'
                     report['reason'] = 'CLI_DISCOVERY_ONLY'
+            elif tool == 'grok':
+                report['observed_transport'] = TOOLS[tool]
+                mcode, mraw = bounded_command([executable, 'models'], work, env)
+                report['checks'].append('models')
+                low = mraw.lower()
+                if mcode == 0 and ('logged in' in low or 'available models' in low):
+                    report['auth_state'] = 'authenticated'
+                    report['protocol_verified'] = True
+                    report['capabilities']['list_sessions'] = 'supported'
+                    report['capabilities']['read_history'] = 'supported'
+                    report['capabilities']['resume_chat'] = 'supported'
+                    report['capabilities']['stream_events'] = 'supported'
+                    report['capabilities']['cancel_execution'] = 'supported'
+                    models = []
+                    for line in mraw.splitlines():
+                        mm = re.match(r'^\s*[\*-]\s+([A-Za-z0-9._-]+)', line)
+                        if mm:
+                            mid = mm.group(1).strip()
+                            if mid and not any(x['id'] == mid for x in models):
+                                models.append({'id': mid, 'label': mid, 'efforts': ['low', 'medium', 'high']})
+                    if models:
+                        report['models'] = models
+                else:
+                    report['auth_state'] = 'login_required'
+                    report['reason'] = 'LOGIN_REQUIRED'
             elif tool == 'claude':
                 code, raw = bounded_command([executable, 'auth', 'status', '--json'], work, env)
                 try:

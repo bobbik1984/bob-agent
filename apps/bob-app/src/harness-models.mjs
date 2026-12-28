@@ -14,6 +14,12 @@ export const HARNESS_FALLBACK_MODELS = {
     { id: 'opus', label: 'Claude Opus', efforts: ['low', 'medium', 'high'] },
     { id: 'haiku', label: 'Claude Haiku', efforts: ['low', 'medium', 'high'] },
   ],
+  grok: [
+    { id: 'grok-4.7', label: 'Grok 4.7', efforts: ['low', 'medium', 'high'] },
+    { id: 'grok-4.7-build-fast', label: 'Grok 4.7 Build Fast', efforts: ['low', 'medium', 'high'] },
+    { id: 'grok-4.6', label: 'Grok 4.6', efforts: ['low', 'medium', 'high'] },
+    { id: 'grok-4.5', label: 'Grok 4.5', efforts: ['low', 'medium', 'high'] },
+  ],
   copilot: [
     { id: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5' },
     { id: 'gpt-5', label: 'GPT-5' },

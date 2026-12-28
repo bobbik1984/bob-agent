@@ -569,6 +569,7 @@ pub fn scan_storage_candidates(
     if let Some(home) = home_dir() {
         roots.push(("codex", home.join(".codex").join("sessions")));
         roots.push(("claude-jsonl", home.join(".claude").join("projects")));
+        roots.push(("grok", home.join(".grok").join("sessions")));
         roots.push(("pi", home.join(".pi").join("agent").join("sessions")));
     }
 
@@ -662,6 +663,7 @@ pub fn locate_session_jsonl(session_id: &str, explicit_path: Option<&str>) -> Re
     let allowed_roots = [
         ("codex", home.join(".codex").join("sessions")),
         ("claude-jsonl", home.join(".claude").join("projects")),
+        ("grok", home.join(".grok").join("sessions")),
         ("pi", home.join(".pi").join("agent").join("sessions")),
     ];
 
@@ -696,7 +698,7 @@ pub fn locate_session_jsonl(session_id: &str, explicit_path: Option<&str>) -> Re
         walk_jsonl_files(root, 5, &mut files);
         for file in files {
             let name = file.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if name.contains(raw_id) {
+            if name.contains(raw_id) || (*harness == "grok" && name == "chat_history.jsonl" && file.to_string_lossy().contains(raw_id)) {
                 return Ok((file, (*harness).to_owned()));
             }
         }

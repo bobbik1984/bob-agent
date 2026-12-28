@@ -97,7 +97,7 @@ const activeTakeoverKeys=computed(()=>{
 function canReadOrResume(s){return Boolean(s&&(s.historyReadable!==false||s.resumable===true));}
 const isInterruptedCliSession=computed(()=>Boolean(selected.value?.harness==='agy'&&(selected.value?.cliInterrupted===true||history.value?.cli_interrupted===true||(selected.value?.historyReadable===false&&selected.value?.resumable===true))));
 const isDshNativeSession=computed(()=>Boolean(selected.value?.id&&String(selected.value.id).startsWith('session-')));
-const supportsApprovalMode=computed(()=>/^(claude-jsonl|agy|copilot|kimi|qoder|zcode|workbuddy|goose|codex):|^session-/.test(selected.value?.id||''));
+const supportsApprovalMode=computed(()=>/^(claude-jsonl|grok|agy|copilot|kimi|qoder|zcode|workbuddy|goose|codex):|^session-/.test(selected.value?.id||''));
 function currentSessionKey(){return `${connection.value||''}:${selected.value?.id||''}`;}
 const effectiveApprovalMode=computed(()=>{
   const ov=sessionApprovalOverrides.value[currentSessionKey()];
@@ -107,7 +107,7 @@ const effectiveApprovalMode=computed(()=>{
   }
   return approvalMode.value;
 });
-const supportsTerminalHandoff=computed(()=>/^(claude-jsonl|codex|agy|copilot|kimi|qoder|zcode|workbuddy|goose):/.test(selected.value?.id||''));
+const supportsTerminalHandoff=computed(()=>/^(claude-jsonl|grok|codex|agy|copilot|kimi|qoder|zcode|workbuddy|goose):/.test(selected.value?.id||''));
 function shellQuoteArg(v){
   const s=String(v||'').trim();
   if(!s)return '';
@@ -118,6 +118,7 @@ function buildCliResumeCommand(s,h){
   const ws=String(s?.workspace||h?.workspace||'').trim();
   const prefix=ws?`cd ${shellQuoteArg(ws)} && `:'';
   if(sid.startsWith('claude-jsonl:'))return `${prefix}claude --resume ${shellQuoteArg(sid.slice('claude-jsonl:'.length))}`;
+  if(sid.startsWith('grok:'))return `${prefix}grok --resume ${shellQuoteArg(sid.slice('grok:'.length))}`;
   if(sid.startsWith('codex:'))return `${prefix}codex resume ${shellQuoteArg(sid.slice('codex:'.length))}`;
   if(sid.startsWith('agy:'))return `${prefix}agy`;
   if(sid.startsWith('copilot:'))return `${prefix}copilot --resume ${shellQuoteArg(sid.slice('copilot:'.length))}`;
@@ -562,6 +563,7 @@ const sessionHarnessKind = computed(() => {
   const sid = String(selected.value?.id || '');
   if (sid.startsWith('codex:')) return 'codex';
   if (sid.startsWith('claude-jsonl:')) return 'claude';
+  if (sid.startsWith('grok:')) return 'grok';
   if (sid.startsWith('copilot:')) return 'copilot';
   if (sid.startsWith('kimi:')) return 'kimi';
   if (sid.startsWith('qoder:')) return 'qoder';
@@ -574,8 +576,8 @@ const sessionHarnessKind = computed(() => {
   return '';
 });
 
-const supportsModelOverride = computed(() => ['codex', 'claude', 'copilot', 'pi', 'dsh'].includes(sessionHarnessKind.value));
-const supportsEffortOverride = computed(() => ['codex', 'claude', 'pi', 'dsh'].includes(sessionHarnessKind.value));
+const supportsModelOverride = computed(() => ['codex', 'claude', 'grok', 'copilot', 'pi', 'dsh'].includes(sessionHarnessKind.value));
+const supportsEffortOverride = computed(() => ['codex', 'claude', 'grok', 'pi', 'dsh'].includes(sessionHarnessKind.value));
 
 const NODE_MODELS_TTL_MS = 24 * 60 * 60 * 1000;
 const nodeModelsByConnection = ref({});
@@ -695,7 +697,7 @@ watch([selected, selectedModel, selectedEffort, observedSessionModel, observedSe
 const isSessionResumable = computed(() => Boolean(
   history.value ||
   selected.value?.resumable ||
-  /^(codex|claude-jsonl|copilot|kimi|qoder|zcode|workbuddy|goose|pi|agy|dsh):/.test(String(selected.value?.id || ''))
+  /^(codex|claude-jsonl|grok|copilot|kimi|qoder|zcode|workbuddy|goose|pi|agy|dsh):/.test(String(selected.value?.id || ''))
 ));
 
 const attachmentsUploading = computed(() =>
@@ -789,7 +791,7 @@ function emitTopbarPhase(overridePhase){
 }
 watch([syncStatus,sending,replying,()=>nodeActivity.value?.running,busy],()=>emitTopbarPhase());
 const dshLiveState=ref(null);let dshLiveTimer,dshReadCursor=-1;
-const isNativeId=id=>/^(agy|claude-jsonl|codex|pi):/.test(id||'');
+const isNativeId=id=>/^(agy|claude-jsonl|grok|codex|pi):/.test(id||'');
 const dshQuestionView=ref(null);
 const answeredDshCallIds=ref({});
 const dshQuestionDrafts=ref({});
@@ -944,7 +946,7 @@ async function stopDsh(opts={}){
  }catch{if(g===generation&&!disposed){resetDshStop();notice.value=t('dshStopUnconfirmed');}}
  finally{if(g===generation&&!disposed)void refresh();}
 }
-const cancellableRequest=computed(()=>/^(codex|pi|agy|claude-jsonl):/.test(selected.value?.id||'')?Object.entries(nativeDrafts.value).find(([,v])=>v.active&&v.cancelSupported)?.[0]:null);
+const cancellableRequest=computed(()=>/^(codex|pi|agy|claude-jsonl|grok):/.test(selected.value?.id||'')?Object.entries(nativeDrafts.value).find(([,v])=>v.active&&v.cancelSupported)?.[0]:null);
 async function cancelNative(opts={}){
  const rid=cancellableRequest.value,g=generation;if(!rid||cancelBusy.value||cancelRequest.value===rid)return;
  if(opts?.keepQueueStopped!==false)dshStoppedByUser=true;
@@ -986,7 +988,7 @@ const nativeUnresolved=computed(()=>{
 async function refreshNativeEvents(){
  const g=generation,id=selected.value?.id;
  nativeMore=false;
- if(!id||! /^(agy|claude-jsonl|codex|pi):/.test(id)||disposed)return;
+ if(!id||! /^(agy|claude-jsonl|grok|codex|pi):/.test(id)||disposed)return;
  try{
   const page=await kernelBridge.nativeEvents(connection.value,id,nativeCursor,nativeEpoch);
   if(g!==generation||disposed||page.session_id!==id)return;
@@ -1268,7 +1270,7 @@ async function refreshActivity(g,id){
  }catch{if(g===generation)nodeActivity.value=null}
 }
 const activityLabel=computed(()=>stripDots(dshQuestionBlocking.value?t('dshQuestionWaiting'):sending.value?t('dshSendingWaitReceipt'):waitingNativeApproval(nativeDrafts.value)?t('nativeApprovalPending'):isExternalCodexWaitingApproval.value?t('codexExternalWaitingApproval'):isExternalCodexRunning.value&&!awaitingReply.value?t('codexExternalActiveBadge'):replying.value?t('dshReplying'):nodeActivity.value?.running===true?t('dshNodeProcessing'):awaitingReply.value?t('dshAwaitingReply'):''));
-const agentLabel=computed(()=>{const h=selected.value?.harness||history.value?.harness||'';const sid=String(selected.value?.id||'');if(h==='agy'||sid.startsWith('agy:'))return t('agyAgent');if(h==='copilot'||sid.startsWith('copilot:'))return 'Copilot';if(h==='kimi'||sid.startsWith('kimi:'))return 'Kimi Code';if(h==='qoder'||sid.startsWith('qoder:'))return 'Qoder';if(h==='zcode'||sid.startsWith('zcode:'))return 'ZCode';if(h==='workbuddy'||sid.startsWith('workbuddy:'))return 'WorkBuddy';if(h==='goose'||sid.startsWith('goose:'))return 'Goose';if(h==='claude'||selected.value?.toolLabel==='Claude')return t('claudeAgent');if(h==='pi'||selected.value?.toolLabel==='Pi')return 'Pi';if(h==='codex'||selected.value?.toolLabel==='Codex')return 'Codex';return t('dshAgent');});
+const agentLabel=computed(()=>{const h=selected.value?.harness||history.value?.harness||'';const sid=String(selected.value?.id||'');if(h==='agy'||sid.startsWith('agy:'))return t('agyAgent');if(h==='grok'||sid.startsWith('grok:'))return 'Grok';if(h==='copilot'||sid.startsWith('copilot:'))return 'Copilot';if(h==='kimi'||sid.startsWith('kimi:'))return 'Kimi Code';if(h==='qoder'||sid.startsWith('qoder:'))return 'Qoder';if(h==='zcode'||sid.startsWith('zcode:'))return 'ZCode';if(h==='workbuddy'||sid.startsWith('workbuddy:'))return 'WorkBuddy';if(h==='goose'||sid.startsWith('goose:'))return 'Goose';if(h==='claude'||selected.value?.toolLabel==='Claude')return t('claudeAgent');if(h==='pi'||selected.value?.toolLabel==='Pi')return 'Pi';if(h==='codex'||selected.value?.toolLabel==='Codex')return 'Codex';return t('dshAgent');});
 function formatMessageTime(ts){
  if(ts===null||ts===undefined||ts===''||typeof ts==='boolean')return '';
  const raw=typeof ts==='number'?ts:Number(ts);

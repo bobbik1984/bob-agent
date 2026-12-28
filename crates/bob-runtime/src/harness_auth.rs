@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-pub const SUPPORTED_TOOLS: [&str; 14] = crate::harness_registry::ALL_TOOL_IDS;
+pub const SUPPORTED_TOOLS: [&str; 15] = crate::harness_registry::ALL_TOOL_IDS;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HarnessAuthReport {

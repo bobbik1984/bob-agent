@@ -16,6 +16,8 @@ struct HostGrant {
     agy_data_dir: String,
     #[serde(default, alias = "claude_data_dir")]
     claude_data_dir: Option<String>,
+    #[serde(default, alias = "grok_data_dir")]
+    grok_data_dir: Option<String>,
     #[serde(default, alias = "pi_data_dir")]
     pi_data_dir: Option<String>,
     #[serde(default, alias = "codex_data_dir")]
@@ -33,6 +35,7 @@ struct HostGrant {
 impl HostGrant {
     fn has_multi(&self) -> bool {
         self.claude_data_dir.is_some()
+            || self.grok_data_dir.is_some()
             || self.pi_data_dir.is_some()
             || self.codex_data_dir.is_some()
             || self.copilot_data_dir.is_some()
@@ -86,6 +89,10 @@ pub fn discover_local_grant(connection_id: &str) -> Option<Value> {
     let claude_opt = claude_dir
         .is_dir()
         .then(|| claude_dir.to_string_lossy().replace('\\', "/"));
+    let grok_dir = home.join(".grok");
+    let grok_opt = grok_dir
+        .is_dir()
+        .then(|| grok_dir.to_string_lossy().replace('\\', "/"));
     let pi_dir = home.join(".pi").join("agent").join("sessions");
     let pi_opt = pi_dir
         .is_dir()
@@ -120,6 +127,9 @@ pub fn discover_local_grant(connection_id: &str) -> Option<Value> {
     }
     if claude_opt.is_some() || crate::tool_inventory::executable("claude").is_some() {
         harnesses.push("claude".to_owned());
+    }
+    if grok_opt.is_some() || crate::tool_inventory::executable("grok").is_some() {
+        harnesses.push("grok".to_owned());
     }
     if pi_opt.is_some() || crate::tool_inventory::executable("pi").is_some() {
         harnesses.push("pi".to_owned());
@@ -163,6 +173,7 @@ pub fn discover_local_grant(connection_id: &str) -> Option<Value> {
         "sshTarget": "local",
         "agyDataDir": if agy_dir.is_empty() {home.join(".gemini/antigravity-cli").to_string_lossy().into_owned()} else {agy_dir},
         "claudeDataDir": claude_opt.unwrap_or_else(||claude_dir.to_string_lossy().into_owned()),
+        "grokDataDir": grok_opt.unwrap_or_else(||grok_dir.to_string_lossy().into_owned()),
         "piDataDir": pi_opt.unwrap_or_else(||pi_dir.to_string_lossy().into_owned()),
         "codexDataDir": codex_opt.unwrap_or_else(||codex_dir.to_string_lossy().into_owned()),
         "copilotDataDir": copilot_opt.unwrap_or_else(||copilot_dir.to_string_lossy().into_owned()),
@@ -209,6 +220,7 @@ fn grants(data: &Path) -> Result<Vec<HostGrant>, &'static str> {
         let ssh_target = item.get("sshTarget").or_else(|| item.get("ssh_target")).and_then(Value::as_str).unwrap_or_default().to_owned();
         let agy_data_dir = item.get("agyDataDir").or_else(|| item.get("agy_data_dir")).and_then(Value::as_str).unwrap_or_default().to_owned();
         let claude_data_dir = item.get("claudeDataDir").or_else(|| item.get("claude_data_dir")).and_then(Value::as_str).map(str::to_owned);
+        let grok_data_dir = item.get("grokDataDir").or_else(|| item.get("grok_data_dir")).and_then(Value::as_str).map(str::to_owned);
         let pi_data_dir = item.get("piDataDir").or_else(|| item.get("pi_data_dir")).and_then(Value::as_str).map(str::to_owned);
         let codex_data_dir = item.get("codexDataDir").or_else(|| item.get("codex_data_dir")).and_then(Value::as_str).map(str::to_owned);
         let copilot_data_dir = item.get("copilotDataDir").or_else(|| item.get("copilot_data_dir")).and_then(Value::as_str).map(str::to_owned);
@@ -220,6 +232,7 @@ fn grants(data: &Path) -> Result<Vec<HostGrant>, &'static str> {
             ssh_target,
             agy_data_dir,
             claude_data_dir,
+            grok_data_dir,
             pi_data_dir,
             codex_data_dir,
             copilot_data_dir,
@@ -519,6 +532,7 @@ pub fn read_page(data: &Path, connection: &str, session_id: &str, after: Option<
         "sessionId": session_id,
         "agyDataDir": g.agy_data_dir,
         "claudeDataDir": g.claude_data_dir,
+        "grokDataDir": g.grok_data_dir,
         "piDataDir": g.pi_data_dir,
         "codexDataDir": g.codex_data_dir,
         "copilotDataDir": g.copilot_data_dir,
@@ -615,7 +629,7 @@ pub fn setup_native_session(data: &Path, connection: &str, args: &Value) -> Resu
     let payload = json!({"mode":"setup","policyPath":data.join("tool_policy.json"),"action":action,"harness":tool,"workspace":workspace,
         "requestId":request,"text":text,"approvalMode":approval_mode,"claudeTools":claude_tools,
         "model":model_override,"reasoningEffort":reasoning_effort,
-        "agyDataDir":grant.agy_data_dir,"claudeDataDir":grant.claude_data_dir,
+        "agyDataDir":grant.agy_data_dir,"claudeDataDir":grant.claude_data_dir,"grokDataDir":grant.grok_data_dir,
         "piDataDir":grant.pi_data_dir,"codexDataDir":grant.codex_data_dir});
     let bytes = run_ssh_python(&grant.ssh_target, &payload.to_string(), 25)?;
     let mut result: Value = serde_json::from_slice(&bytes).map_err(|_| "HARNESS_SETUP_UNCONFIRMED")?;
@@ -750,6 +764,7 @@ pub fn prompt_session_with_model_options(
         "reasoningEffort": normalize_optional_override(reasoning_effort, 32),
         "agyDataDir": g.agy_data_dir,
         "claudeDataDir": g.claude_data_dir,
+        "grokDataDir": g.grok_data_dir,
         "piDataDir": g.pi_data_dir,
         "codexDataDir": g.codex_data_dir,
         "copilotDataDir": g.copilot_data_dir,
@@ -880,7 +895,7 @@ pub fn preview_native_file(data: &Path, connection: &str, session: &str, path: &
     let tool=if session.starts_with("claude-jsonl:") {"claude"} else {session.split(':').next().unwrap_or("")};
     if !g.harnesses.iter().any(|h|h==tool) { return Err("HARNESS_TOOL_NOT_GRANTED") }
     let args=json!({"mode":"preview","sessionId":session,"path":path,"known":known,
-        "agyDataDir":g.agy_data_dir,"claudeDataDir":g.claude_data_dir,"piDataDir":g.pi_data_dir,"codexDataDir":g.codex_data_dir,"copilotDataDir":g.copilot_data_dir});
+        "agyDataDir":g.agy_data_dir,"claudeDataDir":g.claude_data_dir,"grokDataDir":g.grok_data_dir,"piDataDir":g.pi_data_dir,"codexDataDir":g.codex_data_dir,"copilotDataDir":g.copilot_data_dir});
     let bytes=run_ssh_python(&g.ssh_target,&args.to_string(),preview_host_timeout_secs(path))
         .map_err(|e|if e=="AGY_HOST_TIMEOUT" {"DSH_FILE_TIMEOUT"} else {e})?;
     let mut value:Value=serde_json::from_slice(&bytes).map_err(|_|"DSH_PREVIEW_UNAVAILABLE")?;
@@ -929,6 +944,7 @@ pub fn inspect_receipt(data: &Path, connection: &str, session_id: &str, text: &s
         "text": text,
         "requestId": request_id,
         "claudeDataDir": g.claude_data_dir,
+        "grokDataDir": g.grok_data_dir,
         "piDataDir": g.pi_data_dir,
         "codexDataDir": g.codex_data_dir,
         "copilotDataDir": g.copilot_data_dir,

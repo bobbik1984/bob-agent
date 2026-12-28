@@ -4569,6 +4569,7 @@ fn is_globally_unique_native_session_id(sid: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "codex:",
         "claude-jsonl:",
+        "grok:",
         "agy:",
         "pi:",
         "copilot:",

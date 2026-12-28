@@ -8,15 +8,21 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn command_in_path(name: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) {
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".grok/bin"));
+        dirs.push(home.join(".cargo/bin"));
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
     let exts: &[&str] = if cfg!(windows) {
         &["", ".exe", ".cmd", ".bat"]
     } else {
         &[""]
     };
-    for dir in std::env::split_paths(&path_var) {
+    for dir in dirs {
         for ext in exts {
             let candidate = dir.join(format!("{name}{ext}"));
             if candidate.is_file() {
@@ -65,6 +71,7 @@ fn build_doctor_report(bind_addr: &str, data_dir: &Path) -> serde_json::Value {
     let detected_agents: Vec<&'static str> = [
         "codex",
         "claude",
+        "grok",
         "agy",
         "dsh",
         "pi",

@@ -21,6 +21,7 @@ def _augment_user_path(env=None):
         str(home / '.local/bin'),
         str(home / '.npm-global/bin'),
         str(home / '.cargo/bin'),
+        str(home / '.grok/bin'),
     ]
     if os.name == 'nt':
         prefixes.extend([
@@ -428,6 +429,68 @@ def discover_claude(d, limit=30):
                            title or fp or f'Claude · {Path(ws).name} ({sid[:8]})', ws, ms, cnt, 'completed', True, fp, ls))
     return out
 
+def _extract_grok_user_text(content):
+    raw = ''
+    if isinstance(content, str):
+        raw = content
+    elif isinstance(content, list):
+        parts = [str(b.get('text') or '') for b in content if isinstance(b, dict) and b.get('type') == 'text']
+        raw = '\n'.join(p for p in parts if p)
+    m = re.search(r'<user_query>\s*([\s\S]*?)\s*</user_query>', raw)
+    if m:
+        return m.group(1).strip()
+    if raw.lstrip().startswith(('<user_info>', '<system-reminder>', '<rules>')):
+        return ''
+    return raw.strip()
+
+def _grok_session_cwd(session_file):
+    try:
+        enc = session_file.parent.parent.name
+        if enc:
+            dec = unquote(enc)
+            if dec:
+                return dec
+    except Exception:
+        pass
+    return ''
+
+def discover_grok(d, limit=30):
+    sr = (Path(d) / 'sessions') if d else (Path.home() / '.grok' / 'sessions')
+    if not sr.is_dir():
+        return []
+    out = []
+    for f in sorted(sr.glob('*/*/chat_history.jsonl'), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
+        sid = f.parent.name
+        if not re.fullmatch(r'[a-zA-Z0-9-]{8,80}', sid):
+            continue
+        ws = _grok_session_cwd(f)
+        if _is_automated_scratch_cwd(ws):
+            continue
+        ms = int(f.stat().st_mtime * 1000)
+        title, fp, ls, cnt = None, '', '', 0
+        for _, o in _iter_jsonl(f, 300):
+            t = o.get('type')
+            if t == 'user' and 'prompt_index' in o and not o.get('synthetic_reason'):
+                utxt = _extract_grok_user_text(o.get('content'))
+                if utxt:
+                    cnt += 1
+                    if not fp:
+                        fp = _clean(utxt)
+                    if not title:
+                        title = _clean(utxt)
+            elif t == 'assistant':
+                atxt = o.get('content')
+                if isinstance(atxt, list):
+                    atxt = '\n'.join(str(b.get('text') or '') for b in atxt if isinstance(b, dict) and b.get('type') == 'text')
+                if isinstance(atxt, str) and atxt.strip():
+                    cnt += 1
+                    ls = _clean(atxt)
+        if cnt == 0:
+            continue
+        out.append(_mk_row(f'grok:{sid}', sid, 'grok', 'Grok', 'grok_native',
+                           title or fp or f'Grok · {Path(ws).name if ws else sid[:8]}', ws, ms, cnt, 'completed', True, fp, ls))
+    return out
+
 def discover_pi(d, limit=30):
     r = Path(d) if d else None
     if not r or not r.is_dir():
@@ -668,6 +731,7 @@ def discover_multi(cfg):
             pass
     for extra in (
         discover_claude(cfg.get('claudeDataDir')),
+        discover_grok(cfg.get('grokDataDir')),
         discover_pi(cfg.get('piDataDir')),
         discover_codex(cfg.get('codexDataDir')),
         discover_copilot(cfg.get('copilotDataDir')),
@@ -1023,6 +1087,47 @@ def read_session_page(cfg, sid):
                                 push('assistant', at, int(rec.get('ended_at') or sat))
             except Exception:
                 pass
+    elif sid.startswith('grok:'):
+        h, raw, gdir = 'grok', sid.split(':', 1)[1], cfg.get('grokDataDir') or str(Path.home() / '.grok')
+        m = list((Path(gdir) / 'sessions').glob(f'*/{raw}/chat_history.jsonl')) if gdir else []
+        if m:
+            _record_file_stats(m[0])
+            ws = _grok_session_cwd(m[0]) or ws
+            fb = int(m[0].stat().st_mtime * 1000)
+            for _, o in _iter_jsonl_windowed(m[0]):
+                ts = _ts(o.get('timestamp') or o.get('timestamp_ms'), fb)
+                t = o.get('type')
+                if t == 'user' and 'prompt_index' in o and not o.get('synthetic_reason'):
+                    utxt = _extract_grok_user_text(o.get('content'))
+                    if utxt:
+                        push('user', utxt, ts)
+                elif t == 'assistant':
+                    if o.get('model_id'):
+                        active_model = str(o.get('model_id'))
+                    if o.get('reasoning_effort'):
+                        active_reasoning_effort = str(o.get('reasoning_effort')).lower()
+                    for tc in o.get('tool_calls') or []:
+                        if isinstance(tc, dict):
+                            fn = tc.get('function') if isinstance(tc.get('function'), dict) else tc
+                            tname = fn.get('name') or tc.get('name') or ''
+                            if tname:
+                                push('step', _tstep(tname, fn.get('arguments') or tc.get('input') or ''), ts)
+                    c = o.get('content')
+                    if isinstance(c, list):
+                        for b in c:
+                            if not isinstance(b, dict):
+                                continue
+                            bt = b.get('type')
+                            if bt == 'text' and b.get('text'):
+                                push('assistant', str(b.get('text')), ts)
+                            elif bt == 'tool_use' and b.get('name'):
+                                push('step', _tstep(b['name'], b.get('input') or ''), ts)
+                    elif isinstance(c, str) and c.strip():
+                        push('assistant', c, ts)
+                elif t in ('tool_call', 'function_call') and o.get('name'):
+                    push('step', _tstep(o['name'], o.get('arguments') or o.get('input') or ''), ts)
+                elif t in ('tool_result', 'function_call_output') and o.get('output'):
+                    push('step', _tool_result_step(o.get('name') or 'tool', o.get('output')), ts)
     elif sid.startswith('claude-jsonl:'):
         h, raw, cdir = 'claude', sid.split(':', 1)[1], cfg.get('claudeDataDir') or ''
         m = list((Path(cdir) / 'projects').glob(f'*/{raw}.jsonl')) if cdir else []
@@ -1647,7 +1752,7 @@ def _make_image_preview(data, ext, max_dim=1000, max_bytes=1024 * 1024):
 
 def preview_native_file(cfg):
     sid, requested = cfg.get('sessionId', ''), cfg.get('path', '')
-    if not re.fullmatch(r'(codex|claude-jsonl|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose):[A-Za-z0-9_-]{8,128}', sid):
+    if not re.fullmatch(r'(codex|claude-jsonl|grok|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose):[A-Za-z0-9_-]{8,128}', sid):
         raise ValueError('DSH_SESSION_NOT_FOUND')
     norm_requested = _normalize_preview_path(requested)
     if not norm_requested:
@@ -3994,7 +4099,7 @@ def _native_worker(cfg):
     creating = cfg.get('new_harness')
     tool = creating or ('claude' if tool == 'claude-jsonl' else tool)
     env = _augment_user_path()
-    exe = (_resolve_acp_command(tool, env)[0] if tool in GENERIC_ACP_SPECS else shutil.which(tool, path=env['PATH'])); pipe = None
+    exe = (_resolve_acp_command(tool, env)[0] if tool in GENERIC_ACP_SPECS else shutil.which(tool, path=env['PATH'])); pipe = None; grok_prompt_file = None
     reply = ''; terminal = False; identity = False; cancel_sent = False; cancelled = False
     claude_cancel_ack=False;claude_cancel_terminal=False;claude_cancel_deadline=None;soft_cancel_deadline=None
     pending_delta = ''; last_delta_flush = 0.0; last_recorded_frame = None
@@ -4071,6 +4176,26 @@ def _native_worker(cfg):
             # insufficient when identical prompts occur in the same session.
             _stream_update(rid,native_user_message_id=user_uuid,native_session_id=raw)
             pipe.send({'type':'user','uuid':user_uuid,'session_id':raw,'parent_tool_use_id':None,'message':{'role':'user','content':text}})
+        elif tool == 'grok':
+            import tempfile as _tf
+            tf = _tf.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='bob-grok-prompt-', suffix='.txt', delete=False)
+            tf.write(text)
+            tf.close()
+            grok_prompt_file = tf.name
+            gmode = str(cfg.get('approval_mode') or 'full_auto').strip().lower()
+            grok_perm = 'bypassPermissions' if gmode == 'full_auto' else ('acceptEdits' if gmode == 'workspace_auto' else ('default' if gmode == 'interactive' else 'plan'))
+            grok_cmd = [exe, '--session-id' if creating else '--resume', raw, '-p', '--prompt-file', grok_prompt_file,
+                '--output-format', 'stream-json', '--include-partial-messages', '--cwd', cwd, '--permission-mode', grok_perm]
+            if cfg.get('model_override'):
+                grok_cmd.extend(['--model', cfg['model_override']])
+            if cfg.get('reasoning_effort') in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra'):
+                grok_cmd.extend(['--reasoning-effort', cfg['reasoning_effort']])
+            _stream_update(rid, native_session_id=raw)
+            pipe = NativePipe(grok_cmd, cwd, env)
+            try:
+                pipe.p.stdin.close()
+            except Exception:
+                pass
         elif tool == 'pi':
             model_args=[]
             profile=Path.home()/'.local/share/bob-native/pi-profile.json'
@@ -4120,7 +4245,17 @@ def _native_worker(cfg):
                 _stream_update(rid, execution_status='cancelled', ended_at=_now(), native_session_id=raw, cancel_confirmed_by='process_terminated')
                 _stream_event(cfg, 'cancelled')
                 return
-            if not cancel_sent and tool in ('codex','pi','claude') and _cancel_requested(rid):
+            if not cancel_sent and tool in ('codex','pi','claude','grok') and _cancel_requested(rid):
+                if tool == 'grok':
+                    cancel_sent = True
+                    _stream_update(rid, cancel_dispatched_at=_now())
+                    if pipe:
+                        pipe.close()
+                        pipe = None
+                    _flush_pending_delta()
+                    _stream_update(rid, execution_status='cancelled', ended_at=_now(), native_session_id=raw, cancel_confirmed_by='process_terminated')
+                    _stream_event(cfg, 'cancelled')
+                    return
                 if identity:
                     if tool=='pi':
                         pipe.send({'id':'bob-cancel','type':'abort'});cancel_sent=True
@@ -4282,6 +4417,31 @@ def _native_worker(cfg):
                         continue
                     if frame.get('is_error') or frame.get('subtype') not in (None,'success'): raise ValueError('HARNESS_TURN_FAILED')
                     snapshot=frame.get('result') or snapshot;terminal=True
+            elif tool == 'grok':
+                returned = frame.get('session_id') or frame.get('conversation_id')
+                if returned:
+                    if creating:
+                        raw = validate_new_native_id(returned)
+                        _stream_update(rid, native_session_id=raw)
+                    elif returned != raw:
+                        raise ValueError('HARNESS_SESSION_MISMATCH')
+                    identity = True
+                ftype = frame.get('type')
+                if ftype in ('system', 'thinking', 'assistant', 'user', 'result'):
+                    _stream_event(cfg, 'source_event', {'source': 'grok-stream-json', 'frame': frame})
+                if ftype == 'assistant':
+                    content = (frame.get('message') or {}).get('content') or []
+                    txt = ''.join(b.get('text', '') for b in content if isinstance(b, dict) and b.get('type') == 'text')
+                    if 'timestamp_ms' in frame:
+                        if txt:
+                            delta = txt
+                    elif txt:
+                        snapshot = txt
+                elif ftype == 'result':
+                    if frame.get('is_error') or frame.get('subtype') not in (None, 'success'):
+                        raise ValueError('HARNESS_TURN_FAILED')
+                    snapshot = frame.get('result') or snapshot
+                    terminal = True
             else:
                 if frame.get('id')=='identity':
                     state=frame.get('data') or {}
@@ -4343,6 +4503,9 @@ def _native_worker(cfg):
             _stream_update(rid,execution_status=state,error_code=code,ended_at=_now())
     finally:
         if pipe: pipe.close()
+        if grok_prompt_file:
+            try: os.unlink(grok_prompt_file)
+            except OSError: pass
 
 
 def _agy_tables(db):
@@ -4521,7 +4684,7 @@ def setup_native_session(cfg):
     rid, tool, cwd = (cfg.get(key) for key in ('requestId','harness','workspace'))
     if not isinstance(rid, str) or not re.fullmatch(r'setup-[0-9a-f-]{36}', rid):
         raise ValueError('HARNESS_REQUEST_CONFLICT')
-    prefixes = {'claude':'claude-jsonl', 'codex':'codex', 'agy':'agy', 'pi':'pi', 'copilot':'copilot',
+    prefixes = {'claude':'claude-jsonl', 'grok':'grok', 'codex':'codex', 'agy':'agy', 'pi':'pi', 'copilot':'copilot',
                 'kimi':'kimi', 'qoder':'qoder', 'zcode':'zcode', 'workbuddy':'workbuddy', 'goose':'goose'}
     if tool not in prefixes or not isinstance(cwd,str) or not Path(cwd).is_absolute():
         raise ValueError('HARNESS_WORKSPACE_MISSING')
@@ -4684,6 +4847,14 @@ def prompt_session(cfg):
             wcwd = pcwd = meta['workspace']
         elif isinstance(cfg.get('workspace'), str) and cfg['workspace'].strip() and Path(cfg['workspace'].strip()).is_dir():
             wcwd = pcwd = cfg['workspace'].strip()
+    elif sid.startswith('grok:'):
+        raw, gdir = sid.split(':', 1)[1], cfg.get('grokDataDir') or str(Path.home() / '.grok')
+        m = list((Path(gdir) / 'sessions').glob(f'*/{raw}/chat_history.jsonl')) if gdir else []
+        if m:
+            jpath = str(m[0])
+            gcwd = _grok_session_cwd(m[0])
+            if gcwd and Path(gcwd).is_dir():
+                wcwd = pcwd = gcwd
     elif sid.startswith('claude-jsonl:'):
         raw, cdir = sid.split(':', 1)[1], cfg.get('claudeDataDir') or ''
         m = list((Path(cdir) / 'projects').glob(f'*/{raw}.jsonl')) if cdir else []
