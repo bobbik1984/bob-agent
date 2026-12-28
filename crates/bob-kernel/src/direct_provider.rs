@@ -563,6 +563,53 @@ impl LocalApp {
         Ok(changed == 1)
     }
 
+    /// Cancels any orphaned direct-provider executions left in an active state after an
+    /// unclean server restart or worker panic so conversations never stay permanently blocked.
+    pub fn reconcile_orphaned_direct_executions(&mut self, now: i64) -> Result<usize> {
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stale: Vec<(String, String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT e.id, e.task_id, e.workspace_id
+                 FROM executions e
+                 JOIN runner_dispatches d ON d.execution_id = e.id
+                 WHERE d.runner_instance_id = ?1
+                   AND e.status IN ('pending','dispatching','running','paused')",
+            )?;
+            let rows = stmt.query_map(params![DIRECT_RUNNER], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+        let count = stale.len();
+        for (execution_id, task_id, workspace_id) in stale {
+            tx.execute(
+                "UPDATE executions SET status='cancelled',stop_requested_at=coalesce(stop_requested_at,?2),stop_confirmed_at=?2,ended_at=?2,version=version+1 WHERE id=?1",
+                params![execution_id, now],
+            )?;
+            tx.execute(
+                "UPDATE tasks SET status='cancelled',updated_at=?2,version=version+1 WHERE id=?1 AND status IN ('queued','running')",
+                params![task_id, now],
+            )?;
+            tx.execute(
+                "UPDATE runner_dispatches SET state='terminal',last_error='RECOVERED_AFTER_RESTART',updated_at=?2 WHERE execution_id=?1",
+                params![execution_id, now],
+            )?;
+            tx.execute(
+                "UPDATE workspace_leases SET state='released',updated_at=?2 WHERE workspace_id=?1 AND state IN ('held','stop_pending')",
+                params![workspace_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
     pub fn finish_direct_execution(
         &mut self,
         execution_id: &str,

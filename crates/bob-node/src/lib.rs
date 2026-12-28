@@ -129,7 +129,8 @@ impl NodeContext {
     pub fn open(config: &BobNodeConfig) -> Result<Self, &'static str> {
         std::fs::create_dir_all(&config.data_dir).map_err(|_| "DATA_DIR_UNAVAILABLE")?;
         let db_path = config.data_dir.join("kernel.sqlite");
-        let app = LocalApp::open(&db_path).map_err(|_| "KERNEL_OPEN_FAILED")?;
+        let mut app = LocalApp::open(&db_path).map_err(|_| "KERNEL_OPEN_FAILED")?;
+        let _ = app.reconcile_orphaned_direct_executions(now_millis());
         let runtime = ModelHubRuntime::with_file_vault(config.data_dir.clone())?;
         #[cfg(not(test))]
         {
@@ -2122,6 +2123,31 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
                 .finish_direct_execution(&prepared.execution_id, outcome, now_millis())
                 .map_err(|_| "EXECUTION_READ_FAILED")?;
             serde_json::to_value(exec).map_err(|_| "EXECUTION_READ_FAILED")
+        }
+        "app_cancel" => {
+            let execution_id = args["executionId"]
+                .as_str()
+                .ok_or("EXECUTION_ID_REQUIRED")?;
+            let at = now_millis();
+            if execution_id.starts_with("direct-execution:") {
+                let _ = ctx.app.request_direct_stop(execution_id, at);
+                let exec = ctx
+                    .app
+                    .finish_direct_execution(
+                        execution_id,
+                        bob_kernel::direct_provider::DirectExecutionOutcome::Cancelled {
+                            reason: "USER_STOP_REQUESTED".to_owned(),
+                        },
+                        at,
+                    )
+                    .map_err(|_| "CANCEL_UNCONFIRMED")?;
+                return serde_json::to_value(exec).map_err(|_| "EXECUTION_READ_FAILED");
+            }
+            let view = ctx
+                .app
+                .request_remote_stop(execution_id, at)
+                .map_err(|_| "CANCEL_UNCONFIRMED")?;
+            serde_json::to_value(view).map_err(|_| "CANCEL_UNCONFIRMED")
         }
         "app_dsh_receipt" => {
             let connection = args["connectionId"].as_str().ok_or("DSH_CONNECTION_REQUIRED")?;
@@ -4192,7 +4218,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let allowed=match scope {
                 Ok(ref role) if role=="owner" => !path.starts_with("/api/client/v1/"),
                 Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
-                    "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|
+                    "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|"app_cancel"|
                     "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_catalog_sync_settings_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
                     "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
                     "app_harness_discover"|"app_harness_check_auth"|"app_harness_verify_capabilities"|
