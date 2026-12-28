@@ -2498,6 +2498,11 @@ async function send(opts = {}) {
         composerAttachments.value = [];
         clientState.blankDraft = '';
         saveClientState(clientState);
+        if (available && sessionId.value && !newConversationPending.value && kernelBridge.saveViewState) {
+          void kernelBridge
+            .saveViewState({ conversationId: sessionId.value, draft: '', markRead: false })
+            .catch(() => {});
+        }
       }
       fault.value = null;
     } catch {
@@ -2530,6 +2535,11 @@ async function send(opts = {}) {
       composerAttachments.value = [];
       clientState.blankDraft = '';
       saveClientState(clientState);
+      if (available && sessionId.value && !newConversationPending.value && kernelBridge.saveViewState) {
+        void kernelBridge
+          .saveViewState({ conversationId: sessionId.value, draft: '', markRead: false })
+          .catch(() => {});
+      }
     }
     if (receipt && !messages.value.some(message => message.id === receipt.message_id)) {
       const message = {

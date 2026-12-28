@@ -122,7 +122,9 @@ function parseTicketNote(note) {
   const duration = meta.duration || '';
   const bookingId =
     meta.booking_id || meta.ticket_no || meta.ticket_number || meta.order_no || meta.flight_info?.pnr || '';
-  const pickupCode = meta.pickup_code || meta.qr_code || meta.barcode || meta.barcode_data || '';
+  const explicitQrPayload =
+    meta.qr_payload || meta.qrPayload || meta.barcode_data || meta.qr_code || meta.barcode || '';
+  const pickupCode = meta.pickup_code || '';
   const frequentFlyer = meta.frequent_flyer || '';
   const price = meta.price || meta.amount || '';
   const meal = meta.meal || '';
@@ -162,6 +164,7 @@ function parseTicketNote(note) {
     gate: meta.gate || meta.platform || '',
     passenger: meta.passenger || meta.passenger_name || meta.holder || '',
     pickup_code: pickupCode,
+    qr_payload: explicitQrPayload,
     booking_id: bookingId,
     airline,
     aircraft,
@@ -232,7 +235,7 @@ function parseTicketNote(note) {
     });
   }
 
-  const qrPayload = String(pickupCode || bookingId || '').trim();
+  const qrPayload = String(explicitQrPayload || pickupCode || bookingId || '').trim();
 
   return {
     id: note.id,
