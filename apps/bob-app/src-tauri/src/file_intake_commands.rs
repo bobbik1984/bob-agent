@@ -1,6 +1,7 @@
 //! Desktop-only Tauri commands for opt-in `Unsorted` private file intake (`WP-U1-B3`).
 //! Strictly isolated from `app_bootstrap`, `attachment-upload.mjs`, and `remote-home`.
 
+use crate::portable::BobPortablePath;
 use bob_kernel::file_intake::{
     canonical_local_uri, hash_file_streaming, inspect_source_file, local_path_from_uri,
     validate_local_managed_dir, ActionIntent, ActionStage, CopyArchiveRequest,
@@ -16,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, State};
 
 const PRIVATE_DIR_NAME: &str = "private-file-intake";
 const CONFIG_FILE_NAME: &str = "local-config.json";
@@ -305,8 +306,7 @@ fn create_dir_incremental_safe(target: &Path) -> Result<(), &'static str> {
 
 fn private_root_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, &'static str> {
     let dir = app
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "FILE_INTAKE_STORAGE_UNAVAILABLE")?
         .join(PRIVATE_DIR_NAME);
     create_dir_incremental_safe(&dir)?;

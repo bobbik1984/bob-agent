@@ -1,0 +1,101 @@
+name: Windows Desktop Dual Packages (Setup + Portable)
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: ["main", "1.0.2"]
+    paths:
+      - ".github/workflows/windows-desktop.yml"
+      - "apps/bob-app/**"
+      - "apps/bob-installer/**"
+      - "crates/**"
+      - "scripts/build-windows-packages.mjs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Prepare pnpm
+        shell: pwsh
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.22.0 --activate
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust build cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/bob-app/src-tauri -> target
+            apps/bob-installer/src-tauri -> target
+
+      - name: Run Windows runtime host_tools tests
+        shell: pwsh
+        run: cargo test -p bob-runtime host_tools
+
+      - name: Build Bob App frontend (Vite) & check controllers
+        shell: pwsh
+        working-directory: apps/bob-app
+        run: |
+          pnpm install --frozen-lockfile
+          node --test tests/*.test.mjs
+          pnpm build
+
+      - name: Run Bob App Tauri portable unit test & build Release binary
+        shell: pwsh
+        working-directory: apps/bob-app/src-tauri
+        run: |
+          cargo test --features native-tests --lib portable::tests
+          cargo build --release
+
+      - name: Build Portable ZIP and Installer Payload
+        shell: pwsh
+        run: node scripts/build-windows-packages.mjs --prepare-only
+
+      - name: Build Branded Bob Installer frontend & Release binary
+        shell: pwsh
+        working-directory: apps/bob-installer
+        run: |
+          npm install
+          npm run build
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+
+      - name: Collect Branded Setup EXE & verify outputs
+        shell: pwsh
+        run: |
+          node scripts/build-windows-packages.mjs --collect-installer
+          Get-ChildItem dist-windows -File | Format-Table Name, Length
+          if (-not (Test-Path dist-windows/Bob-Portable-*.zip)) { throw "Missing portable zip" }
+          if (-not (Test-Path dist-windows/Bob-Setup-*.exe)) { throw "Missing setup exe" }
+
+      - name: Upload Windows Dual Packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: bob-windows-x64-${{ github.sha }}
+          path: |
+            dist-windows/Bob-Setup-*.exe
+            dist-windows/Bob-Portable-*.zip
+          retention-days: 30

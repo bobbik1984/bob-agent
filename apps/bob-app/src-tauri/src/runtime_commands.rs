@@ -2,9 +2,10 @@
 //! Bridging `app_context_*`, `app_claude_*`, `app_capability_*`, and `app_subagent_*`
 //! directly to `bob_runtime::runtime_rpc::dispatch_runtime_rpc`.
 
+use crate::portable::BobPortablePath;
 use bob_runtime::runtime_rpc::dispatch_runtime_rpc;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 fn execute_rpc<R: Runtime>(
     host: &AppHandle<R>,
@@ -12,8 +13,7 @@ fn execute_rpc<R: Runtime>(
     args: Value,
 ) -> Result<Value, &'static str> {
     let dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     dispatch_runtime_rpc(&dir, command, &args)

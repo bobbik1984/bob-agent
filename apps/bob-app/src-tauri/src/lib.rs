@@ -18,6 +18,8 @@ mod device_vault;
 mod security_lock;
 mod runner;
 mod runtime_commands;
+pub mod portable;
+use crate::portable::BobPortablePath;
 use bob_kernel::app::{AppMessage, AppReadiness, LocalApp};
 use bob_kernel::catalog::{CatalogSnapshot, ConversationViewState, DeviceUiPreferences};
 use bob_kernel::local_execution::LocalExecution;
@@ -36,6 +38,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+#[allow(unused_imports)]
 use tauri::{Manager, State};
 
 struct AppState(Arc<Mutex<Option<LocalApp>>>);
@@ -81,8 +84,7 @@ async fn app_bootstrap<R: tauri::Runtime>(
         let mut guard = state.lock().map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         if guard.is_none() {
             let dir = app
-                .path()
-                .app_data_dir()
+                .bob_data_dir()
                 .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
             std::fs::create_dir_all(&dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
             #[allow(unused_mut)]
@@ -106,8 +108,7 @@ async fn app_bootstrap<R: tauri::Runtime>(
                         && runner::recovered_tree_is_gone(job)
                     {
                         let receipts = app
-                            .path()
-                            .app_data_dir()
+                            .bob_data_dir()
                             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?
                             .join("reply-receipts");
                         match read_receipt(&receipts, &execution.id) {
@@ -777,8 +778,7 @@ async fn app_conversation_remote_titles<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<serde_json::Value, &'static str> {
     let dir = app
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "SESSION_TITLE_READ_FAILED")?;
     let _ = std::fs::create_dir_all(&dir);
     if let Some((endpoint, token)) = direct_llm::paired_web_host_endpoint_and_token(&app, &dir).await {
@@ -815,8 +815,7 @@ async fn app_conversation_remote_title_set<R: tauri::Runtime>(
     title: String,
 ) -> Result<serde_json::Value, &'static str> {
     let dir = app
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "SESSION_TITLE_SAVE_FAILED")?;
     let _ = std::fs::create_dir_all(&dir);
     let local_titles = bob_runtime::set_remote_session_title(
@@ -1102,8 +1101,7 @@ async fn app_execute<R: tauri::Runtime>(
     }
     let program = runner.program.clone().ok_or("PROVIDER_UNCONFIGURED")?;
     let receipts = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?
         .join("reply-receipts");
     std::fs::create_dir_all(&receipts).map_err(|_| "RECEIPT_STORE_UNAVAILABLE")?;
@@ -1422,7 +1420,7 @@ pub fn run() {
             #[cfg(not(test))]
             {
                 let handle = app.handle().clone();
-                if let Ok(dir) = handle.path().app_data_dir() {
+                if let Ok(dir) = handle.bob_data_dir() {
                     tauri::async_runtime::spawn(async move {
                         let _ = std::fs::create_dir_all(&dir);
                         if direct_llm::sync_local_registry_from_curated_catalog(&handle, &dir).await {

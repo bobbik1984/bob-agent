@@ -1,5 +1,6 @@
 //! Locally generated transport identity. The renderer receives only PublicIdentity.
 //! Pairing permission is separate: possessing this certificate grants no Home access.
+use crate::portable::BobPortablePath;
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 const RECORD_LIMIT: usize = 64 * 1024;
 const CERT_LIMIT: usize = 16 * 1024;
@@ -115,8 +116,7 @@ fn decode(bytes: &[u8]) -> Result<NativeIdentity, &'static str> {
 
 fn root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, &'static str> {
     let root = app
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "IDENTITY_STORAGE_UNAVAILABLE")?;
     std::fs::create_dir_all(&root).map_err(|_| "IDENTITY_STORAGE_UNAVAILABLE")?;
     Ok(root)

@@ -1,3 +1,5 @@
+#[cfg_attr(not(target_os = "android"), allow(unused_imports))]
+use crate::portable::BobPortablePath;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 #[cfg_attr(not(target_os = "android"), allow(unused_imports))]
@@ -132,8 +134,7 @@ pub(crate) async fn app_security_lock_status<R: Runtime>(
     #[cfg(target_os = "android")]
     {
         let root = app
-            .path()
-            .app_data_dir()
+            .bob_data_dir()
             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         let cfg = load_config(&root);
         let (supported, enrolled) = query_capability(&app).await;
@@ -158,8 +159,7 @@ pub(crate) async fn app_security_lock_set<R: Runtime>(
     #[cfg(target_os = "android")]
     {
         let root = app
-            .path()
-            .app_data_dir()
+            .bob_data_dir()
             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         let current = load_config(&root);
         let first_launch_skip = !enabled && skip_setup.unwrap_or(false) && !current.decided;
@@ -193,8 +193,7 @@ pub(crate) async fn app_security_lock_unlock<R: Runtime>(
     #[cfg(target_os = "android")]
     {
         let root = app
-            .path()
-            .app_data_dir()
+            .bob_data_dir()
             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         let cfg = load_config(&root);
         if cfg.enabled {

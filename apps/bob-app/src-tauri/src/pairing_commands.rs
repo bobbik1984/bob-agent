@@ -2,6 +2,7 @@
 //! the short-lived invitation challenge is deliberately shared out of band.
 //! Neither a pasted code nor a successful proposal grants execution permission.
 mod qr;
+use crate::portable::BobPortablePath;
 use crate::{
     device_identity::{self, NativeIdentity, PublicIdentity},
     home_config::HomeConfig,
@@ -797,8 +798,7 @@ pub(crate) async fn app_pairing_home_invite<R: tauri::Runtime>(
         control_address: SocketAddr::new(advertised, bind.port()),
     };
     let root = app
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     with_app(&state.0, |a| {
         a.issue_pairing_invitation(
@@ -876,8 +876,7 @@ pub(crate) async fn app_pairing_status<R: tauri::Runtime>(
                 return Err("IDENTITY_DEVICE_MISMATCH");
             }
             let root = app
-                .path()
-                .app_data_dir()
+                .bob_data_dir()
                 .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
             if let Some(mut home) = load_host(&root, &identity, &state.0)? {
                 if home
@@ -995,8 +994,7 @@ pub(crate) async fn app_pairing_recover<R: tauri::Runtime>(
         return Err("IDENTITY_DEVICE_MISMATCH");
     }
     let root = app
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let config = crate::home_config::load(&root, &identity.public, &session)?
         .ok_or("PAIRING_CONFIRMATION_REQUIRED")?;
@@ -1190,8 +1188,7 @@ pub(crate) async fn app_pairing_finish<R: tauri::Runtime>(
         authorization_revision: proof.authorization_revision(),
     };
     let root = app
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut pairing_guard = pairing.0.lock().map_err(|_| "PAIRING_STATE_UNAVAILABLE")?;
     require_replica_attempt(
@@ -1240,8 +1237,7 @@ pub(crate) async fn app_pairing_enable_home<R: tauri::Runtime>(
     let mut guard = pairing.0.lock().map_err(|_| "PAIRING_STATE_UNAVAILABLE")?;
     if guard.is_none() {
         let root = app
-            .path()
-            .app_data_dir()
+            .bob_data_dir()
             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         *guard = load_host(&root, &identity, &state.0)?.map(Ceremony::Home);
     }
@@ -1350,8 +1346,7 @@ pub(crate) async fn restore<R: tauri::Runtime>(
         return Err("IDENTITY_DEVICE_MISMATCH");
     }
     let root = app
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let Some(config) = crate::home_config::load(&root, &identity.public, &session)? else {
         return Ok(false);
@@ -1406,8 +1401,8 @@ mod tests {
         };
         let home = make("home");
         let phone = make("phone");
-        let home_root = home.path().app_data_dir().unwrap();
-        let phone_root = phone.path().app_data_dir().unwrap();
+        let home_root = home.bob_data_dir().unwrap();
+        let phone_root = phone.bob_data_dir().unwrap();
         let phone_code = tauri::async_runtime::block_on(app_pairing_device_code(
             phone.handle().clone(),
             phone.state(),
@@ -1524,8 +1519,7 @@ pub(crate) async fn app_pairing_revoke<R: tauri::Runtime>(
     let mut guard = pairing.0.lock().map_err(|_| "PAIRING_STATE_UNAVAILABLE")?;
     if guard.is_none() {
         let root = app
-            .path()
-            .app_data_dir()
+            .bob_data_dir()
             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         *guard = load_host(&root, &identity, &state.0)?.map(Ceremony::Home);
     }

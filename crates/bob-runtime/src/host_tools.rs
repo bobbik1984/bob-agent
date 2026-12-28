@@ -396,9 +396,14 @@ pub fn host_run_command(
     let timeout_duration = Duration::from_millis(timeout_ms.unwrap_or(15_000).clamp(100, 60_000));
 
     #[cfg(target_os = "windows")]
-    let mut cmd = std::process::Command::new("cmd");
-    #[cfg(target_os = "windows")]
-    cmd.args(["/C", trimmed_cmd]);
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", &format!("chcp 65001>nul & {trimmed_cmd}")]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
 
     #[cfg(not(target_os = "windows"))]
     let mut cmd = std::process::Command::new("sh");

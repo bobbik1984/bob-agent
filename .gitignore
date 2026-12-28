@@ -15,6 +15,7 @@
 target/
 dist/
 dist-release/
+dist-windows/
 node_modules/
 .pnp.*
 .vite/

@@ -4,6 +4,7 @@
 //!   DPAPI on Windows, `android_vault` AndroidKeyStore AES-256-GCM on Android).
 //! - Plaintext API keys never enter SQLite, logs, or renderer responses.
 //! - Supports `openai_compatible`, `anthropic_messages`, and `gemini_generate_content`.
+use crate::portable::BobPortablePath;
 use crate::{now, with_app, AppState, RunnerState};
 use bob_kernel::{
     direct_provider::{
@@ -182,8 +183,7 @@ async fn build_model_hub_snapshot_and_sync<R: Runtime>(
     state: &State<'_, AppState>,
 ) -> Result<Value, &'static str> {
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
 
@@ -456,8 +456,7 @@ pub(crate) async fn store_api_key<R: Runtime>(
     #[cfg(not(target_os = "android"))]
     {
         let dir = app
-            .path()
-            .app_data_dir()
+            .bob_data_dir()
             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         std::fs::create_dir_all(&dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         crate::device_vault::store_secret(&dir, slot, trimmed.as_bytes())
@@ -479,8 +478,7 @@ pub(crate) async fn read_api_key<R: Runtime>(
     #[cfg(not(target_os = "android"))]
     {
         let dir = app
-            .path()
-            .app_data_dir()
+            .bob_data_dir()
             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         let bytes = crate::device_vault::read_secret(&dir, slot)
             .map_err(|_| "API_KEY_NOT_CONFIGURED")?;
@@ -499,8 +497,7 @@ pub(crate) async fn clear_api_key<R: Runtime>(
     #[cfg(not(target_os = "android"))]
     {
         let dir = app
-            .path()
-            .app_data_dir()
+            .bob_data_dir()
             .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
         crate::device_vault::clear_secret(&dir, slot).map_err(|_| "VAULT_CLEAR_FAILED")
     }
@@ -1343,7 +1340,7 @@ pub(crate) async fn app_provider_key_set<R: Runtime>(
             store_api_key(&host, &slot, trimmed).await?;
         }
     }
-    if let Ok(data_dir) = host.path().app_data_dir() {
+    if let Ok(data_dir) = host.bob_data_dir() {
         let mut hub = load_hub_state(&data_dir);
         if !hub.get("credentialTimestamps").is_some_and(Value::is_object) {
             hub["credentialTimestamps"] = json!({});
@@ -1380,8 +1377,7 @@ pub(crate) async fn app_model_role_assign<R: Runtime>(
         return Err("INVALID_MODEL_ID");
     }
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut hub = load_hub_state(&data_dir);
@@ -1465,8 +1461,7 @@ pub(crate) async fn app_provider_variant_set<R: Runtime>(
     variant: String,
 ) -> Result<Value, &'static str> {
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut hub = load_hub_state(&data_dir);
@@ -1502,8 +1497,7 @@ pub(crate) async fn app_custom_model_save<R: Runtime>(
     store_api_key(&host, &slot, key).await?;
 
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut hub = load_hub_state(&data_dir);
@@ -1539,8 +1533,7 @@ pub(crate) async fn app_custom_model_delete<R: Runtime>(
     let slot = provider_slot(&format!("custom-{cid}"));
     let _ = clear_api_key(&host, &slot).await;
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut hub = load_hub_state(&data_dir);
     let mut list = hub
@@ -1581,8 +1574,7 @@ pub(crate) async fn app_remote_node_save<R: Runtime>(
     }
     let ts = now()?;
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut hub = load_hub_state(&data_dir);
@@ -1716,8 +1708,7 @@ pub(crate) async fn app_remote_node_delete<R: Runtime>(
     let slot = remote_node_token_slot(nid);
     let _ = clear_api_key(&host, &slot).await;
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut hub = load_hub_state(&data_dir);
     let mut nodes = hub
@@ -1745,8 +1736,7 @@ pub(crate) async fn app_registry_save<R: Runtime>(
     registry: Option<Value>,
 ) -> Result<Value, &'static str> {
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     match registry {
@@ -1776,8 +1766,7 @@ pub(crate) async fn app_model_visibility_set<R: Runtime>(
         return Err("INVALID_MODEL_ID");
     }
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut registry = load_or_init_registry(&data_dir);
@@ -1868,8 +1857,7 @@ pub(crate) async fn app_catalog_sync_settings_set<R: Runtime>(
         return Err("INVALID_CATALOG_URL");
     }
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let mut hub = load_hub_state(&data_dir);
@@ -1897,8 +1885,7 @@ pub(crate) async fn app_models_discover<R: Runtime>(
     provider_id: Option<String>,
 ) -> Result<Value, &'static str> {
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
 
@@ -2206,7 +2193,7 @@ pub(crate) fn export_shared_config_from_dir(data_dir: &std::path::Path) -> Strin
 }
 
 pub(crate) async fn export_shared_config_for_sync<R: Runtime>(host: &AppHandle<R>) -> String {
-    let Ok(data_dir) = host.path().app_data_dir() else {
+    let Ok(data_dir) = host.bob_data_dir() else {
         return String::new();
     };
     export_shared_config_from_dir(&data_dir)
@@ -2446,7 +2433,7 @@ pub(crate) async fn merge_shared_config_for_host<R: Runtime>(
     let Ok(incoming) = serde_json::from_str::<Value>(incoming_json) else {
         return;
     };
-    let Ok(data_dir) = host.path().app_data_dir() else {
+    let Ok(data_dir) = host.bob_data_dir() else {
         return;
     };
     let _ = std::fs::create_dir_all(&data_dir);
@@ -2743,8 +2730,7 @@ pub(crate) async fn app_online_begin_pairing<R: Runtime>(
     let challenge = base64url_encode(&challenge_bytes);
 
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     std::fs::create_dir_all(&data_dir).map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     let mut hub = load_hub_state(&data_dir);
@@ -2814,8 +2800,7 @@ pub(crate) async fn app_online_exchange_pairing<R: Runtime>(
         return Err("INVALID_ONLINE_PAIRING".to_owned());
     }
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     let mut hub = load_hub_state(&data_dir);
     let resolved_verifier = verifier
@@ -2935,8 +2920,7 @@ pub(crate) async fn app_online_sync<R: Runtime>(
         return Err("ONLINE_ORIGIN_REQUIRED".to_owned());
     }
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     let hub = load_hub_state(&data_dir);
     let node_id = resolve_node_id(&hub, &burl);
@@ -3216,8 +3200,7 @@ pub(crate) async fn app_online_submit_operation<R: Runtime>(
         return Err("INVALID_ONLINE_OPERATION".to_owned());
     }
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     let hub = load_hub_state(&data_dir);
     let node_id = resolve_node_id(&hub, &burl);
@@ -3310,8 +3293,7 @@ pub(crate) async fn app_online_revoke<R: Runtime>(
 ) -> Result<Value, String> {
     let burl = origin.trim().trim_end_matches('/').to_owned();
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     let mut hub = load_hub_state(&data_dir);
     let node_id = resolve_node_id(&hub, &burl);
@@ -3513,14 +3495,14 @@ mod tests {
 
 #[tauri::command]
 pub(crate) async fn app_capture_vision_target<R:Runtime>(host:AppHandle<R>)->Result<Value,&'static str>{
- let dir=host.path().app_data_dir().map_err(|_|"VISION_NOT_CONFIGURED")?;
+ let dir=host.bob_data_dir().map_err(|_|"VISION_NOT_CONFIGURED")?;
  let target=bob_runtime::vision::resolve(&load_or_init_registry(&dir),&load_hub_state(&dir))?;
  let _=read_api_key(&host,&provider_slot(&target.provider)).await?;
  serde_json::to_value(target).map_err(|_|"VISION_NOT_CONFIGURED")
 }
 #[tauri::command]
 pub(crate) async fn app_capture_recognize<R:Runtime>(host:AppHandle<R>,state:State<'_,AppState>,media_id:String,model_ref:String)->Result<Value,&'static str>{
- let dir=host.path().app_data_dir().map_err(|_|"VISION_NOT_CONFIGURED")?;
+ let dir=host.bob_data_dir().map_err(|_|"VISION_NOT_CONFIGURED")?;
  let target=bob_runtime::vision::resolve(&load_or_init_registry(&dir),&load_hub_state(&dir))?;
  if target.model_ref!=model_ref{return Err("VISION_TARGET_CHANGED");}
  let image=with_app(&state.0,|app|app.capture_media(&media_id).map_err(|_|"CAPTURE_IMAGE_MISSING"))?;
@@ -3543,7 +3525,7 @@ pub(crate) async fn app_ticket_recognize<R: Runtime>(
     model_ref: Option<String>,
     id: Option<String>,
 ) -> Result<Value, &'static str> {
-    let dir = host.path().app_data_dir().map_err(|_| "VISION_NOT_CONFIGURED")?;
+    let dir = host.bob_data_dir().map_err(|_| "VISION_NOT_CONFIGURED")?;
     let target = bob_runtime::vision::resolve(&load_or_init_registry(&dir), &load_hub_state(&dir))?;
     if let Some(ref mref) = model_ref {
         if !mref.trim().is_empty() && target.model_ref != mref.trim() {
@@ -3662,8 +3644,7 @@ async fn build_local_topology_payload<R: Runtime>(
 ) -> Result<Value, &'static str> {
     let at_ms = now()?;
     let dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let hub = load_hub_state(&dir);
 
@@ -3777,8 +3758,7 @@ async fn apply_synced_topology_payload<R: Runtime>(
 ) -> Result<(), &'static str> {
     let at_ms = now()?;
     let dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
 
     if let Some(remote_nodes) = synced.get("remoteNodes").and_then(Value::as_array) {
@@ -3920,8 +3900,7 @@ pub(crate) async fn sync_with_paired_remote_nodes<R: Runtime>(
     state: &State<'_, AppState>,
 ) -> Result<bool, &'static str> {
     let dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let hub = load_hub_state(&dir);
     let Some(nodes) = hub["remoteNodes"].as_array() else {
@@ -4081,8 +4060,7 @@ async fn native_dsh<R: Runtime>(
         }
     }
     let dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let hub = load_hub_state(&dir);
     let nodes = hub["remoteNodes"]
@@ -4524,8 +4502,7 @@ async fn forward_attachment_rpc<R: Runtime>(
     args: Value,
 ) -> Result<Value, &'static str> {
     let dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     if connection_id == "local" {
         return tauri::async_runtime::spawn_blocking(move || {
@@ -4631,8 +4608,7 @@ pub(crate) async fn app_dsh_receipt<R: Runtime>(
     request_id: String,
 ) -> Result<Value, &'static str> {
     let dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let receipt_hub = load_hub_state(&dir);
     let receipt_endpoint = receipt_hub["remoteNodes"].as_array()
@@ -4812,7 +4788,7 @@ pub(crate) async fn app_paired_session_setup<R: Runtime>(
     if !matches!(command.as_str(), "app_catalog" | "app_project_create" | "app_project_links" | "app_project_link_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_dsh_create" | "app_dsh_list" | "app_native_setup") {
         return Err("SESSION_SETUP_COMMAND_DENIED");
     }
-    let dir = host.path().app_data_dir().map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
+    let dir = host.bob_data_dir().map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;
     let hub = load_hub_state(&dir);
     let owner = hub["remoteNodes"].as_array()
         .and_then(|nodes| nodes.iter().find(|node| node["id"] == owner_id
@@ -5109,8 +5085,7 @@ pub(crate) async fn app_remote_home_rpc<R: Runtime>(
         return Err("REMOTE_HOME_COMMAND_FORBIDDEN".to_owned());
     }
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     let hub = load_hub_state(&data_dir);
     let node_id = resolve_node_id(&hub, &burl);
@@ -5253,8 +5228,7 @@ pub(crate) async fn app_remote_home_import_archive<R: Runtime>(
 ) -> Result<Value, String> {
     let burl = validate_remote_home_origin(&origin)?;
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     let hub = load_hub_state(&data_dir);
     let node_id = resolve_node_id(&hub, &burl);
@@ -5327,8 +5301,7 @@ pub(crate) async fn app_remote_home_stream<R: Runtime>(
 ) -> Result<Value, String> {
     let burl = validate_remote_home_origin(&origin)?;
     let data_dir = host
-        .path()
-        .app_data_dir()
+        .bob_data_dir()
         .map_err(|_| "LOCAL_STORE_UNAVAILABLE".to_owned())?;
     let hub = load_hub_state(&data_dir);
     let node_id = resolve_node_id(&hub, &burl);
