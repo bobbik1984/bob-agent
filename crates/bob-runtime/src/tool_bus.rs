@@ -707,24 +707,41 @@ impl BobToolBus {
             },
         );
 
-        // 7. ticket_save
+        // 7a. ticket_list
         self.specs.insert(
-            "ticket_save".to_string(),
+            "ticket_list".to_string(),
             ToolSpec {
-                name: "ticket_save".to_string(),
-                description: "Saves a flight, train, hotel, or event ticket with full structured metadata AND automatically creates/updates its linked calendar schedule entry. Always populate start_time/end_time in local ISO format ('YYYY-MM-DD HH:mm') and fill canonical ticket_meta fields (origin, destination, number, coach, seat, gate, passenger, booking_id, airline, aircraft, duration, price, frequent_flyer, checkin_advice, perks)."
+                name: "ticket_list".to_string(),
+                description: "Lists existing saved flight, train, hotel, or event tickets from the user's Ticket Wallet (including each ticket's id, title, category, and ticket_meta JSON). Always call this before updating an existing ticket with ticket_save(id=...)."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "id": { "type": "string", "description": "Optional ticket ID to update an existing ticket" },
-                        "title": { "type": "string", "description": "Concise route or ticket title (e.g. '深圳宝安 T3 → 天津滨海 T2')" },
+                        "query": { "type": "string", "description": "Optional substring filter (e.g. flight number 'MF8366', city, or passenger name)" }
+                    }
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
+        // 7b. ticket_save
+        self.specs.insert(
+            "ticket_save".to_string(),
+            ToolSpec {
+                name: "ticket_save".to_string(),
+                description: "Saves or updates a flight, train, hotel, or event ticket with full structured metadata AND automatically creates/updates its linked calendar schedule entry. When updating an existing ticket, pass its id from ticket_list; existing ticket_meta fields are preserved and merged cleanly. Always populate start_time/end_time in local ISO format ('YYYY-MM-DD HH:mm') and fill canonical ticket_meta fields (origin, destination, number, coach, seat, gate, terminal, passenger, booking_id, qr_payload, barcode_data, image_ref, airline, aircraft, duration, price, frequent_flyer, checkin_advice, perks)."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string", "description": "Optional ticket ID (from ticket_list) to merge-update an existing ticket" },
+                        "title": { "type": "string", "description": "Concise route or ticket title (e.g. '深圳宝安 T3 → 天津滨海 T2'); optional when updating an existing id" },
                         "category": { "type": "string", "enum": ["flight", "train", "movie", "exhibition", "concert", "hotel", "general"], "description": "Category (flight, train, movie, exhibition, concert, hotel, general)" },
                         "start_time": { "type": "string", "description": "Departure/start time in local time 'YYYY-MM-DD HH:mm' (use Current local time's year unless specified)" },
                         "end_time": { "type": "string", "description": "Arrival/end time in local time 'YYYY-MM-DD HH:mm'" },
                         "ticket_meta": {
                             "type": "object",
-                            "description": "Structured booking metadata: origin, destination, number (flight/train no.), start_time, end_time, coach (cabin/hall), seat, gate, passenger, booking_id (ticket/order no.), pickup_code, venue, airline, aircraft, duration, price, meal, frequent_flyer, checkin_advice, perks",
+                            "description": "Structured booking metadata: origin, destination, number (flight/train no.), start_time, end_time, coach (cabin/hall), seat, gate, terminal, passenger, booking_id (ticket/order no.), pickup_code, qr_payload (text/code rendered as crisp scannable QR code in Ticket Wallet), barcode_data, image_ref, venue, airline, aircraft, duration, price, meal, frequent_flyer, checkin_advice, perks",
                             "properties": {
                                 "origin": { "type": "string" },
                                 "destination": { "type": "string" },
@@ -734,9 +751,13 @@ impl BobToolBus {
                                 "coach": { "type": "string" },
                                 "seat": { "type": "string" },
                                 "gate": { "type": "string" },
+                                "terminal": { "type": "string" },
                                 "passenger": { "type": "string" },
                                 "booking_id": { "type": "string" },
                                 "pickup_code": { "type": "string" },
+                                "qr_payload": { "type": "string" },
+                                "barcode_data": { "type": "string" },
+                                "image_ref": { "type": "string" },
                                 "venue": { "type": "string" },
                                 "airline": { "type": "string" },
                                 "aircraft": { "type": "string" },
@@ -752,8 +773,7 @@ impl BobToolBus {
                         "end_at": { "type": "integer", "description": "Optional end time in epoch millis (prefer end_time string)" },
                         "allow_past": { "type": "boolean", "description": "Set true ONLY if saving a past/historical ticket" },
                         "notes": { "type": "string", "description": "Optional summary notes or check-in reminders" }
-                    },
-                    "required": ["title"]
+                    }
                 }),
                 risk_level: ActionRiskLevel::ReadOnly,
             },
@@ -1999,32 +2019,116 @@ impl BobToolBus {
             "memory_add" | "memory_list" | "memory_forget" => {
                 Err("MEMORY_REQUIRES_BOUND_USER_CONTEXT".to_owned())
             }
+            "ticket_list" => {
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .map(|s| s.trim().to_lowercase())
+                    .filter(|s| !s.is_empty());
+                let notes = app
+                    .list_notes(None)
+                    .map_err(|e| format!("TICKET_LIST_ERROR: {e:?}"))?;
+                let mut tickets: Vec<Value> = notes
+                    .into_iter()
+                    .filter(|n| n.tags.iter().any(|t| t == "ticket" || t.starts_with("ticket:")))
+                    .filter(|n| match &query {
+                        None => true,
+                        Some(q) => {
+                            n.title.to_lowercase().contains(q)
+                                || n.body_markdown.to_lowercase().contains(q)
+                                || n.id.to_lowercase().contains(q)
+                        }
+                    })
+                    .map(|n| {
+                        let meta: Value =
+                            serde_json::from_str(&n.body_markdown).unwrap_or_else(|_| json!({}));
+                        let category = meta
+                            .get("category")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                n.tags
+                                    .iter()
+                                    .find_map(|t| t.strip_prefix("ticket:").map(str::to_owned))
+                            })
+                            .unwrap_or_else(|| "general".to_owned());
+                        json!({
+                            "id": n.id,
+                            "title": n.title,
+                            "category": category,
+                            "ticket_meta": meta,
+                            "updated_at": n.updated_at,
+                        })
+                    })
+                    .collect();
+                tickets.sort_by(|a, b| {
+                    b["updated_at"]
+                        .as_i64()
+                        .unwrap_or(0)
+                        .cmp(&a["updated_at"].as_i64().unwrap_or(0))
+                });
+                Ok(ToolBusOutcome::Executed {
+                    output: json!({
+                        "count": tickets.len(),
+                        "tickets": tickets,
+                    }),
+                    card: None,
+                })
+            }
             "ticket_save" => {
-                let title = args
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "MISSING_TITLE".to_string())?;
-                let category = args
-                    .get("category")
-                    .and_then(Value::as_str)
-                    .unwrap_or("general");
-                let id = args
+                let explicit_id = args
                     .get("id")
                     .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                let existing_note = explicit_id.as_ref().and_then(|eid| {
+                    app.list_notes(None)
+                        .ok()
+                        .and_then(|list| list.into_iter().find(|n| n.id == *eid))
+                });
+                let title_owned = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("ticket-{}", now));
+                    .or_else(|| existing_note.as_ref().map(|n| n.title.clone()))
+                    .ok_or_else(|| "MISSING_TITLE".to_string())?;
+                let title = title_owned.as_str();
+                let mut ticket_meta = existing_note
+                    .as_ref()
+                    .and_then(|n| serde_json::from_str::<Value>(&n.body_markdown).ok())
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                if let Some(incoming_meta) = args.get("ticket_meta").and_then(Value::as_object) {
+                    for (k, v) in incoming_meta {
+                        let empty_str = v.as_str().is_some_and(|s| s.trim().is_empty());
+                        if !v.is_null() && !empty_str {
+                            ticket_meta.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                let category_owned = args
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| {
+                        ticket_meta
+                            .get("category")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                    })
+                    .unwrap_or_else(|| "general".to_string());
+                let category = category_owned.as_str();
+                let id = explicit_id.unwrap_or_else(|| format!("ticket-{}", now));
                 let allow_past = args
                     .get("allow_past")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let mut ticket_meta = args
-                    .get("ticket_meta")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                ticket_meta
-                    .entry("category".to_owned())
-                    .or_insert_with(|| json!(category));
+                ticket_meta.insert("category".to_owned(), json!(category));
 
                 let first_str = |map: &serde_json::Map<String, Value>, keys: &[&str]| -> Option<String> {
                     for k in keys {
@@ -2999,6 +3103,7 @@ impl BobToolBus {
                 | "request_plan"
                 | "request_answer"
                 | "todo_add"
+                | "ticket_list"
                 | "ticket_save"
                 | "kb_search"
                 | "morning_brief"
@@ -4339,6 +4444,46 @@ mod tests {
         let start_at = sched["start_at"].as_i64().unwrap();
         let end_at = sched["end_at"].as_i64().unwrap();
         assert_eq!(end_at - start_at, (3 * 60 + 25) * 60 * 1000);
+
+        // Verify ticket_list returns the saved ticket and ticket_save(id=...) merges qr_payload without losing fields.
+        let saved_id = output["note"]["id"].as_str().unwrap().to_string();
+        let list_out = bus
+            .execute("ticket_list", &json!({ "query": "MF8366" }), ToolExecutionMode::Interactive, &mut app)
+            .unwrap();
+        let ToolBusOutcome::Executed { output: list_val, .. } = list_out else {
+            panic!("expected Executed for ticket_list");
+        };
+        assert_eq!(list_val["count"], 1);
+        assert_eq!(list_val["tickets"][0]["id"], saved_id);
+
+        let upd_out = bus
+            .execute(
+                "ticket_save",
+                &json!({
+                    "id": saved_id,
+                    "ticket_meta": {
+                        "seat": "14A",
+                        "gate": "308",
+                        "qr_payload": "M1HE/WEI E7312325771545 SZXTSNMF 8366 363Y014A0042"
+                    }
+                }),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+        let ToolBusOutcome::Executed { output: upd_val, .. } = upd_out else {
+            panic!("expected Executed for ticket_save update");
+        };
+        let upd_body: Value =
+            serde_json::from_str(upd_val["note"]["body_markdown"].as_str().unwrap()).unwrap();
+        assert_eq!(upd_body["origin"], "深圳宝安机场T3");
+        assert_eq!(upd_body["booking_id"], "731-2325771545");
+        assert_eq!(upd_body["seat"], "14A");
+        assert_eq!(upd_body["gate"], "308");
+        assert_eq!(
+            upd_body["qr_payload"],
+            "M1HE/WEI E7312325771545 SZXTSNMF 8366 363Y014A0042"
+        );
     }
 
     fn now_ms_for_test() -> i64 {

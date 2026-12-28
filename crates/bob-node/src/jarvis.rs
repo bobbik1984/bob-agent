@@ -11,8 +11,8 @@ use bob_kernel::app::LocalApp;
 use bob_kernel::direct_provider::{DirectExecutionOutcome, DirectProviderProfile};
 use bob_runtime::budget::{BudgetStatus, MonthlyBudgetStore};
 use bob_runtime::native_harness::{
-    BobNativeHarness, HarnessRole, JarvisStreamEvent, SharedAppAccessor, SuspendedTurn,
-    TurnUsageSummary,
+    BobNativeHarness, HarnessRole, JarvisStreamEvent, MediaAttachment, SharedAppAccessor,
+    SuspendedTurn, TurnUsageSummary,
 };
 use bob_runtime::tool_bus::{
     ActionRiskLevel, BobToolBus, PendingApprovalCard, PendingApprovalStore, StructuredCard,
@@ -578,11 +578,69 @@ pub fn build_shared_standard_harness(
     Ok((harness, dummy_dir))
 }
 
+fn extract_media_attachments(args: &Value) -> Vec<MediaAttachment> {
+    let Some(items) = args.get("attachments").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items.iter().take(4) {
+        let name = item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("image")
+            .to_string();
+        let (mime_type, data_base64) = if let Some(data_url) = item
+            .get("dataUrl")
+            .or_else(|| item.get("data_url"))
+            .and_then(Value::as_str)
+        {
+            if let Some(rest) = data_url.strip_prefix("data:") {
+                if let Some((meta, b64)) = rest.split_once(";base64,") {
+                    (meta.trim().to_string(), b64.trim().to_string())
+                } else {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+        } else {
+            let mime = item
+                .get("mimeType")
+                .or_else(|| item.get("mime_type"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let b64 = item
+                .get("dataBase64")
+                .or_else(|| item.get("data_base64"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            (mime, b64)
+        };
+        // Only pass valid image attachments up to ~8 MB base64 (~6 MB binary).
+        if mime_type.starts_with("image/")
+            && !data_base64.is_empty()
+            && data_base64.len() <= 8 * 1024 * 1024
+        {
+            out.push(MediaAttachment {
+                name,
+                mime_type,
+                data_base64,
+            });
+        }
+    }
+    out
+}
+
 fn spawn_background_worker_task(
     state: Arc<Mutex<NodeContext>>,
     data_dir: PathBuf,
     conv_id: String,
     user_text: String,
+    attachments: Vec<MediaAttachment>,
     spec: DispatchedWorkerSpec,
     maker_profile: DirectProviderProfile,
     maker_key: String,
@@ -606,7 +664,9 @@ fn spawn_background_worker_task(
             maker_key,
             task_id.clone(),
         ) {
-            Ok(h) => h.with_app_accessor(make_shared_app_accessor(&state)),
+            Ok(h) => h
+                .with_app_accessor(make_shared_app_accessor(&state))
+                .with_attachments(attachments),
             Err((err_msg, _)) => {
                 let _ = std::fs::remove_dir_all(&dummy_dir);
                 let _ = WorkerTaskStore::fail_task(&data_dir, &task_id, &err_msg, None);
@@ -1057,6 +1117,7 @@ pub fn handle_http_stream(
         return;
     }
 
+    let turn_attachments = extract_media_attachments(args);
     let dual_profiles = resolve_dual_mode_profiles(&data_dir, args);
     let mut pending_maker: Option<(DirectProviderProfile, String)> = None;
 
@@ -1078,7 +1139,11 @@ pub fn handle_http_stream(
             }
         };
         match build_clerk_harness(&data_dir, placeholder_app, clerk_prof, clerk_key, maker_model) {
-            Ok(h) => (h.with_app_accessor(make_shared_app_accessor(state)), dummy_dir),
+            Ok(h) => (
+                h.with_app_accessor(make_shared_app_accessor(state))
+                    .with_attachments(turn_attachments.clone()),
+                dummy_dir,
+            ),
             Err((e, _)) => {
                 let _ = std::fs::remove_dir_all(&dummy_dir);
                 let err_wire = event_to_wire_json(
@@ -1103,7 +1168,7 @@ pub fn handle_http_stream(
         }
     } else {
         match build_shared_standard_harness(state, &data_dir) {
-            Ok(pair) => pair,
+            Ok((h, d)) => (h.with_attachments(turn_attachments.clone()), d),
             Err(e) => {
                 let err_wire = event_to_wire_json(
                     &JarvisStreamEvent::Error {
@@ -1249,6 +1314,7 @@ pub fn handle_http_stream(
                         data_dir.clone(),
                         conv_id.clone(),
                         user_text.clone(),
+                        turn_attachments.clone(),
                         spec,
                         maker_prof.clone(),
                         maker_key.clone(),
@@ -1340,6 +1406,7 @@ pub fn chat(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &'st
         }));
     }
 
+    let turn_attachments = extract_media_attachments(args);
     let dual_profiles = resolve_dual_mode_profiles(&data_dir, args);
     let mut pending_maker: Option<(DirectProviderProfile, String)> = None;
 
@@ -1348,7 +1415,11 @@ pub fn chat(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &'st
         pending_maker = Some((maker_prof, maker_key));
         let (placeholder_app, dummy_dir) = open_placeholder_app()?;
         match build_clerk_harness(&data_dir, placeholder_app, clerk_prof, clerk_key, maker_model) {
-            Ok(h) => (h.with_app_accessor(make_shared_app_accessor(state)), dummy_dir),
+            Ok(h) => (
+                h.with_app_accessor(make_shared_app_accessor(state))
+                    .with_attachments(turn_attachments.clone()),
+                dummy_dir,
+            ),
             Err((e, _)) => {
                 let _ = std::fs::remove_dir_all(&dummy_dir);
                 if let Ok(mut guard) = state.lock() {
@@ -1363,7 +1434,7 @@ pub fn chat(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &'st
         }
     } else {
         match build_shared_standard_harness(state, &data_dir) {
-            Ok(pair) => pair,
+            Ok((h, d)) => (h.with_attachments(turn_attachments.clone()), d),
             Err(e) => {
                 if let Ok(mut guard) = state.lock() {
                     let _ = guard.app.finish_direct_execution(
@@ -1490,6 +1561,7 @@ pub fn chat(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &'st
                         data_dir.clone(),
                         conv_id.clone(),
                         user_text.clone(),
+                        turn_attachments.clone(),
                         spec,
                         maker_prof.clone(),
                         maker_key.clone(),
@@ -1529,7 +1601,7 @@ pub fn chat_with_ctx(ctx: &mut NodeContext, args: &Value) -> Result<Value, &'sta
     let (real_app, dummy_dir) = take_app_from_ctx(ctx)?;
 
     let mut harness = match build_harness(&data_dir, real_app) {
-        Ok(h) => h,
+        Ok(h) => h.with_attachments(extract_media_attachments(args)),
         Err((e, returned_app)) => {
             restore_app_to_ctx(ctx, returned_app, &dummy_dir);
             let _ = ctx.app.finish_direct_execution(
@@ -1676,6 +1748,169 @@ pub fn approve(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &
             .as_deref()
             .and_then(|r| r.strip_prefix("worker-task:"))
             .map(str::to_owned);
+
+        let run_async = worker_task_id.is_some()
+            || persisted.suspended.tool_name == "host_run_command";
+        if run_async {
+            if let Some(ref tid) = worker_task_id {
+                let _ = WorkerTaskStore::mark_status(&data_dir, tid, WorkerTaskStatus::Running);
+            }
+            let state_bg = state.clone();
+            let data_dir_bg = data_dir.clone();
+            let approval_id_bg = approval_id.to_owned();
+            let worker_task_id_bg = worker_task_id.clone();
+            let persisted_bg = persisted;
+            std::thread::spawn(move || {
+                let built = if let Some(ref tid) = worker_task_id_bg {
+                    if let Some((_, (maker_prof, maker_key))) =
+                        resolve_dual_mode_profiles(&data_dir_bg, &json!({ "dualMode": true }))
+                    {
+                        open_placeholder_app().ok().and_then(|(placeholder_app, dummy_dir)| {
+                            match build_worker_harness(
+                                &data_dir_bg,
+                                placeholder_app,
+                                maker_prof,
+                                maker_key,
+                                tid.clone(),
+                            ) {
+                                Ok(h) => Some((
+                                    h.with_app_accessor(make_shared_app_accessor(&state_bg)),
+                                    dummy_dir,
+                                )),
+                                Err(_) => {
+                                    let _ = std::fs::remove_dir_all(&dummy_dir);
+                                    None
+                                }
+                            }
+                        })
+                    } else {
+                        build_shared_standard_harness(&state_bg, &data_dir_bg)
+                            .ok()
+                            .map(|(h, d)| {
+                                (
+                                    h.with_role(HarnessRole::Worker {
+                                        data_dir: data_dir_bg.clone(),
+                                        task_id: tid.clone(),
+                                    }),
+                                    d,
+                                )
+                            })
+                    }
+                } else {
+                    build_shared_standard_harness(&state_bg, &data_dir_bg).ok()
+                };
+                let Some((mut harness, dummy_dir)) = built else {
+                    if let Some(ref tid) = worker_task_id_bg {
+                        let _ = WorkerTaskStore::fail_task(&data_dir_bg, tid, "HARNESS_BUILD_FAILED", None);
+                    }
+                    return;
+                };
+                harness.suspended_turn = Some(persisted_bg.suspended.clone());
+                let mut resumed_full_text = String::new();
+                let res = harness.resume_after_approval(&approval_id_bg, true, &mut |evt| {
+                    if let JarvisStreamEvent::Done { full_text: ft, .. } = evt {
+                        resumed_full_text = ft;
+                    }
+                });
+                let new_suspended = harness.suspended_turn.take();
+                drop(harness);
+                let _ = std::fs::remove_dir_all(&dummy_dir);
+
+                match res {
+                    Ok(final_text) => {
+                        if let Some(new_suspended) = new_suspended {
+                            let mut st = load_suspended_turns(&data_dir_bg);
+                            st.turns.insert(
+                                new_suspended.approval_id.clone(),
+                                PersistedSuspendedTurn {
+                                    suspended: new_suspended,
+                                    execution_id: persisted_bg.execution_id.clone(),
+                                    request_id: persisted_bg.request_id.clone(),
+                                },
+                            );
+                            let _ = save_suspended_turns(&data_dir_bg, &st);
+                            return;
+                        }
+                        let reply_to_save = if !final_text.is_empty() {
+                            final_text
+                        } else {
+                            resumed_full_text
+                        };
+                        if let Some(ref tid) = worker_task_id_bg {
+                            let _ = WorkerTaskStore::complete_task(
+                                &data_dir_bg,
+                                tid,
+                                &reply_to_save,
+                                TurnUsageSummary::default(),
+                            );
+                            save_worker_assistant_reply(
+                                &data_dir_bg,
+                                &persisted_bg.suspended.conversation_id,
+                                tid,
+                                &reply_to_save,
+                            );
+                        } else {
+                            if let Some(ref exec_id) = persisted_bg.execution_id {
+                                if let Ok(mut guard) = state_bg.lock() {
+                                    let _ = guard.app.finish_direct_execution(
+                                        exec_id,
+                                        DirectExecutionOutcome::Completed {
+                                            text: reply_to_save.clone(),
+                                            provider_reported_model: None,
+                                            input_tokens: None,
+                                            output_tokens: None,
+                                        },
+                                        now_millis(),
+                                    );
+                                }
+                            }
+                            update_or_save_assistant_reply(
+                                &data_dir_bg,
+                                &persisted_bg.suspended.conversation_id,
+                                persisted_bg.execution_id.as_deref(),
+                                &reply_to_save,
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        let err_reply = format!("审批后继续执行中断（{err}）。请查看细节或发送新指令继续。");
+                        if let Some(ref tid) = worker_task_id_bg {
+                            let _ = WorkerTaskStore::fail_task(&data_dir_bg, tid, &err, None);
+                            save_worker_assistant_reply(
+                                &data_dir_bg,
+                                &persisted_bg.suspended.conversation_id,
+                                tid,
+                                &err_reply,
+                            );
+                        } else {
+                            if let Some(ref exec_id) = persisted_bg.execution_id {
+                                if let Ok(mut guard) = state_bg.lock() {
+                                    let _ = guard.app.finish_direct_execution(
+                                        exec_id,
+                                        DirectExecutionOutcome::Failed { reason: err.clone() },
+                                        now_millis(),
+                                    );
+                                }
+                            }
+                            update_or_save_assistant_reply(
+                                &data_dir_bg,
+                                &persisted_bg.suspended.conversation_id,
+                                persisted_bg.execution_id.as_deref(),
+                                &err_reply,
+                            );
+                        }
+                    }
+                }
+            });
+            return Ok(json!({
+                "ok": true,
+                "approvalId": approval_id,
+                "async": true,
+                "status": "running",
+                "reply": "已批准，正在后台继续执行...",
+                "cards": [],
+            }));
+        }
 
         let (mut harness, dummy_dir) = if let Some(ref tid) = worker_task_id {
             let _ = WorkerTaskStore::mark_status(&data_dir, tid, WorkerTaskStatus::Running);

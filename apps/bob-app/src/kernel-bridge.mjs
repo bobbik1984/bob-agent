@@ -430,8 +430,14 @@ export function createKernelBridge(invoke, isAvailable) {
     execute: requestId => call('app_execute', { requestId }),
     executions: sessionId => call('app_executions', { sessionId }),
     cancel: executionId => call('app_cancel', { executionId }),
-    jarvisChat: ({ sessionId, requestId, messageId = null, content = null }) =>
-      call('app_jarvis_chat', { sessionId, requestId, messageId, content }),
+    jarvisChat: ({ sessionId, requestId, messageId = null, content = null, attachments = undefined }) =>
+      call('app_jarvis_chat', {
+        sessionId,
+        requestId,
+        messageId,
+        content,
+        ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {}),
+      }),
     jarvisWorkerTasks: (sessionId = null, afterSeq = 0) =>
       call('app_jarvis_worker_tasks', { sessionId, afterSeq }),
     jarvisWorkerCancel: taskId => call('app_jarvis_worker_cancel', { taskId }),

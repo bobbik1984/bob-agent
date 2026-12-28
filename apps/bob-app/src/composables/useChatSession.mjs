@@ -734,29 +734,103 @@ function isTextComposerFile(f) {
   return /\.(txt|md|json|ya?ml|csv|tsv|py|rs|js|mjs|cjs|ts|tsx|jsx|vue|html|css|scss|sh|bat|ps1|toml|ini|cfg|log|sql|gd|tscn)$/i.test(n);
 }
 
+function isImageComposerFile(f) {
+  const m = String(f?.type || '').toLowerCase();
+  const n = String(f?.name || '').toLowerCase();
+  if (m.startsWith('image/')) return true;
+  return /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(n);
+}
+
+function guessImageMimeType(f) {
+  const m = String(f?.type || '').toLowerCase();
+  if (m.startsWith('image/')) return m;
+  const n = String(f?.name || '').toLowerCase();
+  if (n.endsWith('.jpg') || n.endsWith('.jpeg')) return 'image/jpeg';
+  if (n.endsWith('.webp')) return 'image/webp';
+  if (n.endsWith('.gif')) return 'image/gif';
+  return 'image/png';
+}
+
+async function readImageComposerAttachment(f, onProgress) {
+  if (typeof FileReader === 'undefined' || typeof Blob === 'undefined' || !(f instanceof Blob)) {
+    return null;
+  }
+  const rawDataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onprogress = evt => {
+      if (evt.lengthComputable && evt.total > 0) {
+        onProgress?.(Math.min(95, Math.max(5, Math.round((evt.loaded / evt.total) * 100))));
+      }
+    };
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('FILE_READ_FAILED'));
+    reader.readAsDataURL(f);
+  });
+  let finalDataUrl = rawDataUrl;
+  // Preserve original crisp PNG/JPEG up to 2 MB (keeps QR codes razor-sharp); downscale larger photos cleanly.
+  if (
+    rawDataUrl.length > 2.8 * 1024 * 1024 &&
+    typeof Image !== 'undefined' &&
+    typeof document !== 'undefined'
+  ) {
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = rawDataUrl;
+      });
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round((img.width || 1) * scale));
+      canvas.height = Math.max(1, Math.round((img.height || 1) * scale));
+      const ctx2d = canvas.getContext('2d');
+      if (ctx2d) {
+        ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
+        finalDataUrl = canvas.toDataURL('image/jpeg', 0.88);
+      }
+    } catch {
+      // Fall back to original data URL if canvas resize fails.
+    }
+  }
+  const commaIdx = finalDataUrl.indexOf(',');
+  if (commaIdx < 0) return null;
+  const header = finalDataUrl.slice(0, commaIdx);
+  const b64 = finalDataUrl.slice(commaIdx + 1).trim();
+  const mimeMatch = /^data:([^;]+);base64$/i.exec(header);
+  const mimeType = mimeMatch ? mimeMatch[1].toLowerCase() : guessImageMimeType(f);
+  return { mimeType, dataBase64: b64 };
+}
+
 async function handleComposerFiles(event) {
   const files = Array.from(event?.target?.files || []);
   for (const f of files) {
     const id = crypto.randomUUID();
     const textCandidate =
       isTextComposerFile(f) && (f.size || 0) <= 256 * 1024;
+    const imageCandidate =
+      !textCandidate && isImageComposerFile(f) && (f.size || 0) <= 12 * 1024 * 1024;
+    const needsRead = textCandidate || imageCandidate;
     const item = {
       id,
       name: f.name || 'file',
       size: f.size || 0,
       type: f.type || '',
       content: '',
-      status: textCandidate ? 'reading' : 'ready',
-      progress: textCandidate ? 5 : 100,
+      mimeType: '',
+      dataBase64: '',
+      status: needsRead ? 'reading' : 'ready',
+      progress: needsRead ? 5 : 100,
       errorReason: '',
     };
     composerAttachments.value = [...composerAttachments.value, item];
+    const updateItem = patch => {
+      composerAttachments.value = composerAttachments.value.map(att =>
+        att.id === id ? { ...att, ...patch } : att,
+      );
+    };
     if (textCandidate) {
-      const updateItem = patch => {
-        composerAttachments.value = composerAttachments.value.map(att =>
-          att.id === id ? { ...att, ...patch } : att,
-        );
-      };
       try {
         let content = '';
         if (typeof FileReader !== 'undefined' && typeof Blob !== 'undefined' && f instanceof Blob) {
@@ -777,6 +851,22 @@ async function handleComposerFiles(event) {
           content = await f.text();
         }
         updateItem({ content, status: 'ready', progress: 100 });
+      } catch {
+        updateItem({ status: 'error', progress: 0, errorReason: 'FILE_READ_FAILED' });
+      }
+    } else if (imageCandidate) {
+      try {
+        const parsed = await readImageComposerAttachment(f, pct => updateItem({ progress: pct }));
+        if (parsed?.dataBase64) {
+          updateItem({
+            mimeType: parsed.mimeType,
+            dataBase64: parsed.dataBase64,
+            status: 'ready',
+            progress: 100,
+          });
+        } else {
+          updateItem({ status: 'ready', progress: 100 });
+        }
       } catch {
         updateItem({ status: 'error', progress: 0, errorReason: 'FILE_READ_FAILED' });
       }
@@ -2296,6 +2386,12 @@ async function send(opts = {}) {
     }
   }
   if (!isolatedPrompt && !canSend.value) return;
+  const pendingMediaAttachments = isolatedPrompt
+    ? []
+    : composerAttachments.value
+        .filter(a => a.dataBase64 && a.mimeType)
+        .slice(0, 4)
+        .map(a => ({ name: a.name, mimeType: a.mimeType, dataBase64: a.dataBase64 }));
   const attBlock = isolatedPrompt ? '' : formatComposerAttachments(composerAttachments.value);
   const sentText = fromQueue
     ? String(opts.queuedText || '').trim()
@@ -2392,7 +2488,13 @@ async function send(opts = {}) {
           ? await kernelBridge.assistantExecute(receipt.request_id)
           : (((browserClient && directProviderEnabled.value) || isRemoteHomeMode) && sessionId.value === assistantConversationId.value
               ? (typeof ctx.jarvisHome?.runJarvisTurn === 'function'
-                  ? await ctx.jarvisHome.runJarvisTurn({ sessionId: sessionId.value, requestId: receipt.request_id, messageId: receipt.message_id, content: sentText })
+                  ? await ctx.jarvisHome.runJarvisTurn({
+                      sessionId: sessionId.value,
+                      requestId: receipt.request_id,
+                      messageId: receipt.message_id,
+                      content: sentText,
+                      attachments: pendingMediaAttachments,
+                    })
                   : await kernelBridge.assistantExecute(receipt.request_id))
               : await executionController.dispatch(receipt));
         assistantNextPoll = 0;

@@ -645,6 +645,9 @@ export function useJarvisHome(ctx = {}) {
         updateCardStatus(cardId, 'failed', errMsg);
       } else {
         updateCardStatus(cardId, 'approved');
+        if (res?.async) {
+          ensureWorkerPolling(sessionId);
+        }
         if (res?.approval && typeof res.approval === 'object') {
           upsertApproval(res.approval);
         }
@@ -960,7 +963,7 @@ export function useJarvisHome(ctx = {}) {
     }
   }
 
-  async function runJarvisTurn({ sessionId, requestId, messageId, content, onDelta }) {
+  async function runJarvisTurn({ sessionId, requestId, messageId, content, attachments = [], onDelta }) {
     jarvisStreaming.value = true;
     jarvisSpeaking.value = false;
     lastTurnStoppedByUser.value = false;
@@ -968,12 +971,13 @@ export function useJarvisHome(ctx = {}) {
     streamingSessionId.value = sessionId;
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     activeTurnAbortController = controller;
+    const wireAttachments = Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined;
 
     try {
       if (isBobNodeRuntime()) {
         try {
           const res = await streamJarvisTurn(
-            { sessionId, requestId, messageId, content },
+            { sessionId, requestId, messageId, content, ...(wireAttachments ? { attachments: wireAttachments } : {}) },
             evt => handleStreamEvent(evt, { sessionId, requestId, messageId, content, onDelta }),
             { signal: controller?.signal },
           );
@@ -1000,6 +1004,7 @@ export function useJarvisHome(ctx = {}) {
               requestId,
               messageId,
               content,
+              ...(wireAttachments ? { attachments: wireAttachments } : {}),
             });
             if (controller?.signal?.aborted || lastTurnStoppedByUser.value) {
               return { id: requestId, ok: true, stopped: true };
@@ -1040,6 +1045,7 @@ export function useJarvisHome(ctx = {}) {
             requestId,
             messageId,
             content,
+            ...(wireAttachments ? { attachments: wireAttachments } : {}),
           });
           const taskPayload = res?.dispatched_task || res?.worker_task || null;
           if (taskPayload && (taskPayload.task_id || taskPayload.taskId)) {
