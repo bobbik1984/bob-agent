@@ -49,7 +49,7 @@ impl OAuthHttpResponse {
                 ("X-Frame-Options".to_owned(), "DENY".to_owned()),
                 (
                     "Content-Security-Policy".to_owned(),
-                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'".to_owned(),
+                    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'".to_owned(),
                 ),
             ],
             body: html.into_bytes(),
@@ -1089,6 +1089,16 @@ mod tests {
         );
         let get_resp = handle_authorize_get(dir.path(), &query, origin, now);
         assert_eq!(get_resp.status, 200);
+        let csp = get_resp
+            .extra_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("Content-Security-Policy"))
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        assert!(
+            !csp.contains("form-action"),
+            "OAuth consent CSP must not block cross-origin 302 form redirects: {csp}"
+        );
         let html = String::from_utf8(get_resp.body).unwrap();
         let marker = r#"name="csrf_nonce" value=""#;
         let idx = html.find(marker).unwrap() + marker.len();
