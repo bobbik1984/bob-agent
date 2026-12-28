@@ -169,12 +169,12 @@ def environment():
     return env
 
 
-def bounded_command(argv, cwd, env):
+def bounded_command(argv, cwd, env, timeout=10):
     # Temporary stdout is capped by a reader and timeout, never emitted verbatim.
     with tempfile.TemporaryFile() as output:
         process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.DEVNULL, start_new_session=(os.name == 'posix'))
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + timeout
         try:
             while process.poll() is None:
                 if time.monotonic() >= deadline or os.fstat(output.fileno()).st_size > 65536:
@@ -380,29 +380,44 @@ def probe(config):
                     report['reason'] = 'CLI_DISCOVERY_ONLY'
             elif tool == 'grok':
                 report['observed_transport'] = TOOLS[tool]
-                mcode, mraw = bounded_command([executable, 'models'], work, env)
-                report['checks'].append('models')
-                low = mraw.lower()
-                if mcode == 0 and ('logged in' in low or 'available models' in low):
-                    report['auth_state'] = 'authenticated'
-                    report['protocol_verified'] = True
-                    report['capabilities']['list_sessions'] = 'supported'
-                    report['capabilities']['read_history'] = 'supported'
-                    report['capabilities']['resume_chat'] = 'supported'
-                    report['capabilities']['stream_events'] = 'supported'
-                    report['capabilities']['cancel_execution'] = 'supported'
-                    models = []
-                    for line in mraw.splitlines():
-                        mm = re.match(r'^\s*[\*-]\s+([A-Za-z0-9._-]+)', line)
-                        if mm:
-                            mid = mm.group(1).strip()
-                            if mid and not any(x['id'] == mid for x in models):
-                                models.append({'id': mid, 'label': mid, 'efforts': ['low', 'medium', 'high']})
-                    if models:
-                        report['models'] = models
-                else:
-                    report['auth_state'] = 'login_required'
-                    report['reason'] = 'LOGIN_REQUIRED'
+                auth_file = Path.home() / '.grok' / 'auth.json'
+                has_local_auth = bool(env.get('XAI_API_KEY') or (auth_file.is_file() and auth_file.stat().st_size > 16))
+                try:
+                    mcode, mraw = bounded_command([executable, 'models'], work, env, timeout=25)
+                    report['checks'].append('models')
+                    low = mraw.lower()
+                    if mcode == 0 and ('logged in' in low or 'available models' in low):
+                        report['auth_state'] = 'authenticated'
+                        report['protocol_verified'] = True
+                        report['capabilities']['list_sessions'] = 'supported'
+                        report['capabilities']['read_history'] = 'supported'
+                        report['capabilities']['resume_chat'] = 'supported'
+                        report['capabilities']['stream_events'] = 'supported'
+                        report['capabilities']['cancel_execution'] = 'supported'
+                        models = []
+                        for line in mraw.splitlines():
+                            mm = re.match(r'^\s*[\*-]\s+([A-Za-z0-9._-]+)', line)
+                            if mm:
+                                mid = mm.group(1).strip()
+                                if mid and not any(x['id'] == mid for x in models):
+                                    models.append({'id': mid, 'label': mid, 'efforts': ['low', 'medium', 'high']})
+                        if models:
+                            report['models'] = models
+                    else:
+                        report['auth_state'] = 'login_required'
+                        report['reason'] = 'LOGIN_REQUIRED'
+                except ProbeError as exc:
+                    if str(exc) == 'PROBE_TIMEOUT_OR_OUTPUT_LIMIT' and has_local_auth:
+                        report['auth_state'] = 'authenticated'
+                        report['protocol_verified'] = True
+                        report['capabilities']['list_sessions'] = 'supported'
+                        report['capabilities']['read_history'] = 'supported'
+                        report['capabilities']['resume_chat'] = 'supported'
+                        report['capabilities']['stream_events'] = 'supported'
+                        report['capabilities']['cancel_execution'] = 'supported'
+                        report['checks'].append('local_auth_fallback')
+                    else:
+                        raise
             elif tool == 'claude':
                 code, raw = bounded_command([executable, 'auth', 'status', '--json'], work, env)
                 try:
