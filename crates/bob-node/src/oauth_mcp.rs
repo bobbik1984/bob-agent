@@ -165,7 +165,9 @@ fn open_db(dir: &Path) -> Result<Connection, &'static str> {
          CREATE TABLE IF NOT EXISTS oauth_csrf(
              nonce TEXT PRIMARY KEY,
              expires_at INTEGER NOT NULL,
-             used INTEGER NOT NULL DEFAULT 0
+             used INTEGER NOT NULL DEFAULT 0,
+             approved_code_hash TEXT,
+             approved_redirect TEXT
          );
          CREATE TABLE IF NOT EXISTS oauth_refresh_tokens(
              token_hash TEXT PRIMARY KEY,
@@ -178,6 +180,8 @@ fn open_db(dir: &Path) -> Result<Connection, &'static str> {
          );",
     )
     .map_err(|_| "OAUTH_STORE_UNAVAILABLE")?;
+    let _ = conn.execute("ALTER TABLE oauth_csrf ADD COLUMN approved_code_hash TEXT", []);
+    let _ = conn.execute("ALTER TABLE oauth_csrf ADD COLUMN approved_redirect TEXT", []);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -394,7 +398,7 @@ pub fn handle_authorize_get(
         Ok(n) => n,
         Err(_) => return render_error_page("无法生成安全随机数"),
     };
-    let _ = conn.execute("DELETE FROM oauth_csrf WHERE expires_at <= ?1 OR used = 1", [now]);
+    let _ = conn.execute("DELETE FROM oauth_csrf WHERE expires_at <= ?1", [now]);
     if conn
         .execute(
             "INSERT INTO oauth_csrf(nonce, expires_at, used) VALUES(?1, ?2, 0)",
@@ -404,6 +408,13 @@ pub fn handle_authorize_get(
     {
         return render_error_page("无法写入授权会话");
     }
+    let nonce_prefix: String = csrf_nonce.chars().take(6).collect();
+    eprintln!(
+        "[oauth_mcp] GET /oauth/authorize ok client_id={} redirect_host={} nonce={}",
+        client_id,
+        extract_host_display(redirect_uri),
+        nonce_prefix
+    );
 
     let needs_password = node_access::enabled(dir);
     let callback_host = extract_host_display(redirect_uri);
@@ -463,6 +474,7 @@ pub fn handle_authorize_post(
         return render_error_page("缺少必需的 PKCE 校验参数");
     }
 
+    let nonce_prefix: String = csrf_nonce.chars().take(6).collect();
     let csrf_ok = conn
         .execute(
             "UPDATE oauth_csrf SET used = 1 WHERE nonce = ?1 AND used = 0 AND expires_at > ?2",
@@ -471,6 +483,53 @@ pub fn handle_authorize_post(
         .unwrap_or(0)
         == 1;
     if !csrf_ok {
+        if decision == "approve" && !csrf_nonce.is_empty() {
+            let replay_row: Option<(Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT approved_code_hash, approved_redirect FROM oauth_csrf WHERE nonce = ?1 AND used = 1 AND expires_at > ?2",
+                    params![csrf_nonce, now],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .unwrap_or(None);
+            if let Some((Some(code_hash), Some(approved_redirect))) = replay_row {
+                let code_row: Option<(String, String, String, i64, i64)> = conn
+                    .query_row(
+                        "SELECT client_id, redirect_uri, code_challenge, expires_at, used FROM oauth_auth_codes WHERE code_hash = ?1",
+                        [&code_hash],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .optional()
+                    .unwrap_or(None);
+                if let Some((stored_cid, stored_redir, stored_challenge, code_exp, code_used)) = code_row {
+                    if stored_cid == client_id
+                        && stored_redir == redirect_uri
+                        && stored_challenge == code_challenge
+                    {
+                        if code_used == 0 && code_exp > now {
+                            eprintln!(
+                                "[oauth_mcp] POST /oauth/authorize idempotent_replay -> 302 client_id={} redirect_host={} nonce={}",
+                                client_id,
+                                extract_host_display(redirect_uri),
+                                nonce_prefix
+                            );
+                            return OAuthHttpResponse::redirect(approved_redirect);
+                        }
+                        if code_used != 0 {
+                            eprintln!(
+                                "[oauth_mcp] POST /oauth/authorize already_completed client_id={} nonce={}",
+                                client_id, nonce_prefix
+                            );
+                            return render_error_page("该授权已完成，请返回 Gemini 查看连接状态");
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "[oauth_mcp] POST /oauth/authorize csrf_miss client_id={} decision={} nonce={}",
+            client_id, decision, nonce_prefix
+        );
         return render_error_page("授权页面已过期，请从 Gemini App 重新发起连接");
     }
 
@@ -549,6 +608,16 @@ pub fn handle_authorize_post(
         loc.push_str("&state=");
         loc.push_str(&url_encode(state));
     }
+    let _ = conn.execute(
+        "UPDATE oauth_csrf SET approved_code_hash = ?1, approved_redirect = ?2 WHERE nonce = ?3",
+        params![code_hash, loc, csrf_nonce],
+    );
+    eprintln!(
+        "[oauth_mcp] POST /oauth/authorize approved -> 302 client_id={} redirect_host={} nonce={}",
+        client_id,
+        extract_host_display(redirect_uri),
+        nonce_prefix
+    );
     OAuthHttpResponse::redirect(loc)
 }
 
@@ -585,7 +654,7 @@ pub fn handle_token(
         Err(_) => return OAuthHttpResponse::json(500, json!({"error": "server_error"})),
     };
 
-    match grant_type {
+    let resp = match grant_type {
         "authorization_code" => {
             let code = params.get("code").map(String::as_str).unwrap_or("").trim();
             let redirect_uri = params.get("redirect_uri").map(String::as_str).unwrap_or("").trim();
@@ -676,7 +745,12 @@ pub fn handle_token(
             400,
             json!({"error": "unsupported_grant_type"}),
         ),
-    }
+    };
+    eprintln!(
+        "[oauth_mcp] POST /oauth/token grant_type={} client_id={} status={}",
+        grant_type, client_id, resp.status
+    );
+    resp
 }
 
 fn mint_token_pair(
@@ -1122,6 +1196,17 @@ mod tests {
             .unwrap()
             .1
             .clone();
+        // Duplicate POST with the same csrf_nonce while auth code is still unused replays the same 302 redirect
+        let replay_resp = handle_authorize_post(dir.path(), &form_body, origin, now + 1500);
+        assert_eq!(replay_resp.status, 302);
+        let replay_location = replay_resp
+            .extra_headers
+            .iter()
+            .find(|(k, _)| k == "Location")
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(replay_location, location);
         assert!(location.contains("state=xyz123"));
         assert!(location.contains("iss=https%3A%2F%2Fbob-online.bobbik.org"));
         let code_qs = location.split('?').nth(1).unwrap();
