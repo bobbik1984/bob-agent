@@ -2564,6 +2564,9 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
             .map_err(|_| "RECONCILE_FAILED")?;
             serde_json::to_value(list).map_err(|_| "QUEUE_SERIALIZE_FAILED")
         }
+        cmd if cmd.starts_with("app_session_archive_") => {
+            handle_session_archive_rpc(data_dir, cmd, args)
+        }
         cmd if cmd.starts_with("app_html_review_") => {
             html_review_guard::handle_html_review_rpc(data_dir, cmd, args)
         }
@@ -3832,6 +3835,9 @@ fn execute_unlocked_harness_rpc_inner(
                 }
             }
         }
+        cmd if cmd.starts_with("app_session_archive_") => {
+            handle_session_archive_rpc(data_dir, cmd, args)
+        }
         cmd if cmd.starts_with("app_html_review_") => {
             html_review_guard::handle_html_review_rpc(data_dir, cmd, args)
         }
@@ -3842,6 +3848,150 @@ fn execute_unlocked_harness_rpc_inner(
             bob_runtime::runtime_rpc::dispatch_runtime_rpc(data_dir, cmd, args)
         }
         _ => Err("UNSUPPORTED_COMMAND"),
+    }
+}
+
+fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key && !v.trim().is_empty() {
+                return Some(v.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn handle_session_archive_rpc(
+    data_dir: &Path,
+    cmd: &str,
+    args: &Value,
+) -> Result<Value, &'static str> {
+    let connection = args
+        .get("connectionId")
+        .or_else(|| args.get("nodeId"))
+        .and_then(Value::as_str)
+        .unwrap_or("local");
+
+    if connection != "local"
+        && matches!(
+            cmd,
+            "app_session_archive_scan"
+                | "app_session_archive_compact"
+                | "app_session_archive_media"
+        )
+    {
+        let runtime = ModelHubRuntime::new(
+            data_dir.to_path_buf(),
+            Box::new(
+                bob_runtime::FileVaultSecretStore::open(data_dir)
+                    .map_err(|_| "SECRET_STORE_UNAVAILABLE")?,
+            ),
+        );
+        let mut forwarded_args = args.clone();
+        if let Some(obj) = forwarded_args.as_object_mut() {
+            obj.entry("nodeId".to_owned())
+                .or_insert_with(|| json!(connection));
+        }
+        let mut remote_res = bob_runtime::node_pairing::forward_dsh_rpc_to_remote_node(
+            &runtime,
+            connection,
+            cmd,
+            &forwarded_args,
+        )?;
+        // Mirror compacted remote digest onto the hub so Main Assistant & UI see it immediately.
+        if cmd == "app_session_archive_compact" {
+            if let Ok(mut digest) =
+                serde_json::from_value::<bob_runtime::session_archive::SessionArchiveDigest>(
+                    remote_res.clone(),
+                )
+            {
+                if digest.node_id == "local" {
+                    digest.node_id = connection.to_owned();
+                    digest.archive_id = bob_runtime::session_archive::make_archive_id(
+                        connection,
+                        &digest.session_id,
+                    );
+                }
+                let _ = bob_runtime::session_archive::save_digest(data_dir, &digest);
+                if let Ok(v) = serde_json::to_value(&digest) {
+                    remote_res = v;
+                }
+            }
+        }
+        return Ok(remote_res);
+    }
+
+    bob_runtime::runtime_rpc::dispatch_runtime_rpc(data_dir, cmd, args)
+}
+
+fn handle_session_archive_media_http(
+    mut stream: TcpStream,
+    data_dir: &Path,
+    filename: &str,
+    connection_id: Option<&str>,
+) {
+    use bob_runtime::base64::Engine as _;
+    let clean_name = filename.trim();
+    if !bob_runtime::session_archive::is_valid_media_filename(clean_name) {
+        write_json_response(&mut stream, 400, r#"{"error":"SESSION_ARCHIVE_MEDIA_INVALID"}"#);
+        return;
+    }
+
+    let local_attempt = bob_runtime::session_archive::read_media_file(data_dir, clean_name);
+    let resolved = match local_attempt {
+        Ok(pair) => Ok(pair),
+        Err(_) => {
+            if let Some(cid) = connection_id.filter(|c| !c.is_empty() && *c != "local") {
+                let runtime = match bob_runtime::FileVaultSecretStore::open(data_dir) {
+                    Ok(store) => ModelHubRuntime::new(data_dir.to_path_buf(), Box::new(store)),
+                    Err(_) => {
+                        write_json_response(&mut stream, 500, r#"{"error":"SECRET_STORE_UNAVAILABLE"}"#);
+                        return;
+                    }
+                };
+                bob_runtime::node_pairing::forward_dsh_rpc_to_remote_node(
+                    &runtime,
+                    cid,
+                    "app_session_archive_media",
+                    &json!({ "connectionId": cid, "file": clean_name }),
+                )
+                .and_then(|v| {
+                    let b64 = v["dataBase64"]
+                        .as_str()
+                        .ok_or("SESSION_ARCHIVE_MEDIA_NOT_FOUND")?;
+                    let bytes = bob_runtime::base64::engine::general_purpose::STANDARD
+                        .decode(b64)
+                        .map_err(|_| "SESSION_ARCHIVE_MEDIA_INVALID")?;
+                    let mime = match v["mime"].as_str() {
+                        Some("image/webp") => "image/webp",
+                        Some("image/jpeg") => "image/jpeg",
+                        Some("image/png") => "image/png",
+                        Some("image/gif") => "image/gif",
+                        _ => "application/octet-stream",
+                    };
+                    Ok((bytes, mime))
+                })
+            } else {
+                Err("SESSION_ARCHIVE_MEDIA_NOT_FOUND")
+            }
+        }
+    };
+
+    match resolved {
+        Ok((bytes, mime)) => {
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: public, max-age=31536000, immutable\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&bytes);
+        }
+        Err(code) => {
+            let status = if code == "SESSION_ARCHIVE_MEDIA_NOT_FOUND" { 404 } else { 400 };
+            let body = json!({ "error": code }).to_string();
+            write_json_response(&mut stream, status, &body);
+        }
     }
 }
 
@@ -4217,7 +4367,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let scope=node_access::authorize(&access_dir,auth_header.as_deref(),now_millis());
             let allowed=match scope {
                 Ok(ref role) if role=="owner" => !path.starts_with("/api/client/v1/"),
-                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
+                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path.starts_with("/api/session-archive/media/") || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
                     "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|"app_cancel"|
                     "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_catalog_sync_settings_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
                     "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
@@ -4232,6 +4382,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")
                     || cmd.starts_with("app_assistant_")
                     || cmd.starts_with("app_project_")
+                    || cmd.starts_with("app_session_archive_")
                     || cmd.starts_with("app_html_review_")
                     || cmd.starts_with("app_plugin")
                     || cmd.starts_with("app_conversation_")
@@ -4324,6 +4475,16 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             return;
         }
         crate::gdrive_relay::handle_stream(stream, &access_dir, query, range_header.as_deref());
+        return;
+    }
+
+    if let Some(filename) = path.strip_prefix("/api/session-archive/media/") {
+        if method != "GET" {
+            write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        let conn_id = query_param(query, "connectionId");
+        handle_session_archive_media_http(stream, &access_dir, filename, conn_id.as_deref());
         return;
     }
 
@@ -4753,6 +4914,11 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 | "app_claude_review"
                 | "app_claude_artifacts"
                 | "app_claude_preview"
+                | "app_session_archive_scan"
+                | "app_session_archive_compact"
+                | "app_session_archive_list"
+                | "app_session_archive_get"
+                | "app_session_archive_media"
         ) {
             let cmd = command.trim();
             let data_dir = guard.runtime.data_dir.clone();

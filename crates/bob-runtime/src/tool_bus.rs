@@ -855,6 +855,42 @@ impl BobToolBus {
             },
         );
 
+        // 7d. session_archive_list & session_archive_read (Main Assistant project digest lookup)
+        self.specs.insert(
+            "session_archive_list".to_string(),
+            ToolSpec {
+                name: "session_archive_list".to_string(),
+                description: "Lists archived work-session digests across nodes and projects (node_name, project_name, session_title, time_span_label, summary_preview). Use this to quickly understand recent project milestones before dispatching new work to a node."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "project": { "type": "string", "description": "Optional project ID, project name, or workspace substring filter" },
+                        "node": { "type": "string", "description": "Optional node ID or node name filter" },
+                        "query": { "type": "string", "description": "Optional keyword filter across title and summary" }
+                    }
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
+        self.specs.insert(
+            "session_archive_read".to_string(),
+            ToolSpec {
+                name: "session_archive_read".to_string(),
+                description: "Reads the full structured digest of an archived work session, including node_name, project_name, workspace, session_title, time_span_label, summary_markdown, artifacts list, key reference images, and handoff_prompt."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "archive_id": { "type": "string", "description": "Archive ID or original session_id from session_archive_list" }
+                    },
+                    "required": ["archive_id"]
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
         // 8. dispatch_to_node_session / node_bootstrap_workspace / orchestration_status
         self.specs.insert(
             "dispatch_to_node_session".to_string(),
@@ -1662,9 +1698,18 @@ impl BobToolBus {
                     .as_deref()
                     .map(crate::external_todos::list_external_source_summaries)
                     .unwrap_or_default();
+                let recent_session_archives: Vec<_> = self
+                    .data_dir
+                    .as_deref()
+                    .map(|dir| crate::session_archive::list_archives(dir, None, None, None))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(12)
+                    .collect();
                 Ok(ToolBusOutcome::Executed { output: json!({"projects":projects,"configured_nodes":nodes,"compute_nodes":compute_nodes,
                     "subscription_quotas":subscription_quotas,
                     "external_todo_sources":external_todo_sources,
+                    "recent_session_archives":recent_session_archives,
                     "quota_routing_policy":"Prefer included subscription CLIs (agy for Antigravity Claude/Gemini; codex for GPT/Astra) on online nodes with available quota over pay-as-you-go external APIs (e.g. OpenRouter). Never read .env secrets or silently spend PAYG balance without explicit user approval.",
                     "calendar":"Shared personal events and independent/project todos, read with schedule_list; create on local or external platforms with todo_add(source=...); edit existing local or ext:* IDs with schedule_update.",
                     "execution":"Node tool policy is necessary but not sufficient: installation, authentication and workspace grants must also be verified. Readable history is not execution permission."}), card:None })
@@ -2511,6 +2556,31 @@ impl BobToolBus {
                 };
                 Ok(ToolBusOutcome::Executed {
                     output: json!({ "runs": runs }),
+                    card: None,
+                })
+            }
+            "session_archive_list" => {
+                let dir = self.data_dir.as_deref().unwrap_or_else(|| Path::new("."));
+                let project = args.get("project").and_then(Value::as_str);
+                let node = args.get("node").and_then(Value::as_str);
+                let query = args.get("query").and_then(Value::as_str);
+                let archives = crate::session_archive::list_archives(dir, project, node, query);
+                Ok(ToolBusOutcome::Executed {
+                    output: json!({ "count": archives.len(), "archives": archives }),
+                    card: None,
+                })
+            }
+            "session_archive_read" => {
+                let dir = self.data_dir.as_deref().unwrap_or_else(|| Path::new("."));
+                let id = args
+                    .get("archive_id")
+                    .or_else(|| args.get("session_id"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "SESSION_ARCHIVE_ID_REQUIRED".to_string())?;
+                let digest = crate::session_archive::get_archive(dir, id)
+                    .map_err(|e| format!("SESSION_ARCHIVE_ERROR: {e}"))?;
+                Ok(ToolBusOutcome::Executed {
+                    output: serde_json::to_value(digest).map_err(|e| format!("SERIALIZE_ERROR: {e}"))?,
                     card: None,
                 })
             }

@@ -86,6 +86,11 @@ pub fn is_runtime_rpc_command(command: &str) -> bool {
             | "app_orchestration_continue"
             | "app_orchestration_cancel"
             | "app_node_bootstrap_workspace"
+            | "app_session_archive_scan"
+            | "app_session_archive_compact"
+            | "app_session_archive_list"
+            | "app_session_archive_get"
+            | "app_session_archive_media"
     )
 }
 
@@ -837,6 +842,63 @@ pub fn dispatch_runtime_rpc(
             )
             .map_err(|_| "RECONCILE_FAILED")?;
             serde_json::to_value(list).map_err(|_| "QUEUE_SERIALIZE_FAILED")
+        }
+
+        "app_session_archive_scan" => {
+            let node_id = args
+                .get("nodeId")
+                .or_else(|| args.get("connectionId"))
+                .and_then(Value::as_str)
+                .unwrap_or("local");
+            let node_name = args
+                .get("nodeName")
+                .and_then(Value::as_str)
+                .unwrap_or(node_id);
+            let min_bytes = args.get("minBytes").and_then(Value::as_u64);
+            let report = crate::session_archive::scan_storage_candidates(
+                data_dir, node_id, node_name, min_bytes,
+            );
+            serde_json::to_value(report).map_err(|_| "SESSION_ARCHIVE_SERIALIZE_FAILED")
+        }
+
+        "app_session_archive_compact" => {
+            let req: crate::session_archive::CompactRequest =
+                serde_json::from_value(args.clone()).map_err(|_| "SESSION_ARCHIVE_REQUEST_INVALID")?;
+            let digest = crate::session_archive::compact_session_jsonl(data_dir, &req)?;
+            serde_json::to_value(digest).map_err(|_| "SESSION_ARCHIVE_SERIALIZE_FAILED")
+        }
+
+        "app_session_archive_list" => {
+            let project = args.get("projectId").or_else(|| args.get("project")).and_then(Value::as_str);
+            let node = args.get("nodeId").or_else(|| args.get("node")).and_then(Value::as_str);
+            let query = args.get("query").and_then(Value::as_str);
+            let list = crate::session_archive::list_archives(data_dir, project, node, query);
+            serde_json::to_value(list).map_err(|_| "SESSION_ARCHIVE_SERIALIZE_FAILED")
+        }
+
+        "app_session_archive_get" => {
+            let id = args
+                .get("archiveId")
+                .or_else(|| args.get("sessionId"))
+                .or_else(|| args.get("id"))
+                .and_then(Value::as_str)
+                .ok_or("SESSION_ARCHIVE_ID_REQUIRED")?;
+            let digest = crate::session_archive::get_archive(data_dir, id)?;
+            serde_json::to_value(digest).map_err(|_| "SESSION_ARCHIVE_SERIALIZE_FAILED")
+        }
+
+        "app_session_archive_media" => {
+            use base64::Engine as _;
+            let file = args
+                .get("file")
+                .and_then(Value::as_str)
+                .ok_or("SESSION_ARCHIVE_MEDIA_INVALID")?;
+            let (bytes, mime) = crate::session_archive::read_media_file(data_dir, file)?;
+            Ok(json!({
+                "file": file,
+                "mime": mime,
+                "dataBase64": base64::engine::general_purpose::STANDARD.encode(&bytes)
+            }))
         }
 
         _ => Err("COMMAND_UNKNOWN"),

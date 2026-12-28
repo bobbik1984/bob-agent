@@ -13,8 +13,17 @@ import {deviceGroups} from './device-paths.mjs';
 import {checkPath,pathState,pathHealth} from './path-health.mjs';
 import NodeConnect from './NodeConnect.vue';
 import NodeToolSettings from './NodeToolSettings.vue';
+import NodeStorageManagerModal from './components/NodeStorageManagerModal.vue';
 const addNode = ref(false);
 const webScannerOpen = ref(false);
+const storageModalState = ref({ open: false, connectionId: 'local', nodeName: 'Local' });
+function openNodeStorage(connectionId, nodeName) {
+  storageModalState.value = {
+    open: true,
+    connectionId: connectionId || 'local',
+    nodeName: nodeName || connectionId || 'Local',
+  };
+}
 import { createPairingScanController } from './pairing-scan-controller.mjs';
 import {
   dismissRemoteHomePrompt,
@@ -534,13 +543,29 @@ onUnmounted(() => {
     </section>
 
     <section class="hub-card" :aria-label="t('connectionListTitle')">
-      <div class="hub-card-header"><h3>{{ t('connectionListTitle') }}</h3><button type="button" @click="addNode=true">{{ t('connectionAdd') }}</button></div>
+      <div class="hub-card-header">
+        <h3>{{ t('connectionListTitle') }}</h3>
+        <div class="provider-actions">
+          <button type="button" class="mini-ghost-btn" @click="openNodeStorage('local', t('nodeMenuPrimaryTitle'))">{{ t('storageManagerOpenBtn') }}</button>
+          <button type="button" @click="addNode=true">{{ t('connectionAdd') }}</button>
+        </div>
+      </div>
       <NodeToolSettings :global="true" />
       <NodeConnect v-if="addNode" @close="addNode=false" @connected="loadConnections();emit('changed')" />
       <p v-if="connectionError" role="alert">{{ t(connectionError) }}</p>
       <p v-if="!connections.length && !connectionForm" class="view-card-desc">{{ t('connectionEmpty') }}</p>
       <article v-for="device in devices" :key="device.id" class="connection-device">
-        <h4>{{ device.label }}</h4>
+        <div class="hub-card-header">
+          <h4>{{ device.label }}</h4>
+          <button
+            v-if="device.paths?.[0]?.id"
+            type="button"
+            class="mini-ghost-btn"
+            @click="openNodeStorage(device.paths[0].id, device.label)"
+          >
+            {{ t('storageManagerOpenBtn') }}
+          </button>
+        </div>
         <NodeToolSettings :paths="device.paths" />
         <button type="button" @click="editConnection(null,device.id)">{{ t('connectionAddPath') }}</button>
         <div v-for="node in device.paths" :key="node.id" class="connection-list-row">
@@ -563,6 +588,12 @@ onUnmounted(() => {
       </div>
       <p class="view-card-desc">{{ t('connectionProtocolBoundary') }}</p>
     </section>
+    <NodeStorageManagerModal
+      :open="storageModalState.open"
+      :connection-id="storageModalState.connectionId"
+      :node-name="storageModalState.nodeName"
+      @close="storageModalState.open = false"
+    />
     <details v-if="capabilities?.can_host || capabilities?.can_scan" :open="browserClient" class="connection-pairing-details"><summary>{{ t('connectionPairDevice') }}</summary>
     <section
       v-if="open"

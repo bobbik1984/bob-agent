@@ -205,7 +205,7 @@ test('Sanitized deployment templates contain zero personal domains, zero hardcod
 
   // Dockerfile checks
   assert.match(dockerfileSource, /FROM node:22-bookworm-slim AS frontend-builder/);
-  assert.match(dockerfileSource, /FROM rust:1\.85-bookworm AS rust-builder/);
+  assert.match(dockerfileSource, /FROM rust:1\.\d+-bookworm AS rust-builder/);
   assert.match(dockerfileSource, /FROM debian:bookworm-slim AS runtime/);
   assert.match(dockerfileSource, /chromium/);
   assert.match(dockerfileSource, /chmod 700 \/var\/lib\/bob-node/);

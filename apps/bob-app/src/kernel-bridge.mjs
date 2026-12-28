@@ -562,5 +562,15 @@ export function createKernelBridge(invoke, isAvailable) {
         subscriptionCli: subscriptionCli || null,
         approveApi,
       }),
+    sessionArchiveScan: (connectionId = 'local', nodeName = null, minBytes = null) =>
+      call('app_session_archive_scan', {
+        connectionId,
+        ...(nodeName ? { nodeName } : {}),
+        ...(minBytes ? { minBytes } : {}),
+      }),
+    sessionArchiveCompact: payload => call('app_session_archive_compact', payload || {}),
+    sessionArchiveList: (filters = {}) => call('app_session_archive_list', filters || {}),
+    sessionArchiveGet: idOrSession =>
+      call('app_session_archive_get', { archiveId: idOrSession, sessionId: idOrSession }),
   };
 }

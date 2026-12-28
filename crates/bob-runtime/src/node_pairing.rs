@@ -1206,6 +1206,8 @@ fn forwarded_rpc_timeout_secs(command: &str, args: &Value) -> u64 {
         // Native conversion <=110s; DSH can additionally read history, stat,
         // download and re-stat before rendering. Keep the outer budget larger.
         240
+    } else if command == "app_session_archive_compact" {
+        180
     } else if matches!(command, "app_attachment_upload_chunk" | "app_attachment_finalize") {
         45
     } else if command == "app_dsh_list" {

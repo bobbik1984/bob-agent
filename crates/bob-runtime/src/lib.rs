@@ -39,6 +39,7 @@ pub mod project_context;
 pub mod project_registry;
 pub mod routines;
 pub mod runtime_rpc;
+pub mod session_archive;
 pub mod subagent_pool;
 pub mod tool_bus;
 pub mod tool_tracker;

@@ -10,6 +10,7 @@ import MessageContent from './MessageContent.vue';
 import {createChatScroll} from '../chat-scroll.mjs';
 import DshFilePreview from './DshFilePreview.vue';
 import SessionArtifactsPanel from './SessionArtifactsPanel.vue';
+import NodeStorageManagerModal from './NodeStorageManagerModal.vue';
 import { extractSessionArtifacts } from '../session-artifacts.mjs';
 import HarnessIcon from './HarnessIcon.vue';
 import CustomSelect from './CustomSelect.vue';
@@ -253,6 +254,62 @@ const remoteSessionTitleOverride = safeInject('remoteSessionTitleOverride', ref(
 const remoteSessionSubtitle = safeInject('remoteSessionSubtitle', ref(''));
 const customSessionTitle = ref('');
 const bloatDismissedSession = ref('');
+const archiveConfirmOpen = ref(false);
+const archiveAlsoCompact = ref(true);
+const archivingNow = ref(false);
+const archiveError = ref('');
+const archiveDoneBanner = ref(null);
+const activeArchiveDigest = ref(null);
+const archiveContinueInput = ref('');
+const archiveGalleryZoom = ref(null);
+const storageManagerOpen = ref(false);
+
+function formatArchiveBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+function archiveMediaUrl(file) {
+  const cid = encodeURIComponent(connection.value || activeArchiveDigest.value?.node_id || 'local');
+  return `/api/session-archive/media/${encodeURIComponent(file)}?connectionId=${cid}`;
+}
+
+async function loadActiveArchiveDigest(sid) {
+  activeArchiveDigest.value = null;
+  if (!sid || typeof kernelBridge.sessionArchiveGet !== 'function') return;
+  try {
+    const res = await kernelBridge.sessionArchiveGet(sid);
+    if (res && selected.value?.id === sid) {
+      activeArchiveDigest.value = res;
+    }
+  } catch {
+    // Session is not archived yet — normal for active sessions.
+  }
+}
+
+watch(
+  () => selected.value?.id,
+  sid => {
+    archiveConfirmOpen.value = false;
+    archiveError.value = '';
+    archiveGalleryZoom.value = null;
+    archiveContinueInput.value = '';
+    loadActiveArchiveDigest(sid);
+  },
+  { immediate: true },
+);
+
+const currentNodeDisplayName = computed(() => {
+  if (props.target?.node?.label || props.target?.node?.name) {
+    return props.target.node.label || props.target.node.name;
+  }
+  const found = (props.nodes || []).find(n => n && n.id === connection.value);
+  return found?.label || found?.name || connection.value || 'Local';
+});
+
 const sessionLogSizeLabel = computed(() => {
   const bytes = Number(history.value?.file_size_bytes || 0);
   if (!Number.isFinite(bytes) || bytes <= 0) return '';
@@ -271,10 +328,15 @@ const showSessionBloatBanner = computed(() =>
 function dismissSessionBloatBanner() {
   bloatDismissedSession.value = currentSessionKey();
 }
-function triggerSessionHandoff() {
+function openArchiveConfirm() {
+  archiveError.value = '';
+  archiveAlsoCompact.value = true;
+  archiveConfirmOpen.value = true;
+}
+function launchHandoffWithPrompt(customPrompt = null, customDigest = null) {
   if (!selected.value || typeof bobAppShell?.startHandoffConversation !== 'function') return;
   const rawTitle = String(customSessionTitle.value || selected.value?.title || '').trim();
-  const ws = String(history.value?.workspace || selected.value?.workspace || '').trim();
+  const ws = String(customDigest?.workspace || history.value?.workspace || selected.value?.workspace || '').trim();
   const msgs = Array.isArray(history.value?.messages) ? history.value.messages : [];
   const recentUsers = msgs.filter(m => m && m.role === 'user' && String(m.text || '').trim()).slice(-3);
   const lastAssistant = [...msgs].reverse().find(m => m && m.role === 'assistant' && String(m.text || '').trim());
@@ -288,23 +350,28 @@ function triggerSessionHandoff() {
     const txt = String(s || '').replace(/\s+/g, ' ').trim();
     return txt.length > n ? `${txt.slice(0, n)}...` : txt;
   };
-  const lines = [
-    `请续接上一个阶段会话${sessionLogSizeLabel.value ? `（旧会话日志已达 ${sessionLogSizeLabel.value}，已切换至干净新会话）` : ''}。`,
-    ws ? `工作区：\`${ws}\`` : '',
-    rawTitle ? `原会话：${rawTitle}` : '',
-    '请优先读取项目里的 `HANDOFF.md`（如有 `CURRENT_STAGE.md` / `DECISIONS.md` 一并查阅）并检查 `git status` / `git log -5`，不要重复读取大段历史日志。',
-  ];
-  const latestUsers = recentUsers.slice(-2);
-  if (latestUsers.length) {
-    lines.push('最近用户关注点：');
-    latestUsers.forEach(m => lines.push(`- ${clip(m.text, 200)}`));
+  let prompt = '';
+  if (customPrompt) {
+    prompt = customPrompt;
+  } else {
+    const lines = [
+      `请续接上一个阶段会话${sessionLogSizeLabel.value ? `（旧会话日志已达 ${sessionLogSizeLabel.value}，已切换至干净新会话）` : ''}。`,
+      ws ? `工作区：\`${ws}\`` : '',
+      rawTitle ? `原会话：${rawTitle}` : '',
+      '请优先读取项目里的 `HANDOFF.md`（如有 `CURRENT_STAGE.md` / `DECISIONS.md` 一并查阅）并检查 `git status` / `git log -5`，不要重复读取大段历史日志。',
+    ];
+    const latestUsers = recentUsers.slice(-2);
+    if (latestUsers.length) {
+      lines.push('最近用户关注点：');
+      latestUsers.forEach(m => lines.push(`- ${clip(m.text, 200)}`));
+    }
+    const cleanSummary = lastAssistant ? clip(stripThinkingAndTools(lastAssistant.text), 300) : '';
+    if (cleanSummary) {
+      lines.push(`上一阶段最新回复摘要：${cleanSummary}`);
+    }
+    lines.push('确认现状后，请简述当前进度与下一步计划，准备继续推进。');
+    prompt = lines.filter(Boolean).join('\n');
   }
-  const cleanSummary = lastAssistant ? clip(stripThinkingAndTools(lastAssistant.text), 300) : '';
-  if (cleanSummary) {
-    lines.push(`上一阶段最新回复摘要：${cleanSummary}`);
-  }
-  lines.push('确认现状后，请简述当前进度与下一步计划，准备继续推进。');
-  const prompt = lines.filter(Boolean).join('\n');
   const links = bobAppShell?.projectAssociations?.value?.links || [];
   const sid = String(selected.value?.id || '');
   const harness = sessionHarnessKind.value || 'codex';
@@ -323,6 +390,78 @@ function triggerSessionHandoff() {
     effort: selectedEffort.value || observedSessionEffort.value || '',
     approvalMode: effectiveApprovalMode.value || 'workspace_auto',
   });
+}
+function triggerSessionHandoff() {
+  if (!selected.value) return;
+  if (showSessionBloatBanner.value && !activeArchiveDigest.value) {
+    openArchiveConfirm();
+    return;
+  }
+  launchHandoffWithPrompt();
+}
+async function confirmArchiveAndHandoff(alsoArchive) {
+  if (!selected.value || archivingNow.value) return;
+  archiveError.value = '';
+  if (!alsoArchive) {
+    archiveConfirmOpen.value = false;
+    launchHandoffWithPrompt();
+    return;
+  }
+  archivingNow.value = true;
+  try {
+    const links = bobAppShell?.projectAssociations?.value?.links || [];
+    const sid = String(selected.value?.id || '');
+    const matchedLink = links.find(l => l && l.connection_id === connection.value && l.session_id === sid);
+    const projectId = selected.value?.project_id || matchedLink?.project_id || null;
+    const digest = await kernelBridge.sessionArchiveCompact({
+      connectionId: connection.value || 'local',
+      nodeId: connection.value || 'local',
+      nodeName: currentNodeDisplayName.value,
+      sessionId: sid,
+      harness: sessionHarnessKind.value || 'codex',
+      projectId,
+      projectName: projectId,
+      workspace: history.value?.workspace || selected.value?.workspace || null,
+      sessionTitle: String(customSessionTitle.value || selected.value?.title || sid).trim(),
+      generateDigest: true,
+    });
+    activeArchiveDigest.value = digest;
+    archiveDoneBanner.value = {
+      saved: formatArchiveBytes(digest?.bytes_saved || 0),
+      images: Number(digest?.images_extracted || 0),
+    };
+    archiveConfirmOpen.value = false;
+    const nextPrompt = [
+      `承接自归档会话「${digest.session_title}」（节点：${digest.node_name}，项目：${digest.project_name || '当前项目'}，周期：${digest.time_span_label}）。`,
+      digest.workspace ? `工作区：\`${digest.workspace}\`` : '',
+      digest.handoff_prompt || digest.summary_markdown,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    launchHandoffWithPrompt(nextPrompt, digest);
+  } catch (err) {
+    archiveError.value = t('sessionArchiveFailed', {
+      reason: String(err?.message || err || 'ARCHIVE_FAILED'),
+    });
+  } finally {
+    archivingNow.value = false;
+  }
+}
+function continueFromArchiveDigest() {
+  const digest = activeArchiveDigest.value;
+  if (!digest) return;
+  const extra = archiveContinueInput.value.trim();
+  const artifactLines = (digest.artifacts || []).slice(0, 8).map(a => `- \`${a.path}\``).join('\n');
+  const prompt = [
+    `承接自归档会话「${digest.session_title}」（节点：${digest.node_name}，项目：${digest.project_name || '当前项目'}，周期：${digest.time_span_label}）。`,
+    digest.workspace ? `工作区：\`${digest.workspace}\`` : '',
+    digest.handoff_prompt || '',
+    artifactLines ? `关键产物路径：\n${artifactLines}` : '',
+    extra ? `本轮新目标：${extra}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  launchHandoffWithPrompt(prompt, digest);
 }
 
 function sessionTitleStorageKey() {
@@ -1801,13 +1940,83 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
    </div>
    <div class="dsh-tools"><button v-if="!target" :disabled="sending" @click="back">{{ t('dshBack') }}</button><h4 v-if="!target"><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ selected.title }}</h4><small v-else><HarnessIcon :session="selected" class="topbar-harness-icon" />{{ target.node.label || target.node.name }} · {{ agentLabel }}</small><span v-if="isExternalHolderBusy" class="dsh-holder-pill" role="status"><span>{{ t(holderBusyBadgeKey, {pid: activeTerminalHolder?.pid || '?'}) }}</span><button type="button" class="dsh-holder-takeover-btn" @click="takeoverPrompt = activeTerminalHolder">{{ t('claudeTakeoverBtn') }}</button></span><span v-if="isBobBackgroundIdleHeld" class="dsh-bob-holder-pill" role="status"><span>{{ t('bobHolderActiveBadge') }}</span><button type="button" class="dsh-bob-release-btn" :disabled="releasingHolder" @click="handoffToTerminal">{{ t('bobHolderReleaseBtn') }}</button></span><button v-if="supportsTerminalHandoff" type="button" class="dsh-terminal-cmd-btn" :class="{active: handoffCardOpen}" @click="handoffCardOpen = !handoffCardOpen">{{ t('terminalHandoffBtn') }}</button><button v-if="bobAppShell?.startHandoffConversation && !sending" type="button" class="dsh-terminal-cmd-btn dsh-fork-btn" :title="t('forkSessionAria')" :aria-label="t('forkSessionAria')" @click="triggerSessionHandoff"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg><span>{{ t('forkSessionBtn') }}</span></button><button type="button" class="dsh-search-toggle-btn" :class="{active:inSessionSearchOpen}" :title="t('dshSearchInSession')" :aria-label="t('dshSearchInSession')" @click="toggleInSessionSearch"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></button><button v-if="sessionArtifacts.length" type="button" class="dsh-artifacts-toggle-btn" :class="{active: artifactsPanelOpen}" :title="t('artifactsToggleTitle', {count: sessionArtifacts.length})" :aria-label="t('artifactsPanelTitle')" :aria-expanded="artifactsPanelOpen" @click="toggleArtifactsPanel"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span>{{ t('artifactsPanelTitle') }}</span><small>{{ sessionArtifacts.length }}</small></button><button v-if="sessionVisualAssets.length" type="button" class="dsh-visual-reel-toggle-btn" :class="{active: visualReelOpen}" :title="t('visualAssetsCount', {count: sessionVisualAssets.length})" :aria-label="t('visualAssets')" @click="visualReelOpen = !visualReelOpen"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><span>{{ sessionVisualAssets.length }}</span></button>
     <span v-if="syncStatus==='offline_cached' && syncStatusLabel" class="dsh-sync-pill" :class="{active:syncStatus==='checking'||syncStatus==='syncing'}" role="status" aria-live="polite"><span v-if="syncStatus==='checking'||syncStatus==='syncing'" class="terminal-rod" aria-hidden="true">[{{ rodFrame }}]</span><span>{{ syncStatusLabel }}</span><span v-if="syncStatus==='checking'||syncStatus==='syncing'" class="terminal-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></span></div>
-   <div v-if="showSessionBloatBanner" class="dsh-bloat-banner" role="status" aria-live="polite">
+   <div v-if="showSessionBloatBanner && !activeArchiveDigest" class="dsh-bloat-banner" role="status" aria-live="polite">
     <span class="dsh-bloat-text">{{ t('sessionBloatNotice', { size: sessionLogSizeLabel }) }}</span>
     <div class="dsh-bloat-actions">
      <button v-if="bobAppShell?.startHandoffConversation" type="button" class="dsh-bloat-handoff-btn" @click="triggerSessionHandoff">{{ t('sessionBloatHandoffBtn') }}</button>
      <button type="button" class="dsh-bloat-dismiss-btn" :aria-label="t('sessionBloatDismiss')" @click="dismissSessionBloatBanner">×</button>
     </div>
    </div>
+   <div v-if="archiveConfirmOpen" class="dsh-archive-confirm-card" role="region" :aria-label="t('sessionArchiveConfirmTitle')">
+    <div class="dsh-archive-confirm-head">
+     <strong>{{ t('sessionArchiveConfirmTitle') }}</strong>
+     <button type="button" class="dsh-bloat-dismiss-btn" :disabled="archivingNow" @click="archiveConfirmOpen = false">×</button>
+    </div>
+    <label class="dsh-archive-check-row">
+     <input v-model="archiveAlsoCompact" type="checkbox" :disabled="archivingNow" />
+     <span>{{ t('sessionArchiveConfirmCheck') }}</span>
+    </label>
+    <p class="dsh-archive-hint">{{ t('sessionArchiveConfirmHint') }}</p>
+    <p v-if="archiveError" class="dsh-archive-err" role="alert">{{ archiveError }}</p>
+    <div class="dsh-archive-confirm-actions">
+     <button type="button" class="dsh-takeover-secondary" :disabled="archivingNow" @click="confirmArchiveAndHandoff(false)">{{ t('sessionArchiveJustHandoffBtn') }}</button>
+     <button type="button" class="dsh-takeover-primary" :disabled="archivingNow" @click="confirmArchiveAndHandoff(archiveAlsoCompact)">{{ archivingNow ? t('sessionArchiveRunning') : t('sessionArchiveConfirmGoBtn') }}</button>
+    </div>
+   </div>
+   <div v-if="archiveDoneBanner" class="dsh-archive-done-strip" role="status">
+    <span>{{ t('sessionArchiveDoneBanner', archiveDoneBanner) }}</span>
+    <div class="dsh-bloat-actions">
+     <button type="button" class="dsh-bloat-handoff-btn" @click="storageManagerOpen = true">{{ t('sessionArchiveOpenStorageBtn') }}</button>
+     <button type="button" class="dsh-bloat-dismiss-btn" @click="archiveDoneBanner = null">×</button>
+    </div>
+   </div>
+   <section v-if="activeArchiveDigest" class="dsh-archive-overview-card" role="region" :aria-label="t('sessionArchiveBadge')">
+    <header class="dsh-archive-ov-head">
+     <div class="dsh-archive-ov-badges">
+      <span class="dsh-archive-pill">{{ t('sessionArchiveBadge') }}</span>
+      <span class="dsh-archive-meta-chip">{{ activeArchiveDigest.node_name }} · {{ activeArchiveDigest.harness }}</span>
+      <span v-if="activeArchiveDigest.project_name" class="dsh-archive-meta-chip">{{ activeArchiveDigest.project_name }}</span>
+      <span class="dsh-archive-meta-chip">{{ activeArchiveDigest.time_span_label }}</span>
+     </div>
+     <div class="dsh-archive-ov-stats">
+      <span>{{ t('sessionArchiveMetaSaved', { before: formatArchiveBytes(activeArchiveDigest.original_size_bytes), after: formatArchiveBytes(activeArchiveDigest.compacted_size_bytes), saved: formatArchiveBytes(activeArchiveDigest.bytes_saved), images: activeArchiveDigest.images_extracted }) }}</span>
+      <span class="dsh-archive-mode-tag">{{ activeArchiveDigest.digest_model ? t('sessionArchiveDigestModeLlm', { model: activeArchiveDigest.digest_model }) : t('sessionArchiveDigestModeCode') }}</span>
+     </div>
+    </header>
+    <div class="dsh-archive-ov-body">
+     <MessageContent :content="activeArchiveDigest.summary_markdown" />
+    </div>
+    <div v-if="activeArchiveDigest.artifacts?.length" class="dsh-archive-ov-block">
+     <h5 class="dsh-archive-ov-sub">{{ t('sessionArchiveArtifactsTitle', { count: activeArchiveDigest.artifacts.length }) }}</h5>
+     <div class="dsh-archive-artifact-chips">
+      <button v-for="art in activeArchiveDigest.artifacts" :key="art.path" type="button" class="dsh-archive-art-btn" :title="art.path" @click="openAssetPreview(art.path)">
+       <span class="dsh-archive-art-ext">{{ art.ext.toUpperCase() }}</span>
+       <span class="dsh-archive-art-name">{{ art.name }}</span>
+      </button>
+     </div>
+    </div>
+    <div v-if="activeArchiveDigest.key_images?.length" class="dsh-archive-ov-block">
+     <h5 class="dsh-archive-ov-sub">{{ t('sessionArchiveGalleryTitle', { count: activeArchiveDigest.key_images.length }) }}</h5>
+     <div class="dsh-archive-gallery-grid">
+      <button v-for="img in activeArchiveDigest.key_images" :key="img.file" type="button" class="dsh-archive-thumb-btn" @click="archiveGalleryZoom = img">
+       <img :src="archiveMediaUrl(img.file)" :alt="img.file" loading="lazy" />
+      </button>
+     </div>
+    </div>
+    <div v-if="bobAppShell?.startHandoffConversation" class="dsh-archive-continue-bar">
+     <input v-model="archiveContinueInput" type="text" class="dsh-archive-continue-input" :placeholder="t('sessionArchiveContinuePlaceholder')" @keydown.enter.prevent="continueFromArchiveDigest" />
+     <button type="button" class="dsh-takeover-primary" @click="continueFromArchiveDigest">{{ t('sessionArchiveContinueBtn') }}</button>
+    </div>
+   </section>
+   <Teleport to="body">
+    <div v-if="archiveGalleryZoom" class="dsh-archive-zoom-backdrop" role="dialog" aria-modal="true" @click.self="archiveGalleryZoom = null">
+     <div class="dsh-archive-zoom-shell">
+      <img :src="archiveMediaUrl(archiveGalleryZoom.file)" :alt="archiveGalleryZoom.file" class="dsh-archive-zoom-img" />
+      <button type="button" class="dsh-takeover-secondary" @click="archiveGalleryZoom = null">{{ t('scheduleClose') }}</button>
+     </div>
+    </div>
+   </Teleport>
+   <NodeStorageManagerModal :open="storageManagerOpen" :connection-id="connection || 'local'" :node-name="currentNodeDisplayName" @close="storageManagerOpen = false" />
    <div v-if="visualReelOpen && sessionVisualAssets.length" class="dsh-visual-reel-strip" role="region" :aria-label="t('visualAssets')">
      <div class="visual-reel-header">
        <span class="visual-reel-title"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>{{ t('visualAssetsCount', {count: sessionVisualAssets.length}) }}</span>
@@ -2211,6 +2420,35 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
 .dsh-bloat-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
 .dsh-bloat-handoff-btn{min-height:1.65rem;padding:2px 9px;border-radius:var(--radius-sm);border:1px solid var(--accent-primary);background:color-mix(in srgb, var(--accent-primary) 12%, var(--bg-primary));color:var(--accent-primary);font-size:var(--text-2xs);font-weight:600;cursor:pointer;white-space:nowrap}
 .dsh-bloat-dismiss-btn{border:0;background:transparent;color:var(--text-tertiary);font-size:var(--text-sm);line-height:1;padding:0 4px;min-height:0;cursor:pointer}
+.dsh-archive-confirm-card,.dsh-archive-done-strip,.dsh-archive-overview-card{width:min(100%,46rem);margin:8px auto 0;padding:12px 14px;border-radius:var(--radius-card);border:1px solid var(--border-color);background:var(--bg-secondary);box-sizing:border-box}
+.dsh-archive-confirm-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;color:var(--text-primary);font-size:var(--text-sm)}
+.dsh-archive-check-row{display:flex;align-items:flex-start;gap:8px;font-size:var(--text-xs);color:var(--text-primary);cursor:pointer}
+.dsh-archive-hint{margin:6px 0 0;font-size:var(--text-2xs);color:var(--text-tertiary);line-height:1.45}
+.dsh-archive-err{margin:6px 0 0;font-size:var(--text-2xs);color:var(--error-text)}
+.dsh-archive-confirm-actions{margin-top:10px;display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.dsh-archive-done-strip{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:var(--text-xs);color:var(--success-text);border-color:color-mix(in srgb,var(--color-success) 35%,var(--border-color));background:color-mix(in srgb,var(--color-success) 10%,var(--bg-secondary))}
+.dsh-archive-ov-head{display:flex;flex-direction:column;gap:6px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.dsh-archive-ov-badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.dsh-archive-pill{padding:2px 8px;border-radius:var(--radius-pill);background:color-mix(in srgb,var(--accent-primary) 14%,transparent);color:var(--accent-primary);font-size:var(--text-2xs);font-weight:700}
+.dsh-archive-meta-chip{padding:2px 8px;border-radius:var(--radius-pill);border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-secondary);font-size:var(--text-2xs)}
+.dsh-archive-ov-stats{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;font-size:var(--text-2xs);color:var(--text-tertiary)}
+.dsh-archive-mode-tag{color:var(--text-secondary);font-weight:600}
+.dsh-archive-ov-body{margin-top:10px;font-size:var(--text-sm)}
+.dsh-archive-ov-block{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.dsh-archive-ov-sub{margin:0 0 8px;font-size:var(--text-xs);color:var(--text-secondary);font-weight:600}
+.dsh-archive-artifact-chips{display:flex;flex-wrap:wrap;gap:6px}
+.dsh-archive-art-btn{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 9px;border-radius:var(--radius-sm);border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:var(--text-2xs);cursor:pointer}
+.dsh-archive-art-btn:hover{border-color:var(--accent-primary);color:var(--accent-primary)}
+.dsh-archive-art-ext{font-weight:700;color:var(--accent-primary)}
+.dsh-archive-art-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:14rem}
+.dsh-archive-gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px}
+.dsh-archive-thumb-btn{padding:0;border:1px solid var(--border-color);border-radius:var(--radius-sm);overflow:hidden;aspect-ratio:4/3;background:var(--bg-primary);cursor:pointer}
+.dsh-archive-thumb-btn img{width:100%;height:100%;object-fit:cover;display:block}
+.dsh-archive-continue-bar{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dsh-archive-continue-input{flex:1;min-width:12rem;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:var(--text-xs)}
+.dsh-archive-zoom-backdrop{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:1rem;background:color-mix(in srgb,var(--bg-root) 78%,transparent);backdrop-filter:blur(10px)}
+.dsh-archive-zoom-shell{max-width:min(92vw,960px);max-height:90dvh;display:flex;flex-direction:column;align-items:center;gap:10px}
+.dsh-archive-zoom-img{max-width:100%;max-height:80dvh;border-radius:12px;border:1px solid var(--line);box-shadow:var(--shadow-lg)}
 
 .composer-attachments{display:flex;flex-wrap:wrap;gap:6px}
 .composer-attachment-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:4px 8px;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-primary);font-size:var(--text-xs);color:var(--text-primary)}
