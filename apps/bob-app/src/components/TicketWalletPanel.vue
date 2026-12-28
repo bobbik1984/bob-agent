@@ -26,11 +26,9 @@ const { t, locale } = useI18n();
 const fileInputRef = ref(null);
 const showManualForm = ref(false);
 const activeModalId = ref(null);
-const qrZoomOpen = ref(false);
 const copiedField = ref('');
 const desktopLayout = ref('grid');
 const modalQrCanvas = ref(null);
-const zoomQrCanvas = ref(null);
 let copyTimer = null;
 
 const categoryOptions = computed(() => [
@@ -417,14 +415,44 @@ function formatDateOnly(ms, rawStr) {
   }
 }
 
+function splitStationCode(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { code: '', name: '--' };
+  const paren = /^(.+?)\s*[（(]([A-Z]{3})[)）]$/.exec(s);
+  if (paren) {
+    return { code: paren[2], name: paren[1].trim() };
+  }
+  const suffix = /^(.+?)\s+([A-Z]{3})$/.exec(s);
+  if (suffix) {
+    return { code: suffix[2], name: suffix[1].trim() };
+  }
+  return { code: '', name: s };
+}
+
+function passHeroTitle(item) {
+  if (!item) return '';
+  if (item.meta?.origin || item.meta?.destination) {
+    const brand = [item.meta?.airline, item.meta?.number].filter(Boolean).join(' · ');
+    if (brand) return brand;
+  }
+  return item.title || '';
+}
+
+function boardingGateOrTerminal(item) {
+  const gate = String(item?.meta?.gate || '').trim();
+  const term = String(item?.terminalBadge || '').trim();
+  if (term && gate) return `${term} · ${gate}`;
+  return gate || term || '--';
+}
+
 async function renderQrCanvas(canvasRef, payload, width) {
   await nextTick();
   if (!canvasRef.value || !payload) return;
   try {
-    // QR's default black/white modules guarantee machine scanability in dark & light themes.
+    // QR's default black/white modules with generous quiet zone guarantee instant gate scanability.
     await QRCode.toCanvas(canvasRef.value, payload, {
       width,
-      margin: 2,
+      margin: 3,
       errorCorrectionLevel: 'M',
     });
   } catch {
@@ -433,27 +461,18 @@ async function renderQrCanvas(canvasRef, payload, width) {
 }
 
 watch(
-  () => [activeTicket.value?.id, activeTicket.value?.qrPayload],
-  ([, payload]) => {
-    if (payload) renderQrCanvas(modalQrCanvas, payload, 180);
+  () => [activeTicket.value?.id, activeTicket.value?.qrPayload, modalQrCanvas.value],
+  ([, payload, canvasEl]) => {
+    if (payload && canvasEl) renderQrCanvas(modalQrCanvas, payload, 400);
   },
   { immediate: true },
 );
 
-watch(
-  () => [qrZoomOpen.value, activeTicket.value?.qrPayload],
-  ([open, payload]) => {
-    if (open && payload) renderQrCanvas(zoomQrCanvas, payload, 320);
-  },
-);
-
 function openPassModal(item) {
   activeModalId.value = item.id;
-  qrZoomOpen.value = false;
 }
 
 function closePassModal() {
-  qrZoomOpen.value = false;
   activeModalId.value = null;
 }
 
@@ -552,6 +571,7 @@ function submitTicketForm() {
         frequent_flyer: existing.meta.frequent_flyer || null,
         perks: existing.meta.perks || null,
         checkin_advice: existing.meta.checkin_advice || null,
+        qr_payload: existing.meta.qr_payload || null,
       }
     : {};
 
@@ -597,9 +617,7 @@ function handleFileSelect(event) {
 
 function handleKeydown(event) {
   if (event.key !== 'Escape') return;
-  if (qrZoomOpen.value) {
-    qrZoomOpen.value = false;
-  } else if (activeModalId.value) {
+  if (activeModalId.value) {
     closePassModal();
   }
 }
@@ -935,8 +953,10 @@ onUnmounted(() => {
                     </svg>
                   </span>
                   <div class="modal-head-text">
-                    <h3 class="modal-title">{{ activeTicket.title }}</h3>
-                    <p class="modal-sub">{{ passSubText(activeTicket) }}</p>
+                    <h3 class="modal-title">{{ passHeroTitle(activeTicket) }}</h3>
+                    <p v-if="activeTicket.meta.aircraft || activeTicket.meta.coach" class="modal-sub">
+                      {{ [activeTicket.meta.aircraft, activeTicket.meta.coach].filter(Boolean).join(' · ') }}
+                    </p>
                   </div>
                 </div>
                 <div class="modal-head-right">
@@ -955,7 +975,32 @@ onUnmounted(() => {
               </div>
 
               <div v-if="activeTicket.meta.origin || activeTicket.meta.destination" class="modal-route">
-                <div class="pass-stations-row">
+                <div
+                  v-if="splitStationCode(activeTicket.meta.origin).code || splitStationCode(activeTicket.meta.destination).code"
+                  class="wallet-iata-row"
+                >
+                  <div class="wallet-iata-col">
+                    <strong class="wallet-iata-code">{{ splitStationCode(activeTicket.meta.origin).code || '--' }}</strong>
+                    <span class="wallet-iata-name">{{ splitStationCode(activeTicket.meta.origin).name }}</span>
+                  </div>
+                  <div class="wallet-iata-mid">
+                    <span v-if="activeTicket.meta.duration" class="wallet-duration-tag">{{ activeTicket.meta.duration }}</span>
+                    <div class="wallet-arc">
+                      <span class="pass-track-dot"></span>
+                      <span class="pass-track-line"></span>
+                      <svg viewBox="0 0 24 24" class="wallet-plane-icon" aria-hidden="true">
+                        <path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5Z" />
+                      </svg>
+                      <span class="pass-track-line"></span>
+                      <span class="pass-track-dot"></span>
+                    </div>
+                  </div>
+                  <div class="wallet-iata-col align-end">
+                    <strong class="wallet-iata-code">{{ splitStationCode(activeTicket.meta.destination).code || '--' }}</strong>
+                    <span class="wallet-iata-name">{{ splitStationCode(activeTicket.meta.destination).name }}</span>
+                  </div>
+                </div>
+                <div v-else class="pass-stations-row">
                   <span class="pass-station-name">{{ activeTicket.meta.origin || '--' }}</span>
                   <span class="pass-station-name align-end">{{ activeTicket.meta.destination || '--' }}</span>
                 </div>
@@ -963,7 +1008,10 @@ onUnmounted(() => {
                   <strong class="pass-clock modal-clock" :class="{ 'is-empty': !activeTicket.startAtMs && !activeTicket.meta.start_time }">
                     {{ formatClockOnly(activeTicket.startAtMs, activeTicket.meta.start_time) }}
                   </strong>
-                  <div class="pass-track">
+                  <div
+                    v-if="!(splitStationCode(activeTicket.meta.origin).code || splitStationCode(activeTicket.meta.destination).code)"
+                    class="pass-track"
+                  >
                     <span class="pass-track-dot"></span>
                     <span class="pass-track-line"></span>
                     <span v-if="activeTicket.meta.duration || activeTicket.meta.number" class="pass-track-pill">
@@ -990,124 +1038,111 @@ onUnmounted(() => {
                   <small>{{ t('ticketPassengerLabel') }}</small>
                   <strong>{{ activeTicket.meta.passenger || '--' }}</strong>
                 </div>
+                <div class="modal-meta-cell">
+                  <small>{{ t('ticketTerminalGateShort') }}</small>
+                  <strong>{{ boardingGateOrTerminal(activeTicket) }}</strong>
+                </div>
                 <div class="modal-meta-cell align-end">
                   <small>{{ t('ticketSeatLabel') }}</small>
                   <strong>{{ activeTicket.meta.seat || '--' }}</strong>
                 </div>
                 <div class="modal-meta-cell align-end">
-                  <small>{{ t('ticketCoachLabel') }}</small>
+                  <small>{{ t('ticketCoachShort') }}</small>
                   <strong>{{ activeTicket.meta.coach || '--' }}</strong>
                 </div>
               </div>
             </div>
 
-            <!-- Zone 2: Middle Rich Ticket Ledger -->
-            <div v-if="activeTicket.extraDetails.length" class="modal-ledger">
-              <div v-for="row in activeTicket.extraDetails" :key="row.key" class="modal-ledger-row">
-                <span class="modal-ledger-label">{{ t(row.key) }}</span>
-                <span class="modal-ledger-val" :class="{ 'is-mono': row.mono }">
-                  <span>{{ row.value }}</span>
-                  <button
-                    v-if="row.copyable"
-                    type="button"
-                    class="copy-inline-btn"
-                    @click.stop="copyCode(row.key, row.value)"
-                  >
-                    {{ t(copiedField === row.key ? 'ticketCopiedBtn' : 'ticketCopyBtn') }}
-                  </button>
-                </span>
-              </div>
+            <!-- Perforated Wallet Tear-Line -->
+            <div class="wallet-tear-divider" aria-hidden="true">
+              <span class="wallet-notch left"></span>
+              <span class="wallet-tear-line"></span>
+              <span class="wallet-notch right"></span>
             </div>
 
-            <!-- Zone 3: Lower Verification & QR Code Bay (Always Preserved) -->
-            <div class="modal-verification-bay">
-              <div class="modal-bay-info">
-                <span v-if="activeTicket.terminalBadge" class="pass-terminal-pill">
-                  {{ activeTicket.terminalBadge }}
-                </span>
-                <div class="modal-bay-title">{{ bayHeadline(activeTicket, activeTicketExpired) }}</div>
-                <div class="modal-bay-sub">{{ formatCountdownText(activeTicket, activeTicketExpired) }}</div>
+            <!-- Zone 2: Directly Scannable Centered QR Stage (Apple / Google Wallet Style, Zero Extra Click) -->
+            <div class="wallet-qr-stage">
+              <div v-if="activeTicket.qrPayload" class="wallet-qr-box">
+                <canvas ref="modalQrCanvas" class="wallet-qr-canvas" />
               </div>
-
-              <div class="modal-qr-col">
-                <button
-                  v-if="activeTicket.qrPayload"
-                  type="button"
-                  class="modal-qr-frame is-active"
-                  :aria-label="t('ticketQrTapZoom')"
-                  @click="qrZoomOpen = true"
-                >
-                  <canvas ref="modalQrCanvas" class="modal-qr-canvas" />
-                </button>
-                <button
-                  v-else
-                  type="button"
-                  class="modal-qr-frame is-placeholder"
-                  @click="openEditForm(activeTicket)"
-                >
-                  <svg class="modal-qr-empty-svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <rect x="3" y="3" width="7" height="7" rx="1" />
-                    <rect x="14" y="3" width="7" height="7" rx="1" />
-                    <rect x="3" y="14" width="7" height="7" rx="1" />
-                    <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z" />
-                  </svg>
-                  <span class="modal-qr-empty-cta">{{ t('ticketQrEmptyAction') }}</span>
-                </button>
-                <span class="modal-qr-caption">
-                  {{ t(activeTicket.qrPayload ? 'ticketQrTapZoom' : 'ticketQrEmptyHint') }}
-                </span>
-              </div>
-            </div>
-
-            <div v-if="activeTicket.meta.media_id" class="modal-photo-section">
-              <span class="modal-photo-label">{{ t('ticketOriginalPhotoLabel') }}</span>
-              <CaptureImage :media-id="activeTicket.meta.media_id" />
-            </div>
-
-            <div class="modal-footer-actions">
-              <button type="button" class="mini-ghost-btn" @click="openEditForm(activeTicket)">
-                {{ t('ticketEditBtn') }}
-              </button>
               <button
+                v-else
                 type="button"
-                class="mini-ghost-btn danger-ghost-btn"
-                @click="handleDeleteFromModal(activeTicket)"
+                class="wallet-qr-box is-placeholder"
+                @click="openEditForm(activeTicket)"
               >
-                {{ t('ticketDeleteBtn') }}
+                <svg class="modal-qr-empty-svg" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1" />
+                  <rect x="14" y="3" width="7" height="7" rx="1" />
+                  <rect x="3" y="14" width="7" height="7" rx="1" />
+                  <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z" />
+                </svg>
+                <span class="modal-qr-empty-cta">{{ t('ticketQrEmptyAction') }}</span>
               </button>
+
+              <div v-if="activeTicket.meta.booking_id || activeTicket.meta.pickup_code" class="wallet-code-row">
+                <span class="wallet-code-mono">{{ activeTicket.meta.booking_id || activeTicket.meta.pickup_code }}</span>
+                <button
+                  type="button"
+                  class="copy-inline-btn"
+                  @click.stop="copyCode('hero-ref', activeTicket.meta.booking_id || activeTicket.meta.pickup_code)"
+                >
+                  {{ t(copiedField === 'hero-ref' ? 'ticketCopiedBtn' : 'ticketCopyBtn') }}
+                </button>
+              </div>
+              <div class="wallet-qr-caption">
+                {{ bayHeadline(activeTicket, activeTicketExpired) }}
+              </div>
             </div>
+
+            <!-- Zone 3: Collapsible Secondary Details & Actions (Keeps Main Pass Pure & Single-Screen) -->
+            <details class="modal-more-details">
+              <summary class="modal-more-summary">
+                <span>{{ t('ticketMoreDetailsToggle') }}</span>
+                <svg class="modal-more-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </summary>
+
+              <div v-if="activeTicket.extraDetails.length" class="modal-ledger">
+                <div v-for="row in activeTicket.extraDetails" :key="row.key" class="modal-ledger-row">
+                  <span class="modal-ledger-label">{{ t(row.key) }}</span>
+                  <span class="modal-ledger-val" :class="{ 'is-mono': row.mono }">
+                    <span>{{ row.value }}</span>
+                    <button
+                      v-if="row.copyable"
+                      type="button"
+                      class="copy-inline-btn"
+                      @click.stop="copyCode(row.key, row.value)"
+                    >
+                      {{ t(copiedField === row.key ? 'ticketCopiedBtn' : 'ticketCopyBtn') }}
+                    </button>
+                  </span>
+                </div>
+              </div>
+
+              <div v-if="activeTicket.meta.media_id" class="modal-photo-section">
+                <span class="modal-photo-label">{{ t('ticketOriginalPhotoLabel') }}</span>
+                <CaptureImage :media-id="activeTicket.meta.media_id" />
+              </div>
+
+              <div class="modal-footer-actions">
+                <button type="button" class="mini-ghost-btn" @click="openEditForm(activeTicket)">
+                  {{ t('ticketEditBtn') }}
+                </button>
+                <button
+                  type="button"
+                  class="mini-ghost-btn danger-ghost-btn"
+                  @click="handleDeleteFromModal(activeTicket)"
+                >
+                  {{ t('ticketDeleteBtn') }}
+                </button>
+              </div>
+            </details>
           </div>
 
           <button type="button" class="modal-close-pill" @click="closePassModal">
             {{ t('ticketModalCloseBtn') }}
-          </button>
-        </div>
-      </div>
-
-      <!-- Fullscreen Scannable QR Zoom Lightbox -->
-      <div
-        v-if="qrZoomOpen && activeTicket?.qrPayload"
-        class="pass-modal-backdrop qr-zoom-backdrop"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="t('ticketQrModalTitle')"
-        @click.self="qrZoomOpen = false"
-      >
-        <div class="qr-zoom-card">
-          <div class="qr-zoom-title">{{ activeTicket.title }}</div>
-          <canvas ref="zoomQrCanvas" class="qr-zoom-canvas" />
-          <div class="qr-zoom-code">
-            <span>{{ activeTicket.qrPayload }}</span>
-            <button
-              type="button"
-              class="copy-inline-btn"
-              @click="copyCode('zoom', activeTicket.qrPayload)"
-            >
-              {{ t(copiedField === 'zoom' ? 'ticketCopiedBtn' : 'ticketCopyBtn') }}
-            </button>
-          </div>
-          <button type="button" class="modal-close-pill" @click="qrZoomOpen = false">
-            {{ t('scheduleClose') }}
           </button>
         </div>
       </div>
@@ -1565,9 +1600,6 @@ onUnmounted(() => {
   -webkit-backdrop-filter: blur(14px);
   overflow-y: auto;
 }
-.qr-zoom-backdrop {
-  z-index: 105;
-}
 .pass-modal-shell {
   width: min(410px, 100%);
   display: flex;
@@ -1587,7 +1619,7 @@ onUnmounted(() => {
   flex-direction: column;
 }
 .modal-upper {
-  padding: 18px 20px 16px;
+  padding: 18px 18px 14px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1633,13 +1665,71 @@ onUnmounted(() => {
 .modal-route {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+.wallet-iata-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.wallet-iata-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.wallet-iata-col.align-end {
+  align-items: flex-end;
+  text-align: right;
+}
+.wallet-iata-code {
+  font-size: 1.9rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.05;
+  color: var(--text-primary);
+}
+.wallet-iata-name {
+  font-size: var(--text-2xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.wallet-iata-mid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 78px;
+}
+.wallet-duration-tag {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  font-weight: 600;
+}
+.wallet-arc {
+  width: 100%;
+  display: flex;
+  align-items: center;
   gap: 4px;
 }
+.wallet-plane-icon {
+  width: 16px;
+  height: 16px;
+  fill: var(--accent-primary);
+  transform: rotate(90deg);
+  flex: none;
+}
 .modal-times-row {
-  margin-top: 2px;
+  margin-top: 0;
+  justify-content: space-between;
 }
 .modal-clock {
-  font-size: 1.85rem;
+  font-size: 1.4rem;
+  font-variant-numeric: tabular-nums;
 }
 .modal-venue-block {
   display: flex;
@@ -1648,8 +1738,8 @@ onUnmounted(() => {
 }
 .modal-meta-grid {
   display: grid;
-  grid-template-columns: 1.3fr 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 0.95fr) minmax(0, 0.75fr) minmax(0, 1.15fr);
+  gap: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
@@ -1657,16 +1747,138 @@ onUnmounted(() => {
   display: block;
   font-size: var(--text-2xs);
   color: var(--text-tertiary);
+  white-space: nowrap;
 }
 .modal-meta-cell strong {
   display: block;
   margin-top: 2px;
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   font-weight: 700;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .modal-meta-cell.align-end {
   text-align: right;
+}
+
+/* Perforated Apple / Google Wallet Tear-Line */
+.wallet-tear-divider {
+  position: relative;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  background: var(--bg-primary);
+}
+.wallet-tear-line {
+  width: 100%;
+  margin: 0 18px;
+  border-top: 1.5px dashed var(--line-strong, var(--line));
+}
+.wallet-notch {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-root) 82%, transparent);
+  border: 1px solid var(--line);
+  top: 0;
+}
+.wallet-notch.left {
+  left: -11px;
+}
+.wallet-notch.right {
+  right: -11px;
+}
+
+/* Centered Scan-Ready QR Stage */
+.wallet-qr-stage {
+  padding: 12px 20px 18px;
+  background: var(--bg-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.wallet-qr-box {
+  width: 220px;
+  height: 220px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  overflow: hidden;
+}
+.wallet-qr-box.is-placeholder {
+  border-style: dashed;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.wallet-qr-canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  image-rendering: pixelated;
+  border-radius: 10px;
+}
+.wallet-code-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.wallet-code-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-primary);
+}
+.wallet-qr-caption {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+/* Collapsible Secondary Details Drawer */
+.modal-more-details {
+  border-top: 1px solid var(--line);
+  background: var(--bg-secondary);
+}
+.modal-more-summary {
+  list-style: none;
+  padding: 11px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.modal-more-summary::-webkit-details-marker {
+  display: none;
+}
+.modal-more-summary:hover {
+  color: var(--text-primary);
+}
+.modal-more-chevron {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.18s ease;
+}
+.modal-more-details[open] .modal-more-chevron {
+  transform: rotate(180deg);
 }
 
 /* Middle Ticket Ledger */
@@ -1716,73 +1928,9 @@ onUnmounted(() => {
   background: var(--bg-tertiary);
 }
 
-/* Lower Verification & QR Code Bay */
-.modal-verification-bay {
-  padding: 16px 20px;
-  background: var(--bg-secondary);
-  border-top: 1px solid var(--line);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-.modal-bay-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-}
-.modal-bay-title {
-  font-size: var(--text-sm);
-  font-weight: 700;
-  color: var(--text-primary);
-}
-.modal-bay-sub {
-  font-size: var(--text-xs);
-  color: var(--text-secondary);
-}
-.modal-qr-col {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-}
-.modal-qr-frame {
-  width: 92px;
-  height: 92px;
-  padding: 4px;
-  border-radius: 12px;
-  border: 1px solid var(--line);
-  background: var(--bg-primary);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  cursor: pointer;
-  overflow: hidden;
-  transition: transform 0.15s ease, border-color 0.15s ease;
-}
-.modal-qr-frame:hover {
-  transform: scale(1.03);
-  border-color: var(--accent-primary);
-}
-.modal-qr-frame.is-placeholder {
-  border-style: dashed;
-  color: var(--text-tertiary);
-}
-.modal-qr-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: 8px;
-}
 .modal-qr-empty-svg {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.6;
@@ -1790,13 +1938,9 @@ onUnmounted(() => {
   stroke-linejoin: round;
 }
 .modal-qr-empty-cta {
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--accent-primary);
-}
-.modal-qr-caption {
-  font-size: var(--text-2xs);
-  color: var(--text-tertiary);
 }
 
 .modal-photo-section {
@@ -1839,43 +1983,5 @@ onUnmounted(() => {
 }
 .modal-close-pill:hover {
   background: var(--bg-tertiary);
-}
-
-/* Fullscreen QR Zoom Lightbox */
-.qr-zoom-card {
-  width: min(340px, 100%);
-  padding: 20px;
-  border-radius: 18px;
-  background: var(--bg-primary);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-lg);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-}
-.qr-zoom-title {
-  font-size: var(--text-base);
-  font-weight: 700;
-  color: var(--text-primary);
-  text-align: center;
-}
-.qr-zoom-canvas {
-  display: block;
-  width: min(260px, 100%);
-  height: auto;
-  border-radius: 12px;
-}
-.qr-zoom-code {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: var(--text-sm);
-  font-weight: 700;
-  color: var(--text-primary);
-  word-break: break-all;
 }
 </style>
