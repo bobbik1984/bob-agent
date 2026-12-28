@@ -12,6 +12,7 @@
 pub mod tool_inventory;
 pub mod tool_policy;
 pub mod agy_directory;
+pub mod barcode;
 pub mod budget;
 pub mod capability_borrowing;
 pub mod claude_harness;

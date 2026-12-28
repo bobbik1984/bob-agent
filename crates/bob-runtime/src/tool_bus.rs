@@ -779,6 +779,24 @@ impl BobToolBus {
             },
         );
 
+        // 7c. decode_qr_image
+        self.specs.insert(
+            "decode_qr_image".to_string(),
+            ToolSpec {
+                name: "decode_qr_image".to_string(),
+                description: "Deterministically decodes QR codes, Aztec, PDF417, and standard barcodes (plus IATA BCBP boarding pass fields) from a local image file path or base64/data URL string. Returns the exact raw payload string suitable for ticket_save.ticket_meta.qr_payload."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "image_path": { "type": "string", "description": "Optional local image file path to decode" },
+                        "data_base64": { "type": "string", "description": "Optional raw base64 or data:image/...;base64,... string" }
+                    }
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
         // 8. dispatch_to_node_session / node_bootstrap_workspace / orchestration_status
         self.specs.insert(
             "dispatch_to_node_session".to_string(),
@@ -2264,6 +2282,45 @@ impl BobToolBus {
                     card: None,
                 })
             }
+            "decode_qr_image" => {
+                let res = if let Some(b64) = args
+                    .get("data_base64")
+                    .or_else(|| args.get("data_url"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    crate::barcode::decode_barcode_from_base64(b64)
+                } else if let Some(path_str) = args
+                    .get("image_path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    crate::barcode::decode_barcode_from_path(std::path::Path::new(path_str))
+                } else {
+                    return Err("MISSING_IMAGE_PATH_OR_DATA_BASE64".to_string());
+                };
+                match res {
+                    Ok(decoded) => Ok(ToolBusOutcome::Executed {
+                        output: json!({
+                            "found": true,
+                            "format": decoded.format,
+                            "data": decoded.data,
+                            "points": decoded.points,
+                            "bcbp_info": decoded.bcbp_info,
+                        }),
+                        card: None,
+                    }),
+                    Err(reason) => Ok(ToolBusOutcome::Executed {
+                        output: json!({
+                            "found": false,
+                            "reason": reason,
+                        }),
+                        card: None,
+                    }),
+                }
+            }
             "dispatch_to_node_session" => {
                 let conn_id = args
                     .get("connection_id")
@@ -3105,6 +3162,7 @@ impl BobToolBus {
                 | "todo_add"
                 | "ticket_list"
                 | "ticket_save"
+                | "decode_qr_image"
                 | "kb_search"
                 | "morning_brief"
                 | "feature_list"
