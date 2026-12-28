@@ -468,6 +468,64 @@ impl BobToolBus {
             },
         );
 
+        // 2b. web_search
+        self.specs.insert(
+            "web_search".to_string(),
+            ToolSpec {
+                name: "web_search".to_string(),
+                description: "Searches the live public web for up-to-date information, news, documentation, or facts (uses Tavily if configured in Bob Settings, otherwise falls back automatically to zero-key web search). Returns ranked titles, URLs, and snippets."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query keywords" },
+                        "max_results": { "type": "integer", "description": "Number of results to return (1-10, default 5)" }
+                    },
+                    "required": ["query"]
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
+        // 2c. get_weather
+        self.specs.insert(
+            "get_weather".to_string(),
+            ToolSpec {
+                name: "get_weather".to_string(),
+                description: "Fetches current weather and 1-7 day daily forecast (high/low temperature, condition, rain probability, humidity, wind) for any city worldwide via Open-Meteo (zero API key required)."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "city": { "type": "string", "description": "City name in Chinese or English (e.g. '天津', '深圳', 'Tokyo')" },
+                        "days": { "type": "integer", "description": "Forecast days (1-7, default 3)" }
+                    },
+                    "required": ["city"]
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
+        // 2d. read_document
+        self.specs.insert(
+            "read_document".to_string(),
+            ToolSpec {
+                name: "read_document".to_string(),
+                description: "Extracts readable UTF-8 text and tables from PDF, Word (.docx), Excel (.xlsx/.xls/.ods), PowerPoint (.pptx), or plain text files by local path or base64 payload."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Local file path to extract" },
+                        "data_base64": { "type": "string", "description": "Optional base64 or data URL payload" },
+                        "filename": { "type": "string", "description": "Filename with extension when passing data_base64 (e.g. 'report.pdf')" },
+                        "max_chars": { "type": "integer", "description": "Optional character cap (default 24000)" }
+                    }
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
         // 3. inbox_capture & inbox_list
         self.specs.insert(
             "inbox_capture".to_string(),
@@ -1470,6 +1528,79 @@ impl BobToolBus {
                         "content": bounded,
                         "bytes": res.bytes
                     }),
+                    card: None,
+                })
+            }
+            "web_search" => {
+                let query = args
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "MISSING_QUERY".to_string())?;
+                let max_results = args
+                    .get("max_results")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(5) as usize;
+                let res = crate::web_tools::web_search(
+                    self.data_dir.as_deref(),
+                    query,
+                    max_results,
+                )?;
+                Ok(ToolBusOutcome::Executed {
+                    output: res,
+                    card: None,
+                })
+            }
+            "get_weather" => {
+                let city = args
+                    .get("city")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "MISSING_CITY".to_string())?;
+                let days = args
+                    .get("days")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(3) as usize;
+                let res = crate::web_tools::get_weather(city, days)?;
+                Ok(ToolBusOutcome::Executed {
+                    output: res,
+                    card: None,
+                })
+            }
+            "read_document" => {
+                let max_chars = args
+                    .get("max_chars")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(crate::doc_extract::DEFAULT_MAX_EXTRACT_CHARS as u64)
+                    as usize;
+                let doc = if let Some(b64) = args
+                    .get("data_base64")
+                    .or_else(|| args.get("data_url"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let filename = args
+                        .get("filename")
+                        .and_then(Value::as_str)
+                        .unwrap_or("document.pdf");
+                    crate::doc_extract::extract_document_from_base64(b64, filename, "", max_chars)?
+                } else if let Some(path_str) = args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if path_str.contains("..") {
+                        return Err("PATH_TRAVERSAL_FORBIDDEN".to_string());
+                    }
+                    crate::doc_extract::extract_document_from_path(
+                        std::path::Path::new(path_str),
+                        max_chars,
+                    )?
+                } else {
+                    return Err("MISSING_PATH_OR_DATA_BASE64".to_string());
+                };
+                Ok(ToolBusOutcome::Executed {
+                    output: json!(doc),
                     card: None,
                 })
             }
@@ -3163,6 +3294,9 @@ impl BobToolBus {
                 | "ticket_list"
                 | "ticket_save"
                 | "decode_qr_image"
+                | "read_document"
+                | "web_search"
+                | "get_weather"
                 | "kb_search"
                 | "morning_brief"
                 | "feature_list"

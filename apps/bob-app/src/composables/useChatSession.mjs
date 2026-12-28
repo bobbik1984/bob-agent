@@ -741,6 +741,58 @@ function isImageComposerFile(f) {
   return /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(n);
 }
 
+function isDocumentComposerFile(f) {
+  const m = String(f?.type || '').toLowerCase();
+  const n = String(f?.name || '').toLowerCase();
+  if (
+    m === 'application/pdf' ||
+    m === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    m === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    m === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+    m === 'application/vnd.ms-excel' ||
+    m === 'application/vnd.oasis.opendocument.spreadsheet'
+  ) {
+    return true;
+  }
+  return /\.(pdf|docx|xlsx|xls|xlsb|ods|pptx)$/i.test(n);
+}
+
+function guessDocumentMimeType(f) {
+  const m = String(f?.type || '').toLowerCase();
+  if (m) return m;
+  const n = String(f?.name || '').toLowerCase();
+  if (n.endsWith('.pdf')) return 'application/pdf';
+  if (n.endsWith('.docx')) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (n.endsWith('.xlsx')) return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (n.endsWith('.xls')) return 'application/vnd.ms-excel';
+  if (n.endsWith('.pptx')) return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+  return 'application/octet-stream';
+}
+
+async function readBinaryComposerAttachment(f, fallbackMime, onProgress) {
+  if (typeof FileReader === 'undefined' || typeof Blob === 'undefined' || !(f instanceof Blob)) {
+    return null;
+  }
+  const rawDataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onprogress = evt => {
+      if (evt.lengthComputable && evt.total > 0) {
+        onProgress?.(Math.min(95, Math.max(5, Math.round((evt.loaded / evt.total) * 100))));
+      }
+    };
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('FILE_READ_FAILED'));
+    reader.readAsDataURL(f);
+  });
+  const commaIdx = rawDataUrl.indexOf(',');
+  if (commaIdx < 0) return null;
+  const header = rawDataUrl.slice(0, commaIdx);
+  const b64 = rawDataUrl.slice(commaIdx + 1).trim();
+  const mimeMatch = /^data:([^;]+);base64$/i.exec(header);
+  const mimeType = mimeMatch ? mimeMatch[1].toLowerCase() : fallbackMime;
+  return { mimeType, dataBase64: b64 };
+}
+
 function guessImageMimeType(f) {
   const m = String(f?.type || '').toLowerCase();
   if (m.startsWith('image/')) return m;
@@ -811,7 +863,9 @@ async function handleComposerFiles(event) {
       isTextComposerFile(f) && (f.size || 0) <= 256 * 1024;
     const imageCandidate =
       !textCandidate && isImageComposerFile(f) && (f.size || 0) <= 12 * 1024 * 1024;
-    const needsRead = textCandidate || imageCandidate;
+    const docCandidate =
+      !textCandidate && !imageCandidate && isDocumentComposerFile(f) && (f.size || 0) <= 7.5 * 1024 * 1024;
+    const needsRead = textCandidate || imageCandidate || docCandidate;
     const item = {
       id,
       name: f.name || 'file',
@@ -857,6 +911,26 @@ async function handleComposerFiles(event) {
     } else if (imageCandidate) {
       try {
         const parsed = await readImageComposerAttachment(f, pct => updateItem({ progress: pct }));
+        if (parsed?.dataBase64) {
+          updateItem({
+            mimeType: parsed.mimeType,
+            dataBase64: parsed.dataBase64,
+            status: 'ready',
+            progress: 100,
+          });
+        } else {
+          updateItem({ status: 'ready', progress: 100 });
+        }
+      } catch {
+        updateItem({ status: 'error', progress: 0, errorReason: 'FILE_READ_FAILED' });
+      }
+    } else if (docCandidate) {
+      try {
+        const parsed = await readBinaryComposerAttachment(
+          f,
+          guessDocumentMimeType(f),
+          pct => updateItem({ progress: pct }),
+        );
         if (parsed?.dataBase64) {
           updateItem({
             mimeType: parsed.mimeType,

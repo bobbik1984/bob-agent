@@ -620,10 +620,12 @@ fn extract_media_attachments(args: &Value) -> Vec<MediaAttachment> {
                 .to_string();
             (mime, b64)
         };
-        // Only pass valid image attachments up to ~8 MB base64 (~6 MB binary).
-        if mime_type.starts_with("image/")
+        // Accept images and supported office/PDF documents up to ~10 MB base64 (~7.5 MB binary).
+        let is_image = mime_type.to_ascii_lowercase().starts_with("image/");
+        let is_doc = bob_runtime::doc_extract::is_supported_document_attachment(&name, &mime_type);
+        if (is_image || is_doc)
             && !data_base64.is_empty()
-            && data_base64.len() <= 8 * 1024 * 1024
+            && data_base64.len() <= 10 * 1024 * 1024
         {
             out.push(MediaAttachment {
                 name,
