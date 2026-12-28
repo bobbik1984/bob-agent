@@ -2,17 +2,17 @@
 # Stage 1: Build Frontend Assets (Vite SPA)
 FROM node:22-bookworm-slim AS frontend-builder
 WORKDIR /build
-RUN corepack enable
+RUN corepack enable && corepack prepare pnpm@11.22.0 --activate
 
 COPY apps/bob-app/package.json apps/bob-app/pnpm-lock.yaml ./apps/bob-app/
 WORKDIR /build/apps/bob-app
-RUN pnpm install --frozen-lockfile
+RUN pnpm install --frozen-lockfile --config.strict-dep-builds=false
 
 COPY apps/bob-app /build/apps/bob-app
 RUN pnpm build
 
 # Stage 2: Build Rust bob-node Server Binary
-FROM rust:1.85-bookworm AS rust-builder
+FROM rust:1.88-bookworm AS rust-builder
 WORKDIR /build
 
 COPY Cargo.toml Cargo.lock ./
