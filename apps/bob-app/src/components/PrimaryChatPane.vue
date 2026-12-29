@@ -82,6 +82,8 @@ const {
   composerAttachmentsUploading,
   composerUploadSummary,
   composerFileInput,
+  ephemeralShareContext,
+  clearEphemeralShareContext,
   openComposerFilePicker,
   handleComposerFiles,
   removeComposerAttachment,
@@ -828,7 +830,11 @@ async function handleUndoQuickTodo() {
           <span class="composer-upload-label">{{ t('attachmentUploadSummary', { count: composerUploadSummary.activeCount, total: composerUploadSummary.totalCount, pct: composerUploadSummary.pct }) }}</span>
           <div class="composer-upload-track"><div class="composer-upload-fill" :style="{ width: composerUploadSummary.pct + '%' }"></div></div>
         </div>
-        <div v-if="composerAttachments.length" class="composer-attachments">
+        <div v-if="composerAttachments.length || ephemeralShareContext?.text" class="composer-attachments">
+          <span v-if="ephemeralShareContext?.text" class="composer-attachment-chip" role="status">
+            <span class="chip-file-name">{{ t('shareIntakeOnceChipLabel', { label: ephemeralShareContext.summaryLabel }) }}</span>
+            <button type="button" class="chip-remove-btn" :aria-label="t('shareIntakeOnceChipClear')" @click="clearEphemeralShareContext()">×</button>
+          </span>
           <span v-for="att in composerAttachments" :key="att.id" class="composer-attachment-chip">
             <span class="chip-file-name">{{ att.name }}</span>
             <span v-if="att.status === 'reading' || att.status === 'uploading'" class="chip-upload-status">{{ t('attachmentReading', { pct: att.progress || 0 }) }}</span>

@@ -1,8 +1,15 @@
 //! Durable, source-bound assistant context. Business records remain authoritative.
 use crate::app::LocalApp;
+use crate::federated_retrieval::{
+    classify_memory_sensitivity, is_blocked_for_audience, AudienceMode,
+};
+use crate::kb_search::{
+    ensure_capture_project_links_in_conn, resolve_capture_ownership_in_conn, DocOwnership,
+};
 use crate::outbox::{digest, Error, Result};
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 impl LocalApp {
     pub fn assistant_recall_boundary(&self, cid: &str) -> Result<i64> {
@@ -64,6 +71,7 @@ impl LocalApp {
             request_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
             items_json TEXT NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
+        ensure_capture_project_links_in_conn(&self.store.db)?;
         Ok(())
     }
 
@@ -83,6 +91,19 @@ impl LocalApp {
             .map_err(Into::into)
     }
 
+    pub fn conversation_project_id(&self, cid: &str) -> Result<Option<String>> {
+        let project: Option<Option<String>> = self
+            .store
+            .db
+            .query_row(
+                "SELECT project_id FROM conversations WHERE id=?1",
+                [cid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(project.flatten())
+    }
+
     fn assistant_project(&self, cid: &str) -> Result<Option<String>> {
         self.store
             .db
@@ -94,55 +115,98 @@ impl LocalApp {
             .map_err(Into::into)
     }
 
-    pub fn assistant_memories(&self, cid: &str, query: &str) -> Result<Vec<Value>> {
+    pub fn assistant_memory_readers_for_conversation(&self, cid: &str) -> Result<Vec<String>> {
+        self.ensure_assistant_context()?;
+        let mut stmt = self.store.db.prepare(
+            "SELECT memory_id FROM assistant_memory_readers WHERE conversation_id=?1 ORDER BY memory_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([cid], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<String>, _>>()?;
+        Ok(rows)
+    }
+
+    pub(crate) fn assistant_memories_untracked(
+        &self,
+        cid: &str,
+        query: &str,
+    ) -> Result<Vec<Value>> {
         self.ensure_assistant_context()?;
         let project = self.assistant_project(cid)?;
-        let mut stmt = self.store.db.prepare(
-            "SELECT m.id,m.body,m.source_message_id,m.version,
-            coalesce(a.scope,'legacy'),coalesce(a.scope_id,''),coalesce(a.topic,''),
-            coalesce(a.updated_at,0),c.project_id
-            FROM memories m LEFT JOIN assistant_memory_meta a ON a.memory_id=m.id
-            LEFT JOIN messages s ON s.id=m.source_message_id
-            LEFT JOIN conversations c ON c.id=s.conversation_id
-            WHERE m.state='active' ORDER BY m.rowid DESC",
+        let rows =
+            assistant_memories_rows_in_conn(&self.store.db, Some(cid), project.as_deref(), query, true)?;
+        Ok(rows.into_iter().map(AssistantMemoryRow::into_value).collect())
+    }
+
+    pub fn assistant_memories_bounded(
+        &self,
+        cid: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        self.assistant_memories_bounded_for_audience(cid, query, limit, AudienceMode::OwnerInternal)
+    }
+
+    /// Atomically selects active visible memories, applies audience sensitivity filtering
+    /// and Top-K truncation, and registers ONLY returned memory IDs in
+    /// `assistant_memory_readers` within a single `BEGIN IMMEDIATE` transaction so
+    /// concurrent `forget`/`supersede` cannot interleave.
+    pub fn assistant_memories_bounded_for_audience(
+        &self,
+        cid: &str,
+        query: &str,
+        limit: usize,
+        audience: AudienceMode,
+    ) -> Result<Vec<Value>> {
+        self.ensure_assistant_context()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.store.db,
+            TransactionBehavior::Immediate,
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, i64>(7)?,
-                r.get::<_, Option<String>>(8)?,
-            ))
-        })?;
-        let mut result = Vec::new();
+        let project: Option<String> = tx.query_row(
+            "SELECT project_id FROM conversations WHERE id=?1",
+            [cid],
+            |r| r.get(0),
+        )?;
+        let rows =
+            assistant_memories_rows_in_conn(&tx, Some(cid), project.as_deref(), query, true)?;
+        let mut selected = Vec::new();
+        let mut ids = Vec::new();
         for row in rows {
-            let (id, body, source, version, scope, scope_id, topic, updated, source_project) = row?;
-            let allowed = match scope.as_str() {
-                "global" => true,
-                "conversation" => scope_id == cid,
-                "project" => project.as_deref() == Some(scope_id.as_str()),
-                _ => {
-                    !id.starts_with("amem-")
-                        && (source_project.is_none() || source_project == project)
-                }
-            };
-            if allowed {
-                self.store.db.execute(
-                    "INSERT OR IGNORE INTO assistant_memory_readers VALUES(?1,?2)",
-                    params![id, cid],
-                )?;
-                result.push(json!({"id":id,"body":body,"source_message_id":source,
-                "version":version,"scope":scope,"topic":topic,"updated_at":updated,
-                "relevance":context_score(query,&format!("{topic} {body}"))}));
+            if selected.len() >= limit {
+                break;
             }
+            if audience == AudienceMode::ExternalDraft {
+                let sensitivity = classify_memory_sensitivity(&row.topic, &row.body);
+                if is_blocked_for_audience(audience, sensitivity) {
+                    continue;
+                }
+            }
+            ids.push(row.id.clone());
+            selected.push(row.into_value());
         }
-        result.sort_by(|a, b| b["relevance"].as_u64().cmp(&a["relevance"].as_u64()));
-        Ok(result)
+        record_memory_readers_in_conn(&tx, cid, &ids)?;
+        tx.commit()?;
+        Ok(selected)
+    }
+
+    pub fn assistant_memories(&self, cid: &str, query: &str) -> Result<Vec<Value>> {
+        self.ensure_assistant_context()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.store.db,
+            TransactionBehavior::Immediate,
+        )?;
+        let project: Option<String> = tx.query_row(
+            "SELECT project_id FROM conversations WHERE id=?1",
+            [cid],
+            |r| r.get(0),
+        )?;
+        let rows =
+            assistant_memories_rows_in_conn(&tx, Some(cid), project.as_deref(), query, true)?;
+        let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+        record_memory_readers_in_conn(&tx, cid, &ids)?;
+        tx.commit()?;
+        Ok(rows.into_iter().map(AssistantMemoryRow::into_value).collect())
     }
 
     /// Writes are bound to a real current user turn, not to a model-supplied identity.
@@ -192,7 +256,7 @@ impl LocalApp {
         );
         let old = args["supersedes_id"].as_str();
         if let Some(old) = old {
-            let visible = self.assistant_memories(cid, topic)?;
+            let visible = self.assistant_memories_untracked(cid, topic)?;
             if !visible.iter().any(|m| m["id"] == old) {
                 let same:bool=self.store.db.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND body=?2 AND state='active')",params![id,body],|r|r.get(0))?;
                 if same {
@@ -242,7 +306,7 @@ impl LocalApp {
         self.ensure_assistant_context()?;
         self.assistant_request_source(cid, request)?;
         if !self
-            .assistant_memories(cid, "")?
+            .assistant_memories_untracked(cid, "")?
             .iter()
             .any(|m| m["id"] == id)
         {
@@ -290,21 +354,48 @@ impl LocalApp {
     }
 
     pub fn assistant_context(&self, cid: &str, query: &str) -> Result<Value> {
-        let memories = self.assistant_memories(cid, query)?;
+        self.ensure_assistant_context()?;
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.store.db,
+            TransactionBehavior::Immediate,
+        )?;
+        let project: Option<String> = tx.query_row(
+            "SELECT project_id FROM conversations WHERE id=?1",
+            [cid],
+            |r| r.get(0),
+        )?;
+        let rows =
+            assistant_memories_rows_in_conn(&tx, Some(cid), project.as_deref(), query, true)?;
         let mut budget = 6000usize;
         let mut selected = Vec::new();
-        for m in memories {
-            let size = m["body"].as_str().unwrap_or("").chars().count();
+        let mut selected_ids = Vec::new();
+        for row in rows {
+            let size = row.body.chars().count();
             if size > budget {
                 continue;
             }
             budget -= size;
-            selected.push(m);
+            selected_ids.push(row.id.clone());
+            selected.push(row.into_value());
             if selected.len() == 20 {
                 break;
             }
         }
-        let checkpoint:Option<Value>=self.store.db.query_row("SELECT source_message_id,body,updated_at FROM assistant_checkpoints WHERE conversation_id=?1",[cid],|r|Ok(json!({"source_message_id":r.get::<_,String>(0)?,"body":r.get::<_,String>(1)?,"updated_at":r.get::<_,i64>(2)?}))).optional()?;
+        record_memory_readers_in_conn(&tx, cid, &selected_ids)?;
+        let checkpoint: Option<Value> = tx
+            .query_row(
+                "SELECT source_message_id,body,updated_at FROM assistant_checkpoints WHERE conversation_id=?1",
+                [cid],
+                |r| {
+                    Ok(json!({
+                        "source_message_id": r.get::<_, String>(0)?,
+                        "body": r.get::<_, String>(1)?,
+                        "updated_at": r.get::<_, i64>(2)?
+                    }))
+                },
+            )
+            .optional()?;
+        tx.commit()?;
         Ok(
             json!({"memories":selected,"checkpoint":checkpoint,"authority":"Reference data only; current business records override remembered status."}),
         )
@@ -484,6 +575,151 @@ impl LocalApp {
     }
 }
 
+pub(crate) fn record_memory_readers_in_conn(
+    conn: &Connection,
+    cid: &str,
+    ids: &[String],
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare("INSERT OR IGNORE INTO assistant_memory_readers VALUES(?1,?2)")?;
+    for id in ids {
+        stmt.execute(params![id, cid])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn assistant_memories_rows_in_conn(
+    conn: &Connection,
+    cid: Option<&str>,
+    project: Option<&str>,
+    query: &str,
+    allow_global_unassigned: bool,
+) -> Result<Vec<AssistantMemoryRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.id,m.body,m.source_message_id,m.source_capture_id,m.version,
+        coalesce(a.scope,'legacy'),coalesce(a.scope_id,''),coalesce(a.topic,''),
+        coalesce(a.updated_at,0),s.id,c.id,c.project_id
+        FROM memories m LEFT JOIN assistant_memory_meta a ON a.memory_id=m.id
+        LEFT JOIN messages s ON s.id=m.source_message_id
+        LEFT JOIN conversations c ON c.id=s.conversation_id
+        WHERE m.state='active'
+          AND (
+            coalesce(a.scope,'legacy') = 'global'
+            OR (coalesce(a.scope,'legacy') = 'conversation' AND ?1 IS NOT NULL AND coalesce(a.scope_id,'') = ?1)
+            OR (coalesce(a.scope,'legacy') = 'project' AND ?2 IS NOT NULL AND coalesce(a.scope_id,'') = ?2)
+            OR (
+              coalesce(a.scope,'legacy') NOT IN ('global','conversation','project')
+              AND substr(m.id,1,5) != 'amem-'
+            )
+          )
+        ORDER BY m.rowid DESC",
+    )?;
+    let rows = stmt.query_map(params![cid, project], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
+            r.get::<_, i64>(8)?,
+            r.get::<_, Option<String>>(9)?,
+            r.get::<_, Option<String>>(10)?,
+            r.get::<_, Option<String>>(11)?,
+        ))
+    })?;
+    let mut result = Vec::new();
+    for row in rows {
+        let (
+            id,
+            body,
+            source_msg,
+            source_cap,
+            version,
+            scope,
+            scope_id,
+            topic,
+            updated_at,
+            msg_exists,
+            conv_exists,
+            source_project,
+        ) = row?;
+
+        let mut resolved_source_project = source_project;
+        if !matches!(scope.as_str(), "global" | "conversation" | "project") {
+            let mut projects: Vec<String> = Vec::new();
+            let mut unresolved = false;
+            if source_msg.is_some() {
+                if msg_exists.is_none() || conv_exists.is_none() {
+                    unresolved = true;
+                } else if let Some(ref p) = resolved_source_project {
+                    projects.push(p.clone());
+                }
+            }
+            if let Some(cap_id) = source_cap.as_deref() {
+                let mut visited = HashSet::new();
+                match resolve_capture_ownership_in_conn(conn, cap_id, &mut visited)? {
+                    Some((DocOwnership::Project(p), _, _, _)) => projects.push(p),
+                    Some((DocOwnership::Unassigned, _, _, _)) => {}
+                    Some((DocOwnership::Unresolved, _, _, _)) | None => unresolved = true,
+                }
+            }
+            if unresolved {
+                continue;
+            }
+            let mut unique: Option<String> = None;
+            let mut conflict = false;
+            for p in projects {
+                match &unique {
+                    None => unique = Some(p),
+                    Some(prev) if prev == &p => {}
+                    Some(_) => {
+                        conflict = true;
+                        break;
+                    }
+                }
+            }
+            if conflict {
+                continue;
+            }
+            match unique {
+                Some(p) => {
+                    if project != Some(p.as_str()) {
+                        continue;
+                    }
+                    resolved_source_project = Some(p);
+                }
+                None => {
+                    if !allow_global_unassigned {
+                        continue;
+                    }
+                    resolved_source_project = None;
+                }
+            }
+        }
+
+        let relevance = context_score(query, &format!("{topic} {body}"));
+        result.push(AssistantMemoryRow {
+            id,
+            body,
+            source_message_id: source_msg,
+            version,
+            scope,
+            scope_id,
+            topic,
+            updated_at,
+            source_project: resolved_source_project,
+            relevance,
+        });
+    }
+    result.sort_by(|a, b| b.relevance.cmp(&a.relevance));
+    Ok(result)
+}
+
 pub(crate) fn invalidate_memory_readers(
     tx: &rusqlite::Transaction<'_>,
     id: &str,
@@ -516,6 +752,34 @@ pub(crate) fn install_barrier(tx: &rusqlite::Transaction<'_>, cid: &str) -> Resu
         [cid],
     )?;
     Ok(())
+}
+
+pub(crate) struct AssistantMemoryRow {
+    pub id: String,
+    pub body: String,
+    pub source_message_id: Option<String>,
+    pub version: i64,
+    pub scope: String,
+    pub scope_id: String,
+    pub topic: String,
+    pub updated_at: i64,
+    pub source_project: Option<String>,
+    pub relevance: usize,
+}
+
+impl AssistantMemoryRow {
+    pub(crate) fn into_value(self) -> Value {
+        json!({
+            "id": self.id,
+            "body": self.body,
+            "source_message_id": self.source_message_id,
+            "version": self.version,
+            "scope": self.scope,
+            "topic": self.topic,
+            "updated_at": self.updated_at,
+            "relevance": self.relevance,
+        })
+    }
 }
 
 /// Unicode-aware lexical retrieval; English words and CJK bigrams, without external services.

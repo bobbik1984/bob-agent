@@ -1172,13 +1172,18 @@ impl BobToolBus {
             "kb_search".to_string(),
             ToolSpec {
                 name: "kb_search".to_string(),
-                description: "Searches the SQLite FTS5 knowledge base (notes, memories, decisions, captures, schedules) with ranked hits, snippets and entity links."
+                description: "Searches the local knowledge base (notes, memories, decisions, captures, schedules) within the active conversation/project scope with optional audience filtering."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "description": "Search query or keywords" },
-                        "limit": { "type": "integer", "description": "Max hits to return (default 5)" }
+                        "limit": { "type": "integer", "description": "Max hits to return per domain (default 20)" },
+                        "audience": {
+                            "type": "string",
+                            "enum": ["owner_internal", "external_draft"],
+                            "description": "Target audience mode: 'owner_internal' (default) or 'external_draft' (strips bottomline/private content before returning)."
+                        }
                     },
                     "required": ["query"]
                 }),
@@ -2973,54 +2978,10 @@ impl BobToolBus {
                 })
             }
             "kb_search" => {
-                let query = args
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "QUERY_REQUIRED".to_string())?;
-                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize;
-                let hits = app
-                    .kb_search(query, limit)
-                    .map_err(|e| format!("KB_SEARCH_ERROR: {e:?}"))?;
-                let mut items = Vec::new();
-                for h in &hits {
-                    items.push(CardItem {
-                        title: format!("[{}] {}", h.doc_kind, h.title),
-                        subtitle: Some(h.snippet.clone()),
-                        badge: Some(h.doc_kind.clone()),
-                    });
-                }
-                let card = if !hits.is_empty() {
-                    Some(StructuredCard {
-                        id: format!("card-kb-{}", now),
-                        kind: "info".to_string(),
-                        icon: Some("search".to_string()),
-                        title: format!("Knowledge Search: \"{}\"", query),
-                        summary: format!("Found {} matching entries in local knowledge base.", hits.len()),
-                        risk_level: ActionRiskLevel::ReadOnly,
-                        fields: vec![
-                            CardField {
-                                label: "Query".to_string(),
-                                value: query.to_string(),
-                            },
-                            CardField {
-                                label: "Hits".to_string(),
-                                value: format!("{}", hits.len()),
-                            },
-                        ],
-                        items,
-                        status: Some("ready".to_string()),
-                        technical_detail: None,
-                    })
-                } else {
-                    None
-                };
-                Ok(ToolBusOutcome::Executed {
-                    output: json!({
-                        "hits": hits,
-                        "count": hits.len()
-                    }),
-                    card,
-                })
+                // Fail-closed: NEVER call unrestricted `app.kb_search()` from the tool bus.
+                // All harness turns (Standard, Clerk, Worker) must bind `kb_search` to a real
+                // conversation scope via `assistant_context::install_scoped_kb_search`.
+                Err("KB_SEARCH_SCOPE_REQUIRED: kb_search requires an active conversation scope".to_string())
             }
             "morning_brief" => {
                 let dir = self.data_dir.as_deref().unwrap_or_else(|| Path::new("."));
@@ -4745,6 +4706,37 @@ mod tests {
         assert_eq!(
             upd_body["qr_payload"],
             "M1HE/WEI E7312325771545 SZXTSNMF 8366 363Y014A0042"
+        );
+    }
+
+    #[test]
+    fn unscoped_kb_search_fails_closed() {
+        let td = tempfile::tempdir().unwrap();
+        let mut app = create_test_app(td.path());
+        let proj_b = app.create_project("proj-b", "Project B", 100).unwrap();
+        app.upsert_note(
+            "note-b-secret",
+            Some(&proj_b.id),
+            None,
+            "Beta Secret",
+            "UnscopedCanary confidential beta data",
+            &[],
+            101,
+        )
+        .unwrap();
+
+        let mut bus = BobToolBus::new();
+        let err = bus
+            .execute(
+                "kb_search",
+                &json!({ "query": "UnscopedCanary" }),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("KB_SEARCH_SCOPE_REQUIRED"),
+            "expected KB_SEARCH_SCOPE_REQUIRED, got: {err}"
         );
     }
 

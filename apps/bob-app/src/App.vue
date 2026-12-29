@@ -18,6 +18,7 @@ import TopbarOrbMenu from './components/TopbarOrbMenu.vue';
 import TopbarNodeMenu from './components/TopbarNodeMenu.vue';
 import TopbarMoreMenu from './components/TopbarMoreMenu.vue';
 import HtmlDeliveryReviewPanel from './components/HtmlDeliveryReviewPanel.vue';
+import ShareIntakeSheet from './components/ShareIntakeSheet.vue';
 import { PRIMARY_DESTINATIONS, isTopbarSessionConfigVisible } from './navigation-ia.mjs';
 import { bindViewport } from './viewport.mjs';
 import { isBobNodeRuntime } from './http-bridge.mjs';
@@ -194,7 +195,6 @@ function handleOpenOrbRun(run) {
 
 const securityLock = useMobileSecurityLock(kernelBridge);
 shell.securityLock = securityLock;
-
 const globalHtmlReviewDraft = ref(null);
 shell.openHtmlDeliveryReview = (d = {}) => { globalHtmlReviewDraft.value = { projectId: d.projectId || 'demo-qian-studio', taskId: d.taskId || 'task-open-day', candidateHtml: d.candidateHtml || '', candidateName: d.candidateName || '' }; };
 const remoteDecisionBadge = ref({ count: 0, node: null, session: null });
@@ -217,7 +217,6 @@ function handleOpenPendingDecision() {
 }
 
 provide('bobAppShell', shell);
-
 let releaseViewport = () => {};
 
 function handleGlobalPointerDown(event) {
@@ -462,6 +461,7 @@ onUnmounted(() => {
     <NavigationDrawer v-if="layoutState.isCompact && !securityLock.isBlocked.value" :docked="false" />
 
     <QuickNoteOverlay v-if="!securityLock.isBlocked.value" />
+    <ShareIntakeSheet v-if="!securityLock.isBlocked.value" />
     <HtmlDeliveryReviewPanel v-if="globalHtmlReviewDraft && !securityLock.isBlocked.value" :project-id="globalHtmlReviewDraft.projectId" :task-id="globalHtmlReviewDraft.taskId" :initial-candidate-html="globalHtmlReviewDraft.candidateHtml" :initial-candidate-name="globalHtmlReviewDraft.candidateName" @close="globalHtmlReviewDraft = null" />
     <DesktopWelcomeOverlay v-if="!securityLock.isBlocked.value" />
     <div v-if="projectDetailOpen && !securityLock.isBlocked.value" class="project-detail-overlay" role="dialog" :aria-label="t('manageProjects')" @click.self="closeProjectDetail">

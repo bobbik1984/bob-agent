@@ -95,21 +95,123 @@ pub fn install(bus: &mut BobToolBus, cid: &str, request: &str) {
             }),
         );
     }
-    // The generic KB spans private projects. Filter before returning content to the model.
+    // The generic KB spans private projects. Enforce Pre-LLM scope & federated retrieval
+    // before returning any content to the model (BOB-D-022 / BOB-D-025).
+    install_scoped_kb_search(bus, cid);
+}
+
+/// Installs the conversation-scoped, Pre-LLM federated `kb_search` tool override on `bus`.
+/// Must be installed for ALL harness turns (Standard, Clerk, and Worker) so no model turn
+/// can ever fall back to unrestricted `app.kb_search()` or leak cross-project / bottomline data.
+pub fn install_scoped_kb_search(bus: &mut BobToolBus, cid: &str) {
     let c = cid.to_owned();
-    if let Some(spec) = bus.get_spec("kb_search").cloned() {
-        bus.register_custom_tool(spec,Arc::new(move |args,app| {
-            // Owner assistant reads current non-memory business data using specific tools.
-            // History and memory use scope-aware retrieval rather than the global KB index.
-            let q=args["query"].as_str().unwrap_or("");
-            let memories=app.assistant_memories(&c,q).map_err(|e|e.to_string())?;
-            let mut hits=app.kb_search(q,20).map_err(|e|e.to_string())?;
-            hits.retain(|h|h.doc_kind!="memory" || memories.iter().any(|m|m["id"]==h.doc_id));
-            Ok(json!({"memories":memories,"knowledge":hits,
-                "history":app.assistant_history_search(&c,q).map_err(|e|e.to_string())?,
-                "hint":"Current business records override memory. History search is scoped to this conversation."}))
-        }));
-    }
+    let mut spec = bus.get_spec("kb_search").cloned().unwrap_or_else(|| ToolSpec {
+        name: "kb_search".to_string(),
+        description: "Searches the local knowledge base with Pre-LLM project/conversation scope and audience filtering."
+            .to_string(),
+        input_schema: json!({"type": "object", "properties": {}, "required": ["query"]}),
+        risk_level: ActionRiskLevel::ReadOnly,
+    });
+    spec.input_schema = json!({
+        "type": "object",
+        "properties": {
+            "query": { "type": "string", "description": "Search query or keywords" },
+            "limit": { "type": "integer", "description": "Max hits to return per domain (default 20, max 50)" },
+            "audience": {
+                "type": "string",
+                "enum": ["owner_internal", "external_draft"],
+                "description": "Audience mode: 'owner_internal' (default) or 'external_draft' (strips bottomline/private memories, knowledge, and raw private chat history before returning to the model)."
+            }
+        },
+        "required": ["query"]
+    });
+    bus.register_custom_tool(
+        spec,
+        Arc::new(move |args, app| {
+            use bob_kernel::federated_retrieval::{
+                AudienceMode, FederatedRetrievalPolicy, RetrievalDomain,
+            };
+
+            let q = args["query"].as_str().unwrap_or("");
+            let limit = args["limit"]
+                .as_u64()
+                .map(|n| n.clamp(1, 50) as usize)
+                .unwrap_or(20);
+            let audience = match args.get("audience").and_then(Value::as_str).map(str::trim) {
+                None | Some("") | Some("owner_internal") => AudienceMode::OwnerInternal,
+                Some("external_draft") => AudienceMode::ExternalDraft,
+                Some(other) => {
+                    return Err(format!(
+                        "INVALID_AUDIENCE_MODE: unsupported audience '{other}' (expected 'owner_internal' or 'external_draft')"
+                    ));
+                }
+            };
+            let project_id = app
+                .conversation_project_id(&c)
+                .map_err(|e| e.to_string())?;
+            let policy = FederatedRetrievalPolicy {
+                conversation_id: Some(c.clone()),
+                project_id,
+                audience,
+                target_is_cloud_llm: true,
+                allow_private_files: false,
+                authorized_file_projects: Vec::new(),
+                include_domains: vec![
+                    RetrievalDomain::PersonalMemory,
+                    RetrievalDomain::ProjectKnowledge,
+                    RetrievalDomain::PersonalOps,
+                ],
+                max_per_domain: limit,
+                allow_global_unassigned: true,
+            };
+            let fed = app
+                .federated_search(q, &policy, None)
+                .map_err(|e| e.to_string())?;
+            let memories = app
+                .assistant_memories_bounded_for_audience(&c, q, limit, audience)
+                .map_err(|e| e.to_string())?;
+            let mut blind_spots = fed.blind_spots;
+            let history = match audience {
+                AudienceMode::OwnerInternal => app
+                    .assistant_history_search(&c, q)
+                    .map_err(|e| e.to_string())?,
+                AudienceMode::ExternalDraft => {
+                    blind_spots.push("conversation_history: excluded_for_external_draft".to_string());
+                    Vec::new()
+                }
+            };
+            let knowledge: Vec<Value> = fed
+                .hits
+                .iter()
+                .map(|h| {
+                    json!({
+                        "doc_id": h.attribution.doc_id,
+                        "doc_kind": h.attribution.doc_kind,
+                        "domain": h.attribution.domain,
+                        "title": h.title,
+                        "snippet": h.snippet,
+                        "score": h.score,
+                        "project_id": h.attribution.project_id,
+                        "record_class": h.attribution.record_class,
+                        "sensitivity": h.attribution.sensitivity,
+                        "source_ref": h.attribution.source_ref,
+                        "version": h.attribution.version,
+                        "updated_at": h.attribution.updated_at,
+                        "attribution": h.attribution,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "memories": memories,
+                "knowledge": knowledge,
+                "history": history,
+                "checked_domains": fed.checked_domains,
+                "blind_spots": blind_spots,
+                "policy_summary": fed.policy_summary,
+                "hint": "Current business records override memory. Search is pre-filtered to authorized project, conversation, and audience scope; check blind_spots for unchecked domains."
+            }))
+        }),
+    );
 }
 
 pub fn render_coverage(items: &[Value], fallback: &str) -> String {
@@ -200,5 +302,225 @@ mod tests {
         assert!(result.contains("Saved."));
         assert!(result.contains("What remains?"));
         assert!(result.contains("Not yet verified."));
+    }
+
+    #[test]
+    fn kb_search_tool_enforces_pre_llm_cross_project_isolation_and_blind_spots() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bob_kernel::app::LocalApp::open(&dir.path().join("test.sqlite")).unwrap();
+        let proj_a = app.create_project("proj-a", "Project A", 100).unwrap();
+        let proj_b = app.create_project("proj-b", "Project B", 101).unwrap();
+        app.import_conversation("conv-a", Some(&proj_a.id), "Conv A", 102)
+            .unwrap();
+        app.import_conversation("conv-b", Some(&proj_b.id), "Conv B", 103)
+            .unwrap();
+        app.accept("req-a", "msg-a", "conv-a", "Inspect alpha".into(), 104)
+            .unwrap();
+        app.accept("req-b", "msg-b", "conv-b", "Secret beta".into(), 105)
+            .unwrap();
+
+        app.upsert_note(
+            "note-a",
+            Some(&proj_a.id),
+            Some("conv-a"),
+            "Alpha Roadmap",
+            "SharedKeyword launch plan for A",
+            &[],
+            106,
+        )
+        .unwrap();
+        app.upsert_note(
+            "note-b",
+            Some(&proj_b.id),
+            Some("conv-b"),
+            "Beta Confidential",
+            "SharedKeyword secret budget for B",
+            &[],
+            107,
+        )
+        .unwrap();
+
+        let mut bus = BobToolBus::new();
+        install(&mut bus, "conv-a", "req-a");
+        let outcome = bus
+            .execute(
+                "kb_search",
+                &json!({"query": "SharedKeyword"}),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+        let crate::tool_bus::ToolBusOutcome::Executed { output: res, .. } = outcome else {
+            panic!("expected Executed outcome for kb_search, got {outcome:?}");
+        };
+        assert!(res.get("memories").is_some());
+        assert!(res.get("history").is_some());
+        assert!(res.get("hint").is_some());
+        let knowledge = res["knowledge"].as_array().unwrap();
+        assert_eq!(knowledge.len(), 1);
+        assert_eq!(knowledge[0]["doc_id"], "note-a");
+        assert!(!res.to_string().contains("note-b"));
+        assert!(!res.to_string().contains("secret budget for B"));
+
+        let blind_spots: Vec<&str> = res["blind_spots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(blind_spots
+            .iter()
+            .any(|s| s.starts_with("private_file_intake:")));
+        assert!(blind_spots.contains(&"private_comms: default_denied"));
+    }
+
+    #[test]
+    fn kb_search_tool_external_draft_strips_memories_knowledge_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = bob_kernel::app::LocalApp::open(&dir.path().join("test.sqlite")).unwrap();
+        let proj_a = app.create_project("proj-a", "Project A", 100).unwrap();
+        app.import_conversation("conv-a", Some(&proj_a.id), "Conv A", 101)
+            .unwrap();
+        app.accept(
+            "req-1",
+            "msg-1",
+            "conv-a",
+            "DraftKeyword internal chat: never drop below 60k".into(),
+            102,
+        )
+        .unwrap();
+
+        // Normal memory vs bottomline & private memories
+        let mem_ok = app
+            .assistant_memory_save(
+                "conv-a",
+                "req-1",
+                &json!({
+                    "body": "DraftKeyword client prefers concise English summary",
+                    "topic": "style",
+                    "scope": "project"
+                }),
+                110,
+            )
+            .unwrap();
+        let mem_bl = app
+            .assistant_memory_save(
+                "conv-a",
+                "req-1",
+                &json!({
+                    "body": "DraftKeyword minimum acceptable price is 60k #bottomline",
+                    "topic": "pricing",
+                    "scope": "project"
+                }),
+                111,
+            )
+            .unwrap();
+        let mem_priv = app
+            .assistant_memory_save(
+                "conv-a",
+                "req-1",
+                &json!({
+                    "body": "DraftKeyword personal cell phone 555-0199 #private",
+                    "topic": "contact",
+                    "scope": "conversation"
+                }),
+                112,
+            )
+            .unwrap();
+
+        // Normal note vs decision with #bottomline ONLY in rationale_json
+        app.upsert_note(
+            "note-public",
+            Some(&proj_a.id),
+            Some("conv-a"),
+            "External Proposal",
+            "DraftKeyword timeline is 3 weeks",
+            &[],
+            120,
+        )
+        .unwrap();
+        app.record_decision(
+            "dec-bl-rationale",
+            &proj_a.id,
+            None,
+            "msg-1",
+            "DraftKeyword standard quote 100k",
+            r#"{"secret":"DraftKeyword floor 60k #bottomline"}"#,
+            "accepted",
+            None,
+        )
+        .unwrap();
+
+        let mut bus = BobToolBus::new();
+        install_scoped_kb_search(&mut bus, "conv-a");
+
+        // Schema exposes audience enum
+        let spec = bus.get_spec("kb_search").unwrap();
+        assert!(spec.input_schema.pointer("/properties/audience").is_some());
+
+        // Invalid audience fails closed
+        assert!(bus
+            .execute(
+                "kb_search",
+                &json!({"query": "DraftKeyword", "audience": "invalid_mode"}),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .is_err());
+
+        // ExternalDraft strips bottomline/private memories, rationale-tagged decision, and raw history
+        let outcome = bus
+            .execute(
+                "kb_search",
+                &json!({"query": "DraftKeyword", "audience": "external_draft"}),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+        let crate::tool_bus::ToolBusOutcome::Executed { output: ext, .. } = outcome else {
+            panic!("expected Executed outcome");
+        };
+        let ext_str = ext.to_string();
+        assert!(ext_str.contains("note-public"));
+        assert!(ext_str.contains(mem_ok["id"].as_str().unwrap()));
+        assert!(!ext_str.contains("dec-bl-rationale"));
+        assert!(!ext_str.contains(mem_bl["id"].as_str().unwrap()));
+        assert!(!ext_str.contains(mem_priv["id"].as_str().unwrap()));
+        assert!(!ext_str.contains("60k"));
+        assert!(!ext_str.contains("555-0199"));
+        assert!(ext["history"].as_array().unwrap().is_empty());
+
+        let blind_spots: Vec<&str> = ext["blind_spots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(blind_spots.contains(&"conversation_history: excluded_for_external_draft"));
+
+        // Stripped memories MUST NOT be recorded in assistant_memory_readers
+        let readers = app
+            .assistant_memory_readers_for_conversation("conv-a")
+            .unwrap();
+        assert!(readers.contains(&mem_ok["id"].as_str().unwrap().to_string()));
+        assert!(!readers.contains(&mem_bl["id"].as_str().unwrap().to_string()));
+        assert!(!readers.contains(&mem_priv["id"].as_str().unwrap().to_string()));
+
+        // OwnerInternal still sees internal memories, decision, and chat history
+        let owner_out = bus
+            .execute(
+                "kb_search",
+                &json!({"query": "DraftKeyword", "audience": "owner_internal"}),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+        let crate::tool_bus::ToolBusOutcome::Executed { output: own, .. } = owner_out else {
+            panic!("expected Executed outcome");
+        };
+        let own_str = own.to_string();
+        assert!(own_str.contains("dec-bl-rationale"));
+        assert!(own_str.contains(mem_bl["id"].as_str().unwrap()));
+        assert!(!own["history"].as_array().unwrap().is_empty());
     }
 }

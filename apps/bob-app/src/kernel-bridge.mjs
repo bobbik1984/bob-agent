@@ -544,6 +544,28 @@ export function createKernelBridge(invoke, isAvailable) {
         category,
         suggestedSubpath: suggestedSubpath ?? null,
       }),
+    shareIntakePeek: () => call('app_share_intake_peek', {}),
+    shareIntakeConsume: ({
+      batchId = null,
+      delegationMode,
+      projectId = null,
+      allowCloudLlm = false,
+    }) =>
+      call('app_share_intake_consume', {
+        batchId: batchId ?? null,
+        delegationMode,
+        projectId: projectId ?? null,
+        allowCloudLlm: Boolean(allowCloudLlm),
+      }),
+    shareIntakeDiscard: ({ batchId = null } = {}) =>
+      call('app_share_intake_discard', {
+        batchId: batchId ?? null,
+      }),
+    shareIntakeClearEphemeral: ({ batchId = null } = {}) =>
+      call('app_share_intake_clear_ephemeral', {
+        batchId: batchId ?? null,
+      }),
+    shareIntakeListSaved: () => call('app_share_intake_list_saved', {}),
     pluginsList: () => call('app_plugins_list', {}),
     pluginInstall: ({ pluginId = 'ai-forum', repoUrl = null, tarballUrl = null } = {}) =>
       call('app_plugin_install', {

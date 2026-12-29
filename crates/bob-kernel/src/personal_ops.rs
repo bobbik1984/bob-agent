@@ -371,19 +371,38 @@ impl LocalApp {
         Ok(item)
     }
 
+    /// Ensures the durable `capture_project_links` table exists so project ownership of
+    /// project-scoped captures survives deletion of companion notes.
+    pub fn ensure_capture_project_links(&self) -> Result<()> {
+        crate::kb_search::ensure_capture_project_links_in_conn(&self.store.db)
+    }
+
     /// One durable capture plus its optional project note. Retrying an identical
     /// request after a lost receipt returns the same capture, not a duplicate.
     pub fn capture_with_project(
         &mut self, id: &str, source: Option<&str>, content: &str,
         project: Option<&str>, new_title: Option<&str>, now: i64,
     ) -> Result<CaptureItem> {
+        self.ensure_capture_project_links()?;
         self.store.db.execute_batch("SAVEPOINT quick_capture")?;
         let result = (|| {
             let note_id = format!("note-{id}");
             if let Some(existing) = self.list_captures()?.into_iter().find(|c| c.id == id) {
                 let note = self.list_notes(None)?.into_iter().find(|n| n.id == note_id);
+                let linked_project: Option<String> = self
+                    .store
+                    .db
+                    .query_row(
+                        "SELECT project_id FROM capture_project_links WHERE capture_id=?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let recorded_project = linked_project
+                    .as_deref()
+                    .or_else(|| note.as_ref().and_then(|n| n.project_id.as_deref()));
                 if existing.content_ref != content.trim() || existing.source_message_id.as_deref() != source
-                    || note.as_ref().and_then(|n| n.project_id.as_deref()) != project {
+                    || recorded_project != project {
                     return Err(Error::IdentityConflict);
                 }
                 return Ok(existing);
@@ -409,6 +428,10 @@ impl LocalApp {
             } else if new_title.is_some() { return Err(Error::InvalidTransition); }
             let capture = self.create_capture(id, source, content, now)?;
             if let Some(pid) = project {
+                self.store.db.execute(
+                    "INSERT OR REPLACE INTO capture_project_links(capture_id,project_id,created_at) VALUES(?1,?2,?3)",
+                    params![id, pid, now],
+                )?;
                 let title: String = content.trim().chars().take(60).collect();
                 self.upsert_note(&note_id, Some(pid), None, &title, content.trim(),
                     &[format!("capture:{id}")], now)?;
@@ -937,11 +960,53 @@ impl LocalApp {
         if id.is_empty() {
             return Err(Error::InvalidTransition);
         }
+        self.ensure_capture_project_links()?;
         let item = self
             .list_notes(None)?
             .into_iter()
             .find(|n| n.id == id)
             .ok_or(Error::InvalidTransition)?;
+
+        // Preserve durable project ownership for any linked capture before deleting the note.
+        let effective_project: Option<String> = if let Some(ref pid) = item.project_id {
+            Some(pid.clone())
+        } else if let Some(ref cid) = item.conversation_id {
+            self.conversation_project_id(cid)?
+        } else {
+            None
+        };
+        if let Some(ref pid) = effective_project {
+            let mut linked_capture_ids: Vec<String> = Vec::new();
+            if let Some(cid) = item.id.strip_prefix("note-") {
+                if !cid.is_empty() {
+                    linked_capture_ids.push(cid.to_owned());
+                }
+            }
+            for tag in &item.tags {
+                if let Some(cid) = tag.strip_prefix("capture:") {
+                    if !cid.is_empty() && !linked_capture_ids.iter().any(|x| x == cid) {
+                        linked_capture_ids.push(cid.to_owned());
+                    }
+                }
+            }
+            for cap_id in linked_capture_ids {
+                let cap_exists: bool = self
+                    .store
+                    .db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM captures WHERE id=?1)",
+                        [&cap_id],
+                        |r| r.get(0),
+                    )?;
+                if cap_exists {
+                    self.store.db.execute(
+                        "INSERT OR IGNORE INTO capture_project_links(capture_id,project_id,created_at) VALUES(?1,?2,?3)",
+                        params![cap_id, pid, now],
+                    )?;
+                }
+            }
+        }
+
         let expected_version = item.version;
         let changed = self
             .store
@@ -1265,6 +1330,7 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::kb_search::ensure_capture_project_links_in_conn(&tx)?;
         tx.execute(
             "INSERT OR IGNORE INTO devices(id,label,trust_state,created_at) VALUES(?1,?1,'paired',?2)",
             params![entry.origin_device_id, now],
@@ -1297,9 +1363,109 @@ impl Store {
                         )?;
                     }
                 }
+                // Backfill durable project link if a companion note already arrived before this capture.
+                let note_id = format!("note-{}", cap.id);
+                let tag_needle = format!("\"capture:{}\"", cap.id);
+                let linked_proj: Option<String> = tx
+                    .query_row(
+                        "SELECT coalesce(n.project_id, c.project_id)
+                         FROM notes n
+                         LEFT JOIN conversations c ON c.id = n.conversation_id
+                         WHERE n.id = ?1 OR instr(n.tags_json, ?2) > 0
+                         LIMIT 1",
+                        params![note_id, tag_needle],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                if let Some(pid) = linked_proj {
+                    if !pid.trim().is_empty() {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO capture_project_links(capture_id,project_id,created_at) VALUES(?1,?2,?3)",
+                            params![cap.id, pid, now],
+                        )?;
+                    }
+                }
             }
             "note" => {
                 let note: NoteItem = serde_json::from_str(&entry.payload_json)?;
+                // Preserve durable project ownership for any linked capture on both replicated upsert and delete.
+                let existing_meta: Option<(Option<String>, Option<String>, String)> = tx
+                    .query_row(
+                        "SELECT project_id, conversation_id, tags_json FROM notes WHERE id=?1",
+                        [&note.id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                let mut effective_project = note.project_id.clone();
+                if effective_project.is_none() {
+                    if let Some(ref cid) = note.conversation_id {
+                        effective_project = tx
+                            .query_row(
+                                "SELECT project_id FROM conversations WHERE id=?1",
+                                [cid],
+                                |r| r.get(0),
+                            )
+                            .optional()?
+                            .flatten();
+                    }
+                }
+                if effective_project.is_none() {
+                    if let Some((ref ex_pid, ref ex_cid, _)) = existing_meta {
+                        if ex_pid.is_some() {
+                            effective_project = ex_pid.clone();
+                        } else if let Some(ref cid) = ex_cid {
+                            effective_project = tx
+                                .query_row(
+                                    "SELECT project_id FROM conversations WHERE id=?1",
+                                    [cid],
+                                    |r| r.get(0),
+                                )
+                                .optional()?
+                                .flatten();
+                        }
+                    }
+                }
+                if let Some(ref pid) = effective_project {
+                    let mut linked_capture_ids: Vec<String> = Vec::new();
+                    if let Some(cid) = note.id.strip_prefix("note-") {
+                        if !cid.is_empty() {
+                            linked_capture_ids.push(cid.to_owned());
+                        }
+                    }
+                    for tag in &note.tags {
+                        if let Some(cid) = tag.strip_prefix("capture:") {
+                            if !cid.is_empty() && !linked_capture_ids.iter().any(|x| x == cid) {
+                                linked_capture_ids.push(cid.to_owned());
+                            }
+                        }
+                    }
+                    if let Some((_, _, ref ex_tags_json)) = existing_meta {
+                        if let Ok(ex_tags) = serde_json::from_str::<Vec<String>>(ex_tags_json) {
+                            for tag in ex_tags {
+                                if let Some(cid) = tag.strip_prefix("capture:") {
+                                    if !cid.is_empty() && !linked_capture_ids.iter().any(|x| x == cid)
+                                    {
+                                        linked_capture_ids.push(cid.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for cap_id in linked_capture_ids {
+                        let cap_exists: bool = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM captures WHERE id=?1)",
+                            [&cap_id],
+                            |r| r.get(0),
+                        )?;
+                        if cap_exists {
+                            tx.execute(
+                                "INSERT OR IGNORE INTO capture_project_links(capture_id,project_id,created_at) VALUES(?1,?2,?3)",
+                                params![cap_id, pid, now],
+                            )?;
+                        }
+                    }
+                }
                 if entry.op_kind == "delete" {
                     tx.execute("DELETE FROM notes WHERE id=?1", [&note.id])?;
                     tx.commit()?;

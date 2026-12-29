@@ -26,6 +26,7 @@ const LOCAL_ONLY_PREFIXES = [
   'app_remote_node_',
   'app_online_',
   'app_file_intake_',
+  'app_share_intake_',
 ];
 
 const REMOTE_HOME_EXACT = new Set([

@@ -685,6 +685,10 @@ impl BobNativeHarness {
             let _ = WorkerTaskStore::mark_status(data_dir, task_id, WorkerTaskStatus::Running);
         }
 
+        // Always enforce conversation-scoped Pre-LLM federated `kb_search` for ALL roles
+        // (Standard, Clerk, and Worker) and even for request-less turns.
+        crate::assistant_context::install_scoped_kb_search(&mut self.tool_bus, conversation_id);
+
         self.context_request = request_id.map(str::to_owned);
         if let Some(req)=request_id {
             if !matches!(self.role,HarnessRole::Worker{..}) {
@@ -1602,16 +1606,45 @@ impl BobNativeHarness {
             return Err("APPROVAL_ID_MISMATCH".to_string());
         }
 
-        self.context_request=suspended.context_request.clone();
-        if let Some(req)=self.context_request.as_deref() {
-            let current=self.with_app(|app|app.assistant_recall_boundary(&suspended.conversation_id))
-                .ok_or("CONTEXT_UNAVAILABLE")?.map_err(|e|e.to_string())?;
-            if suspended.recall_boundary!=Some(current) {
-                // Reject before executing the pending side effect or calling a model.
-                let _=self.tool_bus.reject(approval_id);
-                return Err("CONTEXT_CHANGED_DURING_APPROVAL".to_owned());
+        // Re-bind scoped `kb_search` unconditionally before resuming any role (including Workers).
+        crate::assistant_context::install_scoped_kb_search(
+            &mut self.tool_bus,
+            &suspended.conversation_id,
+        );
+
+        // Always validate the conversation's recall boundary before approving, rejecting, or
+        // replaying prior suspended messages (including request-less and Worker turns), so
+        // memories forgotten/superseded while awaiting approval can never re-enter.
+        let current_boundary = self
+            .with_app(|app| app.assistant_recall_boundary(&suspended.conversation_id))
+            .ok_or("CONTEXT_UNAVAILABLE")?
+            .map_err(|e| e.to_string())?;
+        if suspended.recall_boundary != Some(current_boundary) {
+            let _ = self.tool_bus.reject(approval_id);
+            if let HarnessRole::Worker {
+                ref data_dir,
+                ref task_id,
+            } = self.role
+            {
+                let _ = WorkerTaskStore::fail_task(
+                    data_dir,
+                    task_id,
+                    "CONTEXT_CHANGED_DURING_APPROVAL",
+                    Some(suspended.usage.clone()),
+                );
             }
-            crate::assistant_context::install(&mut self.tool_bus,&suspended.conversation_id,req);
+            return Err("CONTEXT_CHANGED_DURING_APPROVAL".to_owned());
+        }
+
+        self.context_request = suspended.context_request.clone();
+        if let Some(req) = self.context_request.as_deref() {
+            if !matches!(self.role, HarnessRole::Worker { .. }) {
+                crate::assistant_context::install(
+                    &mut self.tool_bus,
+                    &suspended.conversation_id,
+                    req,
+                );
+            }
         }
 
         if let HarnessRole::Worker {
@@ -3732,5 +3765,262 @@ mod tests {
         assert!(worker_prompt.contains("[Custom Skills & User SOPs]"));
         assert!(worker_prompt.contains("gpu-compute-dispatch"));
         assert!(worker_prompt.contains("优先探活 bobbik-pc"));
+    }
+
+    #[test]
+    fn p0_3_worker_harness_enforces_scoped_kb_search_and_records_memory_readers() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let mut app = create_test_app(&data_dir);
+
+        let proj_a = app.create_project("proj-a", "Project Alpha", 100).unwrap();
+        let proj_b = app.create_project("proj-b", "Project Beta", 101).unwrap();
+        app.import_conversation("conv-a", Some(&proj_a.id), "Conv A", 102)
+            .unwrap();
+        app.import_conversation("conv-b", Some(&proj_b.id), "Conv B", 103)
+            .unwrap();
+        app.accept("req-a", "msg-a", "conv-a", "Alpha seed".into(), 104)
+            .unwrap();
+        app.accept("req-b", "msg-b", "conv-b", "Beta seed".into(), 105)
+            .unwrap();
+
+        app.upsert_note(
+            "note-a",
+            Some(&proj_a.id),
+            Some("conv-a"),
+            "Alpha Doc",
+            "WorkerScopeCanary alpha only content",
+            &[],
+            110,
+        )
+        .unwrap();
+        app.upsert_note(
+            "note-b",
+            Some(&proj_b.id),
+            Some("conv-b"),
+            "Beta Doc",
+            "WorkerScopeCanary beta secret content",
+            &[],
+            111,
+        )
+        .unwrap();
+
+        let saved_mem = app
+            .assistant_memory_save(
+                "conv-a",
+                "req-a",
+                &json!({
+                    "body": "WorkerScopeCanary remembered alpha rule",
+                    "topic": "alpha-rule",
+                    "scope": "project"
+                }),
+                112,
+            )
+            .unwrap();
+        let mem_id = saved_mem["id"].as_str().unwrap().to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let captured_req2 = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_bg = std::sync::Arc::clone(&captured_req2);
+
+        let server_thread = std::thread::spawn(move || {
+            let (mut socket1, _) = listener.accept().unwrap();
+            drain_http_request(&mut socket1);
+            let sse1 = concat!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                "data: {\"choices\": [{\"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call_kb\", \"type\": \"function\", \"function\": {\"name\": \"kb_search\", \"arguments\": \"{\\\"query\\\": \\\"WorkerScopeCanary\\\"}\"}}]}}]}\n\n",
+                "data: {\"usage\": {\"prompt_tokens\": 20, \"completion_tokens\": 10}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            socket1.write_all(sse1.as_bytes()).unwrap();
+            socket1.flush().unwrap();
+            let _ = socket1.shutdown(std::net::Shutdown::Write);
+            let mut discard1 = Vec::new();
+            let _ = socket1.read_to_end(&mut discard1);
+
+            let (mut socket2, _) = listener.accept().unwrap();
+            let req2_body = {
+                let mut reader = std::io::BufReader::new(socket2.try_clone().unwrap());
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = line.trim().split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_length = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_length];
+                if content_length > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                String::from_utf8_lossy(&body).into_owned()
+            };
+            *captured_bg.lock().unwrap() = req2_body;
+            let sse2 = concat!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                "data: {\"choices\": [{\"delta\": {\"content\": \"Checked alpha KB.\"}}]}\n\n",
+                "data: {\"usage\": {\"prompt_tokens\": 40, \"completion_tokens\": 8}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            socket2.write_all(sse2.as_bytes()).unwrap();
+            socket2.flush().unwrap();
+            let _ = socket2.shutdown(std::net::Shutdown::Write);
+            let mut discard2 = Vec::new();
+            let _ = socket2.read_to_end(&mut discard2);
+        });
+
+        let tool_bus = BobToolBus::with_approval_store(&data_dir).unwrap();
+        let budget_store = MonthlyBudgetStore::open(&data_dir).unwrap();
+        let profile = DirectProviderProfile {
+            id: "test-worker".to_string(),
+            provider_kind: "openai_compatible".to_string(),
+            label: "Worker Test".to_string(),
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            model_id: "deepseek-chat".to_string(),
+            api_key_slot: "slot1".to_string(),
+            api_key_configured: true,
+            enabled: true,
+            last_check_status: "ok".to_string(),
+            last_check_reason: String::new(),
+            last_checked_at: None,
+            updated_at: 0,
+        };
+
+        let mut worker = NativeToolLoopHarness::new_worker(
+            profile,
+            "fake-key".to_string(),
+            budget_store,
+            tool_bus,
+            app,
+            data_dir.clone(),
+            "task-worker-kb-1".to_string(),
+        );
+
+        let reply = worker
+            .run_turn("conv-a", "Search WorkerScopeCanary", &mut |_| {})
+            .unwrap();
+        assert_eq!(reply, "Checked alpha KB.");
+        server_thread.join().unwrap();
+
+        let req2_text = captured_req2.lock().unwrap().clone();
+        assert!(
+            req2_text.contains("note-a"),
+            "worker kb_search must return Project A doc: {req2_text}"
+        );
+        assert!(
+            !req2_text.contains("note-b") && !req2_text.contains("beta secret content"),
+            "worker kb_search MUST NOT leak Project B doc: {req2_text}"
+        );
+
+        // Active memory returned to worker MUST be registered in assistant_memory_readers!
+        let readers = worker
+            .with_app(|a| a.assistant_memory_readers_for_conversation("conv-a"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            readers.contains(&mem_id),
+            "worker kb_search must register returned active memory in assistant_memory_readers, got: {readers:?}"
+        );
+    }
+
+    #[test]
+    fn r2_p0_forgetting_during_requestless_approval_blocks_stale_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let mut app = create_test_app(&data_dir);
+        let cid = app.default_session().unwrap();
+        app.accept("seed-r", "seed-m", &cid, "Remember secret indigo.".into(), 1)
+            .unwrap();
+        let mem = app
+            .assistant_memory_save(
+                &cid,
+                "seed-r",
+                &json!({"body": "secret indigo", "topic": "color", "scope": "conversation"}),
+                2,
+            )
+            .unwrap();
+        // Simulate a request-less / Worker turn having read the memory via kb_search
+        let _ = app.assistant_memories_bounded(&cid, "indigo", 5).unwrap();
+        let boundary_at_pause = app.assistant_recall_boundary(&cid).unwrap();
+
+        // Memory is forgotten while the request-less approval is pending
+        app.accept("forget-r", "forget-m", &cid, "Forget indigo.".into(), 3)
+            .unwrap();
+        app.assistant_memory_forget(&cid, "forget-r", mem["id"].as_str().unwrap(), 1)
+            .unwrap();
+        assert!(app.assistant_recall_boundary(&cid).unwrap() > boundary_at_pause);
+
+        let profile: DirectProviderProfile = serde_json::from_value(json!({
+            "id": "test",
+            "label": "test",
+            "provider_kind": "openai_compatible",
+            "base_url": "http://127.0.0.1:9/v1",
+            "model_id": "test",
+            "api_key_slot": "test",
+            "api_key_configured": true,
+            "enabled": true,
+            "last_check_status": "ok",
+            "last_check_reason": "",
+            "updated_at": 0
+        }))
+        .unwrap();
+
+        let mut harness = BobNativeHarness::new_worker(
+            profile,
+            "test".into(),
+            MonthlyBudgetStore::open(&data_dir).unwrap(),
+            BobToolBus::new(),
+            app,
+            data_dir.clone(),
+            "worker-stale-resume".to_string(),
+        );
+
+        // 1. Resume with approved = true on a request-less (context_request: None) turn MUST fail closed
+        harness.suspended_turn = Some(SuspendedTurn {
+            context_request: None,
+            recall_boundary: Some(boundary_at_pause),
+            conversation_id: cid.clone(),
+            approval_id: "appr-1".into(),
+            tool_call_id: "call-1".into(),
+            tool_name: "never_execute".into(),
+            tool_args: json!({}),
+            messages: vec![json!({"role": "tool", "content": "secret indigo"})],
+            iteration: 0,
+            full_text: String::new(),
+            usage: TurnUsageSummary::default(),
+        });
+        let err_approve = harness
+            .resume_after_approval("appr-1", true, &mut |_| {
+                panic!("must not execute or call model after memory forget")
+            })
+            .unwrap_err();
+        assert_eq!(err_approve, "CONTEXT_CHANGED_DURING_APPROVAL");
+
+        // 2. Resume with approved = false on a request-less turn MUST ALSO fail closed
+        //    (otherwise suspended.messages containing the forgotten memory would replay to the LLM)
+        harness.suspended_turn = Some(SuspendedTurn {
+            context_request: None,
+            recall_boundary: Some(boundary_at_pause),
+            conversation_id: cid,
+            approval_id: "appr-2".into(),
+            tool_call_id: "call-2".into(),
+            tool_name: "never_execute".into(),
+            tool_args: json!({}),
+            messages: vec![json!({"role": "tool", "content": "secret indigo"})],
+            iteration: 0,
+            full_text: String::new(),
+            usage: TurnUsageSummary::default(),
+        });
+        let err_reject = harness
+            .resume_after_approval("appr-2", false, &mut |_| {
+                panic!("must not replay stale pre-forget context to model")
+            })
+            .unwrap_err();
+        assert_eq!(err_reject, "CONTEXT_CHANGED_DURING_APPROVAL");
     }
 }

@@ -12,6 +12,10 @@ VAULT_SPEC = importlib.util.spec_from_file_location("vault_stage", Path(__file__
 VAULT_MODULE = importlib.util.module_from_spec(VAULT_SPEC)
 VAULT_SPEC.loader.exec_module(VAULT_MODULE)
 
+SHARE_SPEC = importlib.util.spec_from_file_location("share_stage", Path(__file__).with_name("stage-android-share-intake.py"))
+SHARE_MODULE = importlib.util.module_from_spec(SHARE_SPEC)
+SHARE_SPEC.loader.exec_module(SHARE_MODULE)
+
 
 class ScannerStageTests(unittest.TestCase):
     def setUp(self):
@@ -78,6 +82,63 @@ class VaultStageTests(unittest.TestCase):
         manifest_after = (self.generated / "AndroidManifest.xml").read_text(encoding="utf-8")
         self.assertEqual(manifest, manifest_after)
         self.assertTrue((self.generated / "java/org/bobagent/vault/DeviceVaultPlugin.kt").is_file())
+
+
+class ShareIntakeStageTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="bob-share-stage-test-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.generated = self.root / "src-tauri/gen/android/app/src/main"
+        self.generated.mkdir(parents=True)
+        (self.generated / "AndroidManifest.xml").write_text(
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+            '<application>'
+            '<activity android:name=".MainActivity">'
+            '<intent-filter>'
+            '<action android:name="android.intent.action.MAIN" />'
+            '<category android:name="android.intent.category.LAUNCHER" />'
+            '</intent-filter>'
+            '</activity>'
+            '</application>'
+            '</manifest>',
+            encoding="utf-8",
+        )
+        source = self.root / "src-tauri/android/ShareIntakePlugin.kt"
+        source.parent.mkdir(parents=True)
+        source.write_bytes((Path(__file__).resolve().parents[1] / "src-tauri/android/ShareIntakePlugin.kt").read_bytes())
+
+    def test_share_intake_staging_copies_plugin_and_injects_intent_filters_idempotently(self):
+        SHARE_MODULE.stage(self.root)
+        manifest = (self.generated / "AndroidManifest.xml").read_text(encoding="utf-8")
+        self.assertEqual(manifest.count("android.intent.action.SEND\""), 1)
+        self.assertEqual(manifest.count("android.intent.action.SEND_MULTIPLE\""), 1)
+        self.assertIn('android:exported="true"', manifest)
+        self.assertIn("text/plain", manifest)
+        self.assertIn("image/*", manifest)
+        self.assertIn("application/pdf", manifest)
+        self.assertIn("application/*", manifest)
+        self.assertTrue((self.generated / "java/org/bobagent/share/ShareIntakePlugin.kt").is_file())
+        SHARE_MODULE.stage(self.root)
+        manifest_after = (self.generated / "AndroidManifest.xml").read_text(encoding="utf-8")
+        self.assertEqual(manifest, manifest_after)
+
+    def test_share_intake_staging_rejects_non_exported_main_activity(self):
+        (self.generated / "AndroidManifest.xml").write_text(
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+            '<application>'
+            '<activity android:name=".MainActivity" android:exported="false">'
+            '<intent-filter>'
+            '<action android:name="android.intent.action.MAIN" />'
+            '<category android:name="android.intent.category.LAUNCHER" />'
+            '</intent-filter>'
+            '</activity>'
+            '</application>'
+            '</manifest>',
+            encoding="utf-8",
+        )
+        with self.assertRaises(RuntimeError):
+            SHARE_MODULE.stage(self.root)
 
 
 if __name__ == "__main__":

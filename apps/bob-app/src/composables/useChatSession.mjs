@@ -121,6 +121,7 @@ function dismissResumeTarget() {
 }
 async function selectRemoteConversation(target) {
   restoreRemoteSelection.value = false;
+  clearEphemeralShareContext();
   remoteConversation.value = target;
   try {
     localStorage.setItem(
@@ -717,6 +718,34 @@ const input = ref(null);
 const historyRegion = ref(null);
 const composerAttachments = ref([]);
 const composerFileInput = ref(null);
+// Pure in-memory ephemeral context for WP-P1.4 "Just this once" share handoffs.
+// Never persisted to SQLite drafts or localStorage; cleared on send, cancel, or conversation switch.
+const ephemeralShareContext = ref(null);
+function setEphemeralShareContext(entry) {
+  const prev = ephemeralShareContext.value;
+  if (prev?.batchId && prev.batchId !== entry?.batchId && prev.ephemeralPaths?.length) {
+    void kernelBridge.shareIntakeClearEphemeral?.({ batchId: prev.batchId }).catch(() => {});
+  }
+  const text = String(entry?.text ?? '').trim();
+  if (!text) {
+    ephemeralShareContext.value = null;
+    return;
+  }
+  ephemeralShareContext.value = {
+    batchId: String(entry?.batchId ?? '').trim() || 'ephemeral',
+    text,
+    summaryLabel: String(entry?.summaryLabel ?? '').trim() || text.slice(0, 48),
+    itemCount: Math.max(1, Number(entry?.itemCount) || 1),
+    ephemeralPaths: Array.isArray(entry?.ephemeralPaths) ? [...entry.ephemeralPaths] : [],
+  };
+}
+function clearEphemeralShareContext() {
+  const prev = ephemeralShareContext.value;
+  ephemeralShareContext.value = null;
+  if (prev?.batchId && prev.ephemeralPaths?.length && available && kernelBridge.shareIntakeClearEphemeral) {
+    void kernelBridge.shareIntakeClearEphemeral({ batchId: prev.batchId }).catch(() => {});
+  }
+}
 const historyPullUpDistance = ref(0);
 let historyTouchStartY = null;
 let historyWheelOverscroll = 0;
@@ -1132,7 +1161,9 @@ const canStopMainTurn = computed(() =>
 const canSend = computed(
   () =>
     !!sessionId.value &&
-    (!!draft.value.trim() || composerAttachments.value.length > 0) &&
+    (!!draft.value.trim() ||
+      !!ephemeralShareContext.value?.text ||
+      composerAttachments.value.length > 0) &&
     !loading.value &&
     !composerAttachmentsUploading.value,
 );
@@ -1498,6 +1529,7 @@ async function openAssistant() {
   navigationOpen.value = false;
   settingsOpen.value = false;
   activeDrawer.value = 'chat';
+  if (remoteConversation.value) clearEphemeralShareContext();
   remoteConversation.value = null;
   try { localStorage.removeItem('bob-active-remote'); } catch {}
   if (assistantConversationId.value) {
@@ -1525,6 +1557,7 @@ async function selectConversation(targetId, { replacingDeleted = false } = {}) {
   if (targetId === sessionId.value) {
     return;
   }
+  clearEphemeralShareContext();
   if (replacingDeleted) {
     clearTimeout(draftSaveTimer);
     clearTimeout(scrollSaveTimer);
@@ -2262,6 +2295,7 @@ async function submitLocalCreation(title) {
     remoteConversation.value = null;
     try { localStorage.removeItem('bob-active-remote'); } catch {}
     applyCatalogPreferences(snap);
+    clearEphemeralShareContext();
     locallyAccepted.clear();
     sessionId.value = cid;
     draft.value = '';
@@ -2449,7 +2483,7 @@ async function send(opts = {}) {
   if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length
       && /^(?:\/new-(?:dsh|claude|grok|codex|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose)|新建\s*(?:DSH|Claude(?: Code)?|Grok|Codex|AGY|Pi|Copilot|Kimi(?: Code)?|Qoder|ZCode|WorkBuddy|Goose)\s*(?:会话|对话))(?:\s*\||$)/i.test(draft.value.trim())
       && await openAssistantSessionDraft(draft.value.trim())) return;
-  if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length) {
+  if (!isolatedPrompt && sessionId.value && sessionId.value === assistantConversationId.value && !composerAttachments.value.length && !ephemeralShareContext.value?.text) {
     const drop = classifyUniversalDrop(draft.value, {
       now: new Date(),
       projects: ctx.catalog?.value?.projects || ctx.projectList?.value || [],
@@ -2467,9 +2501,11 @@ async function send(opts = {}) {
         .slice(0, 4)
         .map(a => ({ name: a.name, mimeType: a.mimeType, dataBase64: a.dataBase64 }));
   const attBlock = isolatedPrompt ? '' : formatComposerAttachments(composerAttachments.value);
+  const ephemeralBlock = isolatedPrompt ? '' : String(ephemeralShareContext.value?.text || '').trim();
+  const preSendDraft = draft.value;
   const sentText = fromQueue
     ? String(opts.queuedText || '').trim()
-    : directText || ([draft.value.trim(), attBlock].filter(Boolean).join('\n\n') || draft.value);
+    : directText || ([draft.value.trim(), ephemeralBlock, attBlock].filter(Boolean).join('\n\n') || draft.value);
   if (!sentText.trim()) return;
   const preservedDraft = directText ? draft.value : null;
   const organizePrompt = typeof t === 'function' ? t('smartGroupAgentPrompt') : '';
@@ -2484,6 +2520,12 @@ async function send(opts = {}) {
     return;
   }
   if (!fromQueue && isMainTurnBusy.value) {
+    if (ephemeralBlock) {
+      // P0-5: Never persist one-time shared content into localStorage chat-queue.
+      // Keep it strictly in memory until the active turn finishes.
+      fault.value = 'shareIntakeOnceBusyNotice';
+      return;
+    }
     try {
       queuedMessages.value = enqueueQueuedMessage(queuedMessages.value, { text: sentText });
       persistMainQueue();
@@ -2514,7 +2556,7 @@ async function send(opts = {}) {
   flushMainQueueAfterStop = false;
   saving.value = true;
   fault.value = null;
-  if (attBlock || isolatedPrompt) {
+  if (attBlock || ephemeralBlock || isolatedPrompt) {
     controller.setDraft(sentText);
   }
   const shouldExecute = executionEnabled.value || isOrganizeTurn;
@@ -2531,14 +2573,17 @@ async function send(opts = {}) {
         clearTimeout(draftSaveTimer);
         draftSaveTimer = null;
       }
-      draftMutationEpoch += 1;
-      composerAttachments.value = [];
-      clientState.blankDraft = '';
-      saveClientState(clientState);
-      if (available && sessionId.value && !newConversationPending.value && kernelBridge.saveViewState) {
-        void kernelBridge
-          .saveViewState({ conversationId: sessionId.value, draft: '', markRead: false })
-          .catch(() => {});
+      if (!isolatedPrompt) {
+        draftMutationEpoch += 1;
+        composerAttachments.value = [];
+        clearEphemeralShareContext();
+        clientState.blankDraft = '';
+        saveClientState(clientState);
+        if (available && sessionId.value && !newConversationPending.value && kernelBridge.saveViewState) {
+          void kernelBridge
+            .saveViewState({ conversationId: sessionId.value, draft: '', markRead: false })
+            .catch(() => {});
+        }
       }
     }
     if (receipt && !messages.value.some(message => message.id === receipt.message_id)) {
@@ -2608,6 +2653,9 @@ async function send(opts = {}) {
       if (preservedDraft && sessionId.value) {
         scheduleDraftSave(sessionId.value, preservedDraft);
       }
+    } else if (ephemeralBlock) {
+      controller.setDraft(preSendDraft);
+      draft.value = preSendDraft;
     } else {
       draft.value = controller.snapshot().draft;
     }
@@ -2677,6 +2725,7 @@ const statusKeys = {
     if (poll) clearInterval(poll);
     ctx.jarvisHome?.stopWorkerPolling?.();
     ctx.dismissQuickTodoReceipt?.();
+    clearEphemeralShareContext();
   }
 
   return Object.assign(ctx, {
@@ -2818,6 +2867,9 @@ const statusKeys = {
     composerAttachmentsUploading,
     composerUploadSummary,
     composerFileInput,
+    ephemeralShareContext,
+    setEphemeralShareContext,
+    clearEphemeralShareContext,
     openComposerFilePicker,
     handleComposerFiles,
     removeComposerAttachment,
