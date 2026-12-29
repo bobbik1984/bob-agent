@@ -14,11 +14,19 @@ import { kernelBridge } from '../native-bridge.mjs';
 import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
 import { createSendController } from '../send-controller.mjs';
 import {
+  buildSteerContinuationPrompt,
   coalesceQueuedMessages,
   enqueueQueuedMessage,
+  insertQueuedMessageAt,
+  loadQueueState,
   loadQueuedMessages,
+  prependQueuedMessages,
   queuePreviewText,
+  removeQueuedMessage,
+  saveQueueState,
   saveQueuedMessages,
+  takeQueuedMessage,
+  updateQueuedMessage,
 } from '../chat-queue.mjs';
 import {
   buildHarnessEffortOptions,
@@ -1119,24 +1127,91 @@ const activeExecution = computed(() => {
 
 const queuedMessages = ref([]);
 const queuedPreview = computed(() => queuePreviewText(queuedMessages.value));
+const queuePaused = ref(false);
+const pendingSteerItem = ref(null);
 let mainStoppedByUser = false;
 let flushMainQueueAfterStop = false;
+let steerDispatching = false;
+let steerSafetyTimer = null;
+let activeBusySessionId = null;
+
+function clearSteerSafetyTimer() {
+  if (steerSafetyTimer) {
+    clearTimeout(steerSafetyTimer);
+    steerSafetyTimer = null;
+  }
+}
 
 function mainQueueStorageKey(sid = sessionId.value) {
   return sid ? `bob-main-queue:${sid}` : '';
 }
 
-function persistMainQueue() {
-  const key = mainQueueStorageKey();
-  if (key) saveQueuedMessages(key, queuedMessages.value);
+function persistMainQueue(
+  sid = sessionId.value,
+  items = queuedMessages.value,
+  paused = queuePaused.value,
+) {
+  const key = mainQueueStorageKey(sid);
+  if (key) saveQueueState(key, { items, paused });
+}
+
+function restoreItemToSessionQueue(targetSid, item, originalIndex = 0) {
+  if (!targetSid || !item) return;
+  const cleanItem = {
+    id: item.id,
+    text: item.text,
+    attachments: Array.isArray(item.attachments) ? item.attachments : [],
+    createdAt: Number(item.createdAt) || Date.now(),
+  };
+  if (targetSid === sessionId.value) {
+    queuedMessages.value = insertQueuedMessageAt(queuedMessages.value, cleanItem, originalIndex);
+    queuePaused.value = queuedMessages.value.length > 0;
+    persistMainQueue(targetSid, queuedMessages.value, queuePaused.value);
+    return;
+  }
+  const key = mainQueueStorageKey(targetSid);
+  if (!key) return;
+  const existing = loadQueueState(key);
+  const restored = insertQueuedMessageAt(existing.items, cleanItem, originalIndex);
+  saveQueueState(key, { items: restored, paused: true });
+}
+
+function restoreBatchToSessionQueue(targetSid, failedItems) {
+  if (!targetSid || !Array.isArray(failedItems) || failedItems.length === 0) return;
+  if (targetSid === sessionId.value) {
+    queuedMessages.value = prependQueuedMessages(queuedMessages.value, failedItems);
+    queuePaused.value = queuedMessages.value.length > 0;
+    persistMainQueue(targetSid, queuedMessages.value, queuePaused.value);
+    return;
+  }
+  const key = mainQueueStorageKey(targetSid);
+  if (!key) return;
+  const existing = loadQueueState(key);
+  const merged = prependQueuedMessages(existing.items, failedItems);
+  saveQueueState(key, { items: merged, paused: true });
 }
 
 watch(
   sessionId,
-  sid => {
-    queuedMessages.value = sid ? loadQueuedMessages(mainQueueStorageKey(sid)) : [];
+  (sid, prevSid) => {
+    clearSteerSafetyTimer();
+    if (pendingSteerItem.value) {
+      const orphan = pendingSteerItem.value;
+      const targetSid = orphan.targetSessionId || orphan.sessionId || prevSid;
+      if (targetSid && targetSid !== sid) {
+        pendingSteerItem.value = null;
+        restoreItemToSessionQueue(targetSid, orphan, orphan.originalIndex ?? 0);
+      }
+    }
+    if (prevSid && prevSid !== sid && isMainTurnBusy.value && !activeBusySessionId) {
+      activeBusySessionId = prevSid;
+    }
+    const loaded = sid ? loadQueueState(mainQueueStorageKey(sid)) : { items: [], paused: false };
+    queuedMessages.value = loaded.items;
+    queuePaused.value = loaded.paused && loaded.items.length > 0;
     mainStoppedByUser = false;
     flushMainQueueAfterStop = false;
+    steerDispatching = false;
   },
   { immediate: true },
 );
@@ -2414,8 +2489,62 @@ async function openAssistantSessionDraft(text) {
   return true;
 }
 
-async function stopActiveTurn({ keepQueueStopped = true } = {}) {
+function lastUserPromptForSteer() {
+  const list = messages.value || [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    if (list[i]?.role === 'user' && String(list[i]?.content || '').trim()) {
+      return String(list[i].content).trim();
+    }
+  }
+  return '';
+}
+
+async function dispatchPendingSteerIfReady() {
+  if (steerDispatching || isMainTurnBusy.value) return false;
+  const pending = pendingSteerItem.value;
+  if (!pending) return false;
+  const targetSid = pending.targetSessionId || pending.sessionId || sessionId.value;
+  clearSteerSafetyTimer();
+  pendingSteerItem.value = null;
+  if (targetSid && targetSid !== sessionId.value) {
+    restoreItemToSessionQueue(targetSid, pending, pending.originalIndex ?? 0);
+    return false;
+  }
+  steerDispatching = true;
+  try {
+    const textToSend = String(pending.prompt || pending.text || '').trim();
+    const ok = textToSend
+      ? await send({ fromQueue: true, queuedText: textToSend, isSteer: true })
+      : false;
+    if (!ok) {
+      restoreItemToSessionQueue(targetSid, pending, pending.originalIndex ?? 0);
+      return false;
+    }
+    return true;
+  } finally {
+    steerDispatching = false;
+  }
+}
+
+async function stopActiveTurn({ keepQueueStopped = true, forSteer = false } = {}) {
   mainStoppedByUser = keepQueueStopped;
+  flushMainQueueAfterStop = false;
+  if (!forSteer) {
+    if (pendingSteerItem.value) {
+      const orphan = pendingSteerItem.value;
+      pendingSteerItem.value = null;
+      restoreItemToSessionQueue(
+        orphan.targetSessionId || orphan.sessionId || sessionId.value,
+        orphan,
+        orphan.originalIndex ?? 0,
+      );
+    }
+    clearSteerSafetyTimer();
+  }
+  if (keepQueueStopped) {
+    queuePaused.value = queuedMessages.value.length > 0;
+    persistMainQueue();
+  }
   if (typeof ctx.jarvisHome?.stopJarvisTurn === 'function') {
     await ctx.jarvisHome.stopJarvisTurn({ sessionId: sessionId.value, cancelWorkers: false }).catch(() => null);
   }
@@ -2424,57 +2553,214 @@ async function stopActiveTurn({ keepQueueStopped = true } = {}) {
   }
 }
 
+const stopMainTurn = stopActiveTurn;
+
+async function steerQueuedMessage(id) {
+  const targetSid = sessionId.value;
+  const originalIndex = queuedMessages.value.findIndex(entry => entry?.id === id);
+  const { item, rest } = takeQueuedMessage(queuedMessages.value, id);
+  if (!item) return false;
+  queuedMessages.value = rest;
+  queuePaused.value = rest.length > 0;
+  persistMainQueue(targetSid, rest, queuePaused.value);
+  const isChinese = !String(locale?.value || 'zh-CN').toLowerCase().startsWith('en');
+  if (isMainTurnBusy.value) {
+    activeBusySessionId = activeBusySessionId || targetSid;
+    const prompt = buildSteerContinuationPrompt(item.text, {
+      priorPrompt: lastUserPromptForSteer(),
+      isChinese,
+    });
+    pendingSteerItem.value = {
+      ...item,
+      sessionId: targetSid,
+      targetSessionId: targetSid,
+      originalIndex: originalIndex >= 0 ? originalIndex : 0,
+      prompt: prompt || item.text,
+    };
+    await stopActiveTurn({ keepQueueStopped: true, forSteer: true });
+    if (!isMainTurnBusy.value && pendingSteerItem.value) {
+      return dispatchPendingSteerIfReady();
+    }
+    if (pendingSteerItem.value) {
+      clearSteerSafetyTimer();
+      steerSafetyTimer = setTimeout(() => {
+        steerSafetyTimer = null;
+        if (!isMainTurnBusy.value && pendingSteerItem.value) {
+          void dispatchPendingSteerIfReady();
+        }
+      }, 250);
+    }
+    return true;
+  }
+  clearSteerSafetyTimer();
+  pendingSteerItem.value = null;
+  const ok = item.text
+    ? await send({ fromQueue: true, queuedText: item.text, isSteer: false })
+    : false;
+  if (!ok) {
+    restoreItemToSessionQueue(targetSid, item, originalIndex >= 0 ? originalIndex : 0);
+    return false;
+  }
+  return true;
+}
+
+async function sendQueuedItemNow(id) {
+  if (isMainTurnBusy.value) return false;
+  const targetSid = sessionId.value;
+  const originalIndex = queuedMessages.value.findIndex(entry => entry?.id === id);
+  const { item, rest } = takeQueuedMessage(queuedMessages.value, id);
+  if (!item) return false;
+  queuedMessages.value = rest;
+  queuePaused.value = rest.length > 0;
+  persistMainQueue(targetSid, rest, queuePaused.value);
+  const ok = item.text ? await send({ fromQueue: true, queuedText: item.text }) : false;
+  if (!ok) {
+    restoreItemToSessionQueue(targetSid, item, originalIndex >= 0 ? originalIndex : 0);
+    return false;
+  }
+  return true;
+}
+
+async function resumeQueuedMessages() {
+  const targetSid = sessionId.value;
+  queuePaused.value = false;
+  mainStoppedByUser = false;
+  if (queuedMessages.value.length === 0) {
+    persistMainQueue(targetSid, [], false);
+    return false;
+  }
+  if (isMainTurnBusy.value) {
+    flushMainQueueAfterStop = false;
+    persistMainQueue(targetSid, queuedMessages.value, false);
+    return true;
+  }
+  const snapshotItems = [...queuedMessages.value];
+  const merged = coalesceQueuedMessages(snapshotItems);
+  queuedMessages.value = [];
+  persistMainQueue(targetSid, [], false);
+  flushMainQueueAfterStop = false;
+  const ok = merged.text ? await send({ fromQueue: true, queuedText: merged.text }) : false;
+  if (!ok) {
+    restoreBatchToSessionQueue(targetSid, snapshotItems);
+    return false;
+  }
+  return true;
+}
+
 async function flushMainQueueNow() {
   if (queuedMessages.value.length === 0) return;
   if (isMainTurnBusy.value) {
     flushMainQueueAfterStop = true;
+    queuePaused.value = false;
+    persistMainQueue();
     await stopActiveTurn({ keepQueueStopped: false });
     return;
   }
-  const merged = coalesceQueuedMessages(queuedMessages.value);
-  queuedMessages.value = [];
+  await resumeQueuedMessages();
+}
+
+function editQueuedMessage(id) {
+  const { item, rest } = takeQueuedMessage(queuedMessages.value, id);
+  if (!item) return false;
+  queuedMessages.value = rest;
+  if (rest.length === 0) queuePaused.value = false;
   persistMainQueue();
-  flushMainQueueAfterStop = false;
-  mainStoppedByUser = false;
-  if (merged.text) {
-    await send({ fromQueue: true, queuedText: merged.text });
-  }
+  const nextDraft = [draft.value.trim(), item.text].filter(Boolean).join('\n\n');
+  setComposerDraft(nextDraft, { persist: true, focus: true });
+  return true;
+}
+
+function saveEditedQueuedMessage(id, nextText) {
+  const updated = updateQueuedMessage(queuedMessages.value, id, nextText);
+  queuedMessages.value = updated;
+  if (updated.length === 0) queuePaused.value = false;
+  persistMainQueue();
+  return true;
+}
+
+function removeQueuedMessageById(id) {
+  const updated = removeQueuedMessage(queuedMessages.value, id);
+  queuedMessages.value = updated;
+  if (updated.length === 0) queuePaused.value = false;
+  persistMainQueue();
+  return true;
 }
 
 function editMainQueue() {
   if (queuedMessages.value.length === 0) return;
   const merged = coalesceQueuedMessages(queuedMessages.value);
   queuedMessages.value = [];
+  queuePaused.value = false;
   persistMainQueue();
   const nextDraft = [draft.value.trim(), merged.text].filter(Boolean).join('\n\n');
-  updateDraft(nextDraft);
-  void nextTick().then(() => input.value?.focus());
+  setComposerDraft(nextDraft, { persist: true, focus: true });
 }
 
 function clearMainQueue() {
   queuedMessages.value = [];
+  queuePaused.value = false;
   persistMainQueue();
+  pendingSteerItem.value = null;
+  clearSteerSafetyTimer();
 }
 
-watch(isMainTurnBusy, (busyNow, wasBusy) => {
-  if (wasBusy && !busyNow && queuedMessages.value.length > 0) {
-    if (flushMainQueueAfterStop || !mainStoppedByUser) {
-      flushMainQueueAfterStop = false;
-      mainStoppedByUser = false;
-      const merged = coalesceQueuedMessages(queuedMessages.value);
-      queuedMessages.value = [];
-      persistMainQueue();
-      if (merged.text) {
-        void send({ fromQueue: true, queuedText: merged.text });
-      }
-    } else {
-      mainStoppedByUser = false;
+watch(
+  isMainTurnBusy,
+  (busyNow, wasBusy) => {
+    if (busyNow && !wasBusy) {
+      activeBusySessionId = sessionId.value || null;
+      return;
     }
-  } else if (wasBusy && !busyNow) {
-    flushMainQueueAfterStop = false;
-    mainStoppedByUser = false;
-  }
-});
+    if (wasBusy && !busyNow) {
+      const finishedBusySessionId = activeBusySessionId;
+      activeBusySessionId = null;
+      if (pendingSteerItem.value) {
+        mainStoppedByUser = false;
+        flushMainQueueAfterStop = false;
+        void dispatchPendingSteerIfReady();
+        return;
+      }
+      const sameSession = !finishedBusySessionId || finishedBusySessionId === sessionId.value;
+      if (!sameSession) {
+        // Turn belonged to another session: never auto-flush the current session's queue.
+        flushMainQueueAfterStop = false;
+        mainStoppedByUser = false;
+        return;
+      }
+      if (queuedMessages.value.length > 0) {
+        if (flushMainQueueAfterStop || (!mainStoppedByUser && !queuePaused.value)) {
+          flushMainQueueAfterStop = false;
+          mainStoppedByUser = false;
+          queuePaused.value = false;
+          const targetSid = sessionId.value;
+          const snapshotItems = [...queuedMessages.value];
+          const merged = coalesceQueuedMessages(snapshotItems);
+          queuedMessages.value = [];
+          persistMainQueue(targetSid, [], false);
+          if (merged.text) {
+            void send({ fromQueue: true, queuedText: merged.text }).then(ok => {
+              if (!ok) {
+                restoreBatchToSessionQueue(targetSid, snapshotItems);
+              }
+            });
+          }
+        } else {
+          if (mainStoppedByUser) {
+            queuePaused.value = true;
+            persistMainQueue();
+          }
+          mainStoppedByUser = false;
+          flushMainQueueAfterStop = false;
+        }
+      } else {
+        flushMainQueueAfterStop = false;
+        mainStoppedByUser = false;
+        queuePaused.value = false;
+      }
+    }
+  },
+  { immediate: true },
+);
 
 async function send(opts = {}) {
   const fromQueue = opts?.fromQueue === true;
@@ -2503,11 +2789,13 @@ async function send(opts = {}) {
   const attBlock = isolatedPrompt ? '' : formatComposerAttachments(composerAttachments.value);
   const ephemeralBlock = isolatedPrompt ? '' : String(ephemeralShareContext.value?.text || '').trim();
   const preSendDraft = draft.value;
+  const sendSessionId = sessionId.value;
+  const sendDraftEpoch = draftMutationEpoch;
   const sentText = fromQueue
     ? String(opts.queuedText || '').trim()
     : directText || ([draft.value.trim(), ephemeralBlock, attBlock].filter(Boolean).join('\n\n') || draft.value);
-  if (!sentText.trim()) return;
-  const preservedDraft = directText ? draft.value : null;
+  if (!sentText.trim()) return false;
+  const preservedDraft = isolatedPrompt ? draft.value : null;
   const organizePrompt = typeof t === 'function' ? t('smartGroupAgentPrompt') : '';
   const isOrganizeTurn = Boolean(
     pendingOrganizeRequest || (organizePrompt && sentText.trim() === organizePrompt.trim()),
@@ -2517,14 +2805,14 @@ async function send(opts = {}) {
   if (!executionEnabled.value && !homeConfigured.value && !isOrganizeTurn && !isRemoteHomeMode) {
     fault.value = 'sendNotConfigured';
     input.value?.focus();
-    return;
+    return false;
   }
   if (!fromQueue && isMainTurnBusy.value) {
     if (ephemeralBlock) {
       // P0-5: Never persist one-time shared content into localStorage chat-queue.
       // Keep it strictly in memory until the active turn finishes.
       fault.value = 'shareIntakeOnceBusyNotice';
-      return;
+      return false;
     }
     try {
       queuedMessages.value = enqueueQueuedMessage(queuedMessages.value, { text: sentText });
@@ -2550,43 +2838,49 @@ async function send(opts = {}) {
     } catch {
       fault.value = 'chatQueueLimitReached';
     }
-    return;
+    return false;
   }
   mainStoppedByUser = false;
   flushMainQueueAfterStop = false;
+  activeBusySessionId = sendSessionId;
   saving.value = true;
   fault.value = null;
   if (attBlock || ephemeralBlock || isolatedPrompt) {
     controller.setDraft(sentText);
   }
   const shouldExecute = executionEnabled.value || isOrganizeTurn;
+  let durablyAccepted = false;
   try {
     if (newConversationPending.value) {
-      await kernelBridge.createConversation(sessionId.value, null, sentText.trim().slice(0, 60));
+      await kernelBridge.createConversation(sendSessionId, null, sentText.trim().slice(0, 60));
       newConversationPending.value = false;
-      clientState.selectedConversation = sessionId.value;
+      clientState.selectedConversation = sendSessionId;
       saveClientState(clientState);
     }
     const receipt = await controller.send();
-    if (receipt && !directText) {
-      if (draftSaveTimer) {
-        clearTimeout(draftSaveTimer);
-        draftSaveTimer = null;
-      }
+    durablyAccepted = Boolean(receipt);
+    const sameSessionUnchanged = sessionId.value === sendSessionId && draftMutationEpoch === sendDraftEpoch;
+    if (receipt && sameSessionUnchanged) {
       if (!isolatedPrompt) {
-        draftMutationEpoch += 1;
-        composerAttachments.value = [];
         clearEphemeralShareContext();
+        if (draftSaveTimer) {
+          clearTimeout(draftSaveTimer);
+          draftSaveTimer = null;
+        }
+        draftMutationEpoch += 1;
+        draft.value = '';
+        controller.setDraft('');
+        composerAttachments.value = [];
         clientState.blankDraft = '';
         saveClientState(clientState);
-        if (available && sessionId.value && !newConversationPending.value && kernelBridge.saveViewState) {
+        if (available && sendSessionId && !newConversationPending.value && kernelBridge.saveViewState) {
           void kernelBridge
-            .saveViewState({ conversationId: sessionId.value, draft: '', markRead: false })
+            .saveViewState({ conversationId: sendSessionId, draft: '', markRead: false })
             .catch(() => {});
         }
       }
     }
-    if (receipt && !messages.value.some(message => message.id === receipt.message_id)) {
+    if (receipt && sessionId.value === sendSessionId && !messages.value.some(message => message.id === receipt.message_id)) {
       const message = {
         id: receipt.message_id,
         request_id: receipt.request_id,
@@ -2598,27 +2892,24 @@ async function send(opts = {}) {
       locallyAccepted.set(message.id, message);
       messages.value.push(message);
     }
-    if (directText) {
+    if (isolatedPrompt && sameSessionUnchanged) {
       controller.setDraft(preservedDraft ?? '');
       draft.value = preservedDraft ?? '';
-      if (preservedDraft && sessionId.value) {
-        scheduleDraftSave(sessionId.value, preservedDraft);
-      }
-    } else {
-      draft.value = controller.snapshot().draft;
     }
     await nextTick();
-    input.value?.focus();
+    if (sessionId.value === sendSessionId) {
+      input.value?.focus();
+    }
     if (receipt && shouldExecute && !receipt.offline_queued) {
       dispatchPending.value = true;
       executionFault.value = null;
       try {
         const execution = isOrganizeTurn && typeof kernelBridge.assistantExecute === 'function'
           ? await kernelBridge.assistantExecute(receipt.request_id)
-          : (((browserClient && directProviderEnabled.value) || isRemoteHomeMode) && sessionId.value === assistantConversationId.value
+          : (((browserClient && directProviderEnabled.value) || isRemoteHomeMode) && sendSessionId === assistantConversationId.value
               ? (typeof ctx.jarvisHome?.runJarvisTurn === 'function'
                   ? await ctx.jarvisHome.runJarvisTurn({
-                      sessionId: sessionId.value,
+                      sessionId: sendSessionId,
                       requestId: receipt.request_id,
                       messageId: receipt.message_id,
                       content: sentText,
@@ -2628,10 +2919,12 @@ async function send(opts = {}) {
               : await executionController.dispatch(receipt));
         assistantNextPoll = 0;
         void refreshAssistantResults();
-        executions.value = [
-          ...executions.value.filter(run => run && (!execution || run.id !== execution.id)),
-          ...(execution ? [execution] : []),
-        ];
+        if (sessionId.value === sendSessionId) {
+          executions.value = [
+            ...executions.value.filter(run => run && (!execution || run.id !== execution.id)),
+            ...(execution ? [execution] : []),
+          ];
+        }
         if (isOrganizeTurn) {
           directorySyncRevision.value += 1;
           const refreshedCatalog = await kernelBridge.catalog?.().catch(() => null);
@@ -2646,20 +2939,27 @@ async function send(opts = {}) {
     }
     await reload();
     void ctx.loadPersonalOps();
+    return durablyAccepted;
   } catch {
-    if (directText) {
-      controller.setDraft(preservedDraft ?? '');
-      draft.value = preservedDraft ?? '';
-      if (preservedDraft && sessionId.value) {
-        scheduleDraftSave(sessionId.value, preservedDraft);
+    const sameSessionUnchanged = sessionId.value === sendSessionId && draftMutationEpoch === sendDraftEpoch;
+    if (sameSessionUnchanged) {
+      if (isolatedPrompt) {
+        controller.setDraft(preservedDraft ?? '');
+        draft.value = preservedDraft ?? '';
+      } else if (ephemeralBlock) {
+        controller.setDraft(preSendDraft);
+        draft.value = preSendDraft;
+      } else {
+        draft.value = controller.snapshot().draft;
       }
-    } else if (ephemeralBlock) {
-      controller.setDraft(preSendDraft);
-      draft.value = preSendDraft;
-    } else {
-      draft.value = controller.snapshot().draft;
     }
     fault.value = 'saveFailed';
+    if (fromQueue || queuedMessages.value.length > 0) {
+      mainStoppedByUser = true;
+      queuePaused.value = true;
+      persistMainQueue();
+    }
+    return false;
   } finally {
     saving.value = false;
   }
@@ -2718,6 +3018,29 @@ const statusKeys = {
   function disposeChatSession() {
     disposed = true;
     clearTimeout(nativeSetupTimer);
+    clearSteerSafetyTimer();
+    if (pendingSteerItem.value) {
+      const orphan = pendingSteerItem.value;
+      pendingSteerItem.value = null;
+      const targetSid = orphan.targetSessionId || orphan.sessionId || sessionId.value;
+      if (targetSid) {
+        const key = mainQueueStorageKey(targetSid);
+        if (key) {
+          const existing = loadQueueState(key);
+          const restored = insertQueuedMessageAt(
+            existing.items,
+            {
+              id: orphan.id,
+              text: orphan.text,
+              attachments: Array.isArray(orphan.attachments) ? orphan.attachments : [],
+              createdAt: Number(orphan.createdAt) || Date.now(),
+            },
+            orphan.originalIndex ?? 0,
+          );
+          saveQueueState(key, { items: restored, paused: true });
+        }
+      }
+    }
     if (draftSaveTimer) clearTimeout(draftSaveTimer);
     if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
     if (historyWheelResetTimer) clearTimeout(historyWheelResetTimer);
@@ -2875,10 +3198,19 @@ const statusKeys = {
     removeComposerAttachment,
     queuedMessages,
     queuedPreview,
+    queuePaused,
+    pendingSteerItem,
     isMainTurnBusy,
     canStopMainTurn,
     stopActiveTurn,
+    stopMainTurn,
+    steerQueuedMessage,
+    sendQueuedItemNow,
+    resumeQueuedMessages,
     flushMainQueueNow,
+    editQueuedMessage,
+    saveEditedQueuedMessage,
+    removeQueuedMessageById,
     editMainQueue,
     clearMainQueue,
     historyPullUpDistance,

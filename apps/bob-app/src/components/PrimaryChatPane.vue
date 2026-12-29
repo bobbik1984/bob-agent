@@ -89,10 +89,18 @@ const {
   removeComposerAttachment,
   queuedMessages,
   queuedPreview,
+  queuePaused,
+  pendingSteerItem,
   isMainTurnBusy,
   canStopMainTurn,
   stopActiveTurn,
+  steerQueuedMessage,
+  sendQueuedItemNow,
+  resumeQueuedMessages,
   flushMainQueueNow,
+  editQueuedMessage,
+  saveEditedQueuedMessage,
+  removeQueuedMessageById,
   editMainQueue,
   clearMainQueue,
   historyPullUpDistance,
@@ -250,6 +258,34 @@ async function handleQuickTodoClick() {
 async function handleUndoQuickTodo() {
   await undoQuickTodoFromComposer?.();
 }
+
+const editingQueueId = ref(null);
+const editingQueueText = ref('');
+
+function startEditQueueItem(item) {
+  if (!item?.id) return;
+  editingQueueId.value = item.id;
+  editingQueueText.value = String(item.text || '');
+}
+
+function saveEditQueueItem(id) {
+  if (!id) return;
+  saveEditedQueuedMessage?.(id, editingQueueText.value);
+  editingQueueId.value = null;
+  editingQueueText.value = '';
+}
+
+function cancelEditQueueItem() {
+  editingQueueId.value = null;
+  editingQueueText.value = '';
+}
+
+watch(queuedMessages, list => {
+  if (editingQueueId.value && !(list || []).some(item => item.id === editingQueueId.value)) {
+    editingQueueId.value = null;
+    editingQueueText.value = '';
+  }
+});
 </script>
 
 <template>
@@ -803,16 +839,94 @@ async function handleUndoQuickTodo() {
           </div>
         </div>
 
-        <div v-if="queuedMessages?.length" class="composer-queue-bar" role="status" aria-live="polite">
-          <div class="composer-queue-meta">
-            <span class="composer-queue-badge">{{ t('chatQueueCount', { count: queuedMessages.length }) }}</span>
-            <span class="composer-queue-preview">{{ queuedPreview }}</span>
+        <div
+          v-if="queuedMessages?.length || pendingSteerItem"
+          class="composer-queue-bar composer-queue-panel"
+          role="region"
+          :aria-label="t('chatQueueRegionAria')"
+        >
+          <div class="composer-queue-header">
+            <div class="composer-queue-meta">
+              <span class="composer-queue-badge" :class="{ paused: queuePaused && !pendingSteerItem }">
+                {{
+                  pendingSteerItem
+                    ? t('chatQueueSteeringBadge')
+                    : queuePaused
+                      ? t('chatQueuePausedCount', { count: queuedMessages.length })
+                      : t('chatQueuePendingCount', { count: queuedMessages.length })
+                }}
+              </span>
+              <span v-if="pendingSteerItem" class="composer-queue-preview">
+                {{ pendingSteerItem.text }}
+              </span>
+            </div>
+            <div v-if="queuedMessages?.length" class="composer-queue-actions">
+              <button
+                v-if="queuePaused && !isMainTurnBusy"
+                type="button"
+                class="composer-queue-btn primary"
+                @click="resumeQueuedMessages"
+              >
+                {{ t('chatQueueResumeAll') }}
+              </button>
+              <button type="button" class="composer-queue-btn" @click="clearMainQueue">
+                {{ t('chatQueueClear') }}
+              </button>
+            </div>
           </div>
-          <div class="composer-queue-actions">
-            <button type="button" class="composer-queue-btn primary" @click="flushMainQueueNow">{{ t('chatQueueSendNow') }}</button>
-            <button type="button" class="composer-queue-btn" @click="editMainQueue">{{ t('chatQueueEdit') }}</button>
-            <button type="button" class="composer-queue-btn" @click="clearMainQueue">{{ t('chatQueueClear') }}</button>
-          </div>
+
+          <ul v-if="queuedMessages?.length" class="composer-queue-list">
+            <li v-for="item in queuedMessages" :key="item.id" class="composer-queue-item">
+              <template v-if="editingQueueId === item.id">
+                <input
+                  v-model="editingQueueText"
+                  type="text"
+                  class="composer-queue-edit-input"
+                  :aria-label="t('chatQueueEditInputAria')"
+                  @keydown.enter.prevent="saveEditQueueItem(item.id)"
+                  @keydown.esc.prevent="cancelEditQueueItem"
+                />
+                <div class="composer-queue-item-actions">
+                  <button type="button" class="composer-queue-btn primary" @click="saveEditQueueItem(item.id)">
+                    {{ t('chatQueueSaveEdit') }}
+                  </button>
+                  <button type="button" class="composer-queue-btn" @click="cancelEditQueueItem">
+                    {{ t('chatQueueCancelEdit') }}
+                  </button>
+                </div>
+              </template>
+              <template v-else>
+                <span class="composer-queue-item-text" :title="item.text">{{ item.text }}</span>
+                <div class="composer-queue-item-actions">
+                  <button
+                    v-if="isMainTurnBusy"
+                    type="button"
+                    class="composer-queue-btn primary"
+                    :disabled="Boolean(pendingSteerItem)"
+                    @click="steerQueuedMessage(item.id)"
+                  >
+                    {{ t('chatQueueSteerNow') }}
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="composer-queue-btn primary"
+                    @click="sendQueuedItemNow(item.id)"
+                  >
+                    {{ t('chatQueueSendItemNow') }}
+                  </button>
+                  <button type="button" class="composer-queue-btn" @click="startEditQueueItem(item)">
+                    {{ t('chatQueueEdit') }}
+                  </button>
+                  <button type="button" class="composer-queue-btn danger" @click="removeQueuedMessageById(item.id)">
+                    {{ t('chatQueueDelete') }}
+                  </button>
+                </div>
+              </template>
+            </li>
+          </ul>
+
+          <p class="composer-queue-disclaimer">{{ t('chatQueueSteerDisclaimer') }}</p>
         </div>
         <label class="visually-hidden" for="message-input">{{ t('message') }}</label>
         <textarea
@@ -1285,15 +1399,21 @@ async function handleUndoQuickTodo() {
 
 .composer-queue-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 10px;
   margin-bottom: 4px;
   border-radius: var(--radius-sm);
   border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, var(--line));
   background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-secondary));
   font-size: var(--text-xs);
+}
+
+.composer-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .composer-queue-meta {
@@ -1314,6 +1434,12 @@ async function handleUndoQuickTodo() {
   font-weight: 600;
 }
 
+.composer-queue-badge.paused {
+  background: color-mix(in srgb, var(--color-warning) 20%, var(--bg-primary));
+  color: var(--text-primary);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 55%, var(--line));
+}
+
 .composer-queue-preview {
   min-width: 0;
   flex: 1;
@@ -1323,11 +1449,55 @@ async function handleUndoQuickTodo() {
   color: var(--text-primary);
 }
 
-.composer-queue-actions {
+.composer-queue-actions,
+.composer-queue-item-actions {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.composer-queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 9rem;
+  overflow-y: auto;
+}
+
+.composer-queue-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+}
+
+.composer-queue-item-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+}
+
+.composer-queue-edit-input {
+  min-width: 0;
+  flex: 1;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-primary);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
 }
 
 .composer-queue-btn {
@@ -1342,10 +1512,27 @@ async function handleUndoQuickTodo() {
   cursor: pointer;
 }
 
+.composer-queue-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .composer-queue-btn.primary {
   background: var(--accent-primary);
   border-color: var(--accent-primary);
   color: var(--text-on-accent);
+}
+
+.composer-queue-btn.danger:hover {
+  border-color: var(--color-error);
+  color: var(--color-error);
+}
+
+.composer-queue-disclaimer {
+  margin: 0;
+  font-size: var(--text-2xs);
+  line-height: 1.4;
+  color: var(--text-tertiary);
 }
 
 .composer-upload-bar {

@@ -3,7 +3,7 @@ import {artifactPath} from '../artifact-path.mjs';
 import {isNotAcceptedReceipt} from '../native-receipt.mjs';
 import NativeActivity from './NativeActivity.vue';
 import {unconfirmActivity,settleNativeActivity,orderedNativeActivities,waitingNativeApproval} from '../native-activity.mjs';
-import { computed, ref, watch, onUnmounted, nextTick, provide, inject } from 'vue';
+import { computed, ref, watch, onBeforeUnmount, onUnmounted, nextTick, provide, inject } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { kernelBridge } from '../native-bridge.mjs';
 import MessageContent from './MessageContent.vue';
@@ -19,9 +19,9 @@ import {isTestOrScratchSession, resolveRemoteSessionTitle} from '../conversation
 import {createPersistentPreviewCache} from '../persistent-preview-cache.mjs';
 import {CHUNK_UPLOAD_THRESHOLD,MAX_ATTACHMENT_BYTES,bytesToBase64,prepareAttachmentBinary,uploadAttachmentChunks} from '../attachment-upload.mjs';
 import { buildHarnessEffortOptions, buildHarnessModelOptions, resolveModelLabel, resolveEffortLabel } from '../harness-models.mjs';
-import { loadQueuedMessages, saveQueuedMessages, enqueueQueuedMessage, coalesceQueuedMessages, queuePreviewText } from '../chat-queue.mjs';
+import { loadQueueState, saveQueueState, loadQueuedMessages, saveQueuedMessages, enqueueQueuedMessage, insertQueuedMessageAt, prependQueuedMessages, removeQueuedMessage, takeQueuedMessage, updateQueuedMessage, buildSteerContinuationPrompt, coalesceQueuedMessages, queuePreviewText } from '../chat-queue.mjs';
 const props=defineProps({nodes:{type:Array,default:()=>[]}, target:{type:Object,default:null}});
-const {t}=useI18n();
+const {t, locale}=useI18n();
 const connection=ref(''), sessions=ref([]), selected=ref(null), history=ref(null), search=ref(''), busy=ref(false), sending=ref(false), error=ref(''), notice=ref(''), draft=ref(''), pending=ref(null);
 const reader=ref(null), loadingOlder=ref(false);let lastTop=0;
 const awayFromLatest=ref(false),chatContent=ref(null);
@@ -723,16 +723,138 @@ const uploadProgressSummary = computed(() => {
 
 const queuedMessages = ref([]);
 const queuedPreview = computed(() => queuePreviewText(queuedMessages.value));
+const remoteQueuePaused = ref(false);
+const remotePendingSteer = ref(null);
+const editingRemoteQueueId = ref(null);
+const editingRemoteQueueText = ref('');
 let dshStoppedByUser = false;
 let dshFlushAfterStop = false;
-function remoteQueueKey() {
-  const cid = connection.value || '';
-  const sid = selected.value?.id || '';
-  return cid && sid ? `bob-dsh-queue:${cid}:${sid}` : '';
+let remoteSteerDispatching = false;
+let activeRemoteBusyQueueKey = null;
+let prevRemoteQueueKey = '';
+function _loadQueueState(key) {
+  if (typeof loadQueueState === 'function') return loadQueueState(key);
+  const items = loadQueuedMessages(key);
+  return { items, paused: false };
 }
-function persistRemoteQueue() {
-  const k = remoteQueueKey();
-  if (k) saveQueuedMessages(k, queuedMessages.value);
+function _saveQueueState(key, state) {
+  if (typeof saveQueueState === 'function') {
+    saveQueueState(key, state);
+    return;
+  }
+  saveQueuedMessages(key, Array.isArray(state?.items) ? state.items : []);
+}
+function _insertQueuedAt(list, item, index = 0) {
+  if (typeof insertQueuedMessageAt === 'function') return insertQueuedMessageAt(list, item, index);
+  const prev = Array.isArray(list) ? list : [];
+  if (!item || typeof item !== 'object') return [...prev];
+  const withoutDup = prev.filter(x => x?.id !== item.id);
+  const idx = Math.max(0, Math.min(Number.isFinite(index) ? index : 0, withoutDup.length));
+  return [...withoutDup.slice(0, idx), item, ...withoutDup.slice(idx)];
+}
+function _prependQueued(currentList, failedItems) {
+  if (typeof prependQueuedMessages === 'function') return prependQueuedMessages(currentList, failedItems);
+  const seen = new Set();
+  const out = [];
+  for (const item of [...(Array.isArray(failedItems) ? failedItems : []), ...(Array.isArray(currentList) ? currentList : [])]) {
+    if (!item || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+function _takeQueued(list, id) {
+  if (typeof takeQueuedMessage === 'function') return takeQueuedMessage(list, id);
+  const arr = Array.isArray(list) ? list : [];
+  const idx = arr.findIndex(x => x?.id === id);
+  return idx < 0 ? { item: null, rest: [...arr] } : { item: arr[idx], rest: [...arr.slice(0, idx), ...arr.slice(idx + 1)] };
+}
+function _updateQueued(list, id, text) {
+  if (typeof updateQueuedMessage === 'function') return updateQueuedMessage(list, id, text);
+  const trimmed = String(text ?? '').trim();
+  return (Array.isArray(list) ? list : []).flatMap(x => {
+    if (x?.id !== id) return [x];
+    if (!trimmed && !(Array.isArray(x.attachments) && x.attachments.length)) return [];
+    return [{ ...x, text: trimmed }];
+  });
+}
+function _removeQueued(list, id) {
+  if (typeof removeQueuedMessage === 'function') return removeQueuedMessage(list, id);
+  return (Array.isArray(list) ? list : []).filter(x => x?.id !== id);
+}
+function _buildSteerPrompt(text, opts) {
+  if (typeof buildSteerContinuationPrompt === 'function') return buildSteerContinuationPrompt(text, opts);
+  return String(text ?? '').trim();
+}
+function remoteQueueKey(cid = connection.value, sid = selected.value?.id) {
+  const c = cid || '';
+  const s = sid || '';
+  return c && s ? `bob-dsh-queue:${c}:${s}` : '';
+}
+function persistRemoteQueue(
+  key = remoteQueueKey(),
+  items = queuedMessages.value,
+  paused = remoteQueuePaused.value,
+) {
+  if (key) _saveQueueState(key, { items, paused });
+}
+function restoreItemToRemoteQueue(targetKey, item, originalIndex = 0) {
+  if (!targetKey || !item) return;
+  const cleanItem = {
+    id: item.id,
+    text: item.text,
+    attachments: Array.isArray(item.attachments) ? item.attachments : [],
+    createdAt: Number(item.createdAt) || Date.now(),
+  };
+  if (targetKey === remoteQueueKey()) {
+    queuedMessages.value = _insertQueuedAt(queuedMessages.value, cleanItem, originalIndex);
+    remoteQueuePaused.value = queuedMessages.value.length > 0;
+    persistRemoteQueue(targetKey, queuedMessages.value, remoteQueuePaused.value);
+    return;
+  }
+  const existing = _loadQueueState(targetKey);
+  const restored = _insertQueuedAt(existing.items, cleanItem, originalIndex);
+  _saveQueueState(targetKey, { items: restored, paused: true });
+}
+function restoreBatchToRemoteQueue(targetKey, failedItems) {
+  if (!targetKey || !Array.isArray(failedItems) || failedItems.length === 0) return;
+  if (targetKey === remoteQueueKey()) {
+    queuedMessages.value = _prependQueued(queuedMessages.value, failedItems);
+    remoteQueuePaused.value = queuedMessages.value.length > 0;
+    persistRemoteQueue(targetKey, queuedMessages.value, remoteQueuePaused.value);
+    return;
+  }
+  const existing = _loadQueueState(targetKey);
+  const merged = _prependQueued(existing.items, failedItems);
+  _saveQueueState(targetKey, { items: merged, paused: true });
+}
+function flushPendingRemoteSteerOnUnmount() {
+  if (!remotePendingSteer.value) return;
+  const orphan = remotePendingSteer.value;
+  remotePendingSteer.value = null;
+  const targetKey = orphan.targetQueueKey || remoteQueueKey();
+  if (!targetKey) return;
+  const existing = _loadQueueState(targetKey);
+  const restored = _insertQueuedAt(
+    existing.items,
+    {
+      id: orphan.id,
+      text: orphan.text,
+      attachments: Array.isArray(orphan.attachments) ? orphan.attachments : [],
+      createdAt: Number(orphan.createdAt) || Date.now(),
+    },
+    orphan.originalIndex ?? 0,
+  );
+  _saveQueueState(targetKey, { items: restored, paused: true });
+}
+function isRemoteQueueDispatchBlocked() {
+  return Boolean(
+    pending.value ||
+      sending.value ||
+      nativeUnresolved.value ||
+      dshQuestionBlocking.value ||
+      dshStop.value,
+  );
 }
 
 const sendDisabledReason = computed(() => {
@@ -922,18 +1044,36 @@ async function refreshDshLive(){
 const cancelRequest=ref(null),cancelBusy=ref(false);
 const dshStop=ref(null);
 let dshStopTimer;
+let dshStopTargetRequestId=null;
 const canStopDsh=computed(()=>!!selected.value&&!isNativeId(selected.value.id)&&
  (dshStop.value!==null||(syncStatus.value!=='offline_cached'&&
- (dshQuestionBlocking.value||nodeActivity.value?.running===true||replying.value))));
-function resetDshStop(){clearTimeout(dshStopTimer);dshStop.value=null;}
+ (dshQuestionBlocking.value||nodeActivity.value?.running===true||replying.value||Boolean(awaitingReply.value)))));
+function resetDshStop(){clearTimeout(dshStopTimer);dshStop.value=null;dshStopTargetRequestId=null;}
 function settleDshIdle(){
- resetDshStop();replying.value=false;nodeActivity.value={running:false,at:Date.now()};
+ const targetReq=dshStopTargetRequestId;
+ resetDshStop();replying.value=false;
+ if(targetReq&&awaitingReply.value===targetReq)awaitingReply.value=null;
+ nodeActivity.value={running:false,at:Date.now()};
  notice.value=t('dshStopIdle');
 }
 async function stopDsh(opts={}){
  const id=selected.value?.id,cid=connection.value,g=generation;
  if(!id||!canStopDsh.value||dshStop.value||sending.value)return;
- if(opts?.keepQueueStopped!==false)dshStoppedByUser=true;
+ if(opts?.forSteer!==true&&opts?.keepQueueStopped!==false){
+  dshStoppedByUser=true;
+  if(remotePendingSteer.value){
+   const orphan=remotePendingSteer.value;
+   remotePendingSteer.value=null;
+   restoreItemToRemoteQueue(orphan.targetQueueKey||remoteQueueKey(),orphan,orphan.originalIndex??0);
+  }
+  remoteQueuePaused.value=queuedMessages.value.length>0;
+  persistRemoteQueue();
+ }else if(opts?.forSteer===true){
+  dshStoppedByUser=true;
+  remoteQueuePaused.value=queuedMessages.value.length>0;
+  persistRemoteQueue();
+ }
+ dshStopTargetRequestId=awaitingReply.value||null;
  dshStop.value={checking:false};notice.value='';
  try{
   const result=await kernelBridge.dshCancel(cid,id);
@@ -949,12 +1089,31 @@ async function stopDsh(opts={}){
 const cancellableRequest=computed(()=>/^(codex|pi|agy|claude-jsonl|grok):/.test(selected.value?.id||'')?Object.entries(nativeDrafts.value).find(([,v])=>v.active&&v.cancelSupported)?.[0]:null);
 async function cancelNative(opts={}){
  const rid=cancellableRequest.value,g=generation;if(!rid||cancelBusy.value||cancelRequest.value===rid)return;
- if(opts?.keepQueueStopped!==false)dshStoppedByUser=true;
+ if(opts?.forSteer!==true&&opts?.keepQueueStopped!==false){
+  dshStoppedByUser=true;
+  if(remotePendingSteer.value){
+   const orphan=remotePendingSteer.value;
+   remotePendingSteer.value=null;
+   restoreItemToRemoteQueue(orphan.targetQueueKey||remoteQueueKey(),orphan,orphan.originalIndex??0);
+  }
+  remoteQueuePaused.value=queuedMessages.value.length>0;
+  persistRemoteQueue();
+ }else if(opts?.forSteer===true){
+  dshStoppedByUser=true;
+  remoteQueuePaused.value=queuedMessages.value.length>0;
+  persistRemoteQueue();
+ }
  cancelBusy.value=true;
  try{const result=await kernelBridge.nativeCancel(connection.value,selected.value.id,rid);
   if(g!==generation)return;
   if(result.request_id!==rid||result.session_id!==selected.value.id)throw Error('HARNESS_IDENTITY_UNCONFIRMED');
   cancelRequest.value=result.status==='cancel_requested'?rid:null;
+  if(result.status==='cancelled'){
+   if(awaitingReply.value===rid)awaitingReply.value=null;
+   const cur=nativeDrafts.value[rid];
+   if(cur){nativeDrafts.value={...nativeDrafts.value,[rid]:{...cur,active:false,terminal:true,status:'cancelled'}};}
+   replying.value=Object.values(nativeDrafts.value).some(v=>v?.active===true);
+  }
   notice.value=t(result.status==='cancelled'?'nativeCancelled':result.status==='completed'?'dshSyncCompleted':'nativeCancelPending');
  }catch{if(g===generation)notice.value=t('nativeCancelUnconfirmed');}
  finally{cancelBusy.value=false;}
@@ -1753,8 +1912,8 @@ function removeAttachment(id){
 function formatAttachmentBlock(list){if(!list?.length)return '';return list.map(a=>a.content?`[Attachment: ${a.name}]\n\`\`\`\n${String(a.content).slice(0,16384)}\n\`\`\``:`[Attachment: ${a.name} (${a.size||0} bytes)]`).join('\n\n');}
 function onComposeKeydown(e){if(e?.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}}
 globalThis.__bobForceRefreshDsh=forceRefresh;
-async function open(s){resetDshStop();dshStoppedByUser=false;dshFlushAfterStop=false;checkedDshQuestions=false;dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';approvalErrors.value={};pendingDecision.value=null;pendingPermissionElevation.value=null;switchingPermissionMode.value=false;cancelRequest.value=null;cancelBusy.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;chatScroll.reset();clearTimeout(dshLiveTimer);dshLiveState.value=null;dshReadCursor=-1;clearTimeout(nativeTimer);nativeCursor=0;nativeEpoch='';nativeDrafts.value={};nodeActivity.value=null;awaitingReply.value=s?.initialRequestId||null;replying.value=Boolean(s?.initialRequestId);hasNewMessages.value=false;streamSeq.value=null;syncStatus.value='';pullUpDistance.value=0;attachments.value=[];clearTimeout(syncTimer);activityChecked=0;olderRequested=false;artifactQueue=[];artifactCount=0;persist();++generation;clearTimeout(timer);busy.value=false;loadingOlder.value=false;lastTop=0;selected.value=s;queuedMessages.value=loadQueuedMessages(remoteQueueKey());history.value=null;notice.value='';loadSessionModelPrefs();loadAckUnknownIds();const saved=readState();restoring=true;draft.value=saved.draft||'';pending.value=saved.pending||null;restoring=false;if(pending.value)notice.value=t('dshUncertain');const g=generation;const cached=await readingCache.get(historyKey());if(g!==generation||disposed)return;if(cached){try{validatePage(cached,s.id);history.value=cached;syncStatus.value='checking';await nextTick();if(reader.value)reader.value.scrollTop=reader.value.scrollHeight;lastTop=reader.value?.scrollTop||0;}catch{}}if(!canReadOrResume(s)){error.value=t(s.historyReason==='AGY_HISTORY_NOT_LOCAL'?'agyHistoryNotLocal':'agyHistoryPending');return;}await refresh();void refreshNativeEvents();void refreshDshLive()}
-function back(){resetDshStop();dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';pendingPermissionElevation.value=null;switchingPermissionMode.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;clearTimeout(dshLiveTimer);dshLiveState.value=null;clearTimeout(nativeTimer);persist();++generation;clearTimeout(timer);clearTimeout(syncTimer);busy.value=false;selected.value=null;history.value=null;syncStatus.value='';hasNewMessages.value=false;notice.value='';load()}
+async function open(s){const leavingKey=remoteQueueKey();if(remotePendingSteer.value){const orphan=remotePendingSteer.value;const nextKey=remoteQueueKey(connection.value,s?.id);if((orphan.targetQueueKey||leavingKey)&&((orphan.targetQueueKey||leavingKey)!==nextKey)){remotePendingSteer.value=null;restoreItemToRemoteQueue(orphan.targetQueueKey||leavingKey,orphan,orphan.originalIndex??0);}}if(leavingKey&&isRemoteBusy.value&&!activeRemoteBusyQueueKey){activeRemoteBusyQueueKey=leavingKey;}resetDshStop();dshStoppedByUser=false;dshFlushAfterStop=false;editingRemoteQueueId.value=null;editingRemoteQueueText.value='';remoteSteerDispatching=false;checkedDshQuestions=false;dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';approvalErrors.value={};pendingDecision.value=null;pendingPermissionElevation.value=null;switchingPermissionMode.value=false;cancelRequest.value=null;cancelBusy.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;chatScroll.reset();clearTimeout(dshLiveTimer);dshLiveState.value=null;dshReadCursor=-1;clearTimeout(nativeTimer);nativeCursor=0;nativeEpoch='';nativeDrafts.value={};nodeActivity.value=null;awaitingReply.value=s?.initialRequestId||null;replying.value=Boolean(s?.initialRequestId);hasNewMessages.value=false;streamSeq.value=null;syncStatus.value='';pullUpDistance.value=0;attachments.value=[];clearTimeout(syncTimer);activityChecked=0;olderRequested=false;artifactQueue=[];artifactCount=0;persist();++generation;clearTimeout(timer);busy.value=false;loadingOlder.value=false;lastTop=0;selected.value=s;prevRemoteQueueKey=remoteQueueKey();const loadedQueue=_loadQueueState(prevRemoteQueueKey);queuedMessages.value=loadedQueue.items;remoteQueuePaused.value=loadedQueue.paused&&loadedQueue.items.length>0;history.value=null;notice.value='';loadSessionModelPrefs();loadAckUnknownIds();const saved=readState();restoring=true;draft.value=saved.draft||'';pending.value=saved.pending||null;restoring=false;if(pending.value)notice.value=t('dshUncertain');const g=generation;const cached=await readingCache.get(historyKey());if(g!==generation||disposed)return;if(cached){try{validatePage(cached,s.id);history.value=cached;syncStatus.value='checking';await nextTick();if(reader.value)reader.value.scrollTop=reader.value.scrollHeight;lastTop=reader.value?.scrollTop||0;}catch{}}if(!canReadOrResume(s)){error.value=t(s.historyReason==='AGY_HISTORY_NOT_LOCAL'?'agyHistoryNotLocal':'agyHistoryPending');return;}await refresh();void refreshNativeEvents();void refreshDshLive()}
+function back(){const leavingKey=remoteQueueKey();if(remotePendingSteer.value){const orphan=remotePendingSteer.value;remotePendingSteer.value=null;restoreItemToRemoteQueue(orphan.targetQueueKey||leavingKey,orphan,orphan.originalIndex??0);}resetDshStop();dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';pendingPermissionElevation.value=null;switchingPermissionMode.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;clearTimeout(dshLiveTimer);dshLiveState.value=null;clearTimeout(nativeTimer);persist();++generation;clearTimeout(timer);clearTimeout(syncTimer);busy.value=false;selected.value=null;queuedMessages.value=[];remoteQueuePaused.value=false;history.value=null;syncStatus.value='';hasNewMessages.value=false;notice.value='';load()}
 async function checkReceipt(){
  if(!pending.value || sending.value)return;
  const g=generation,p= pending.value; sending.value=true;
@@ -1769,29 +1928,186 @@ async function checkReceipt(){
 function dismissPending(){if(!pending.value||sending.value)return;if(!draft.value.trim()&&pending.value.text)draft.value=pending.value.text;pending.value=null;notice.value='';error.value='';persist();void dismissNativeUnresolved();}
 function sendResumePrompt(){if(!draft.value.trim())draft.value=t('agyResumeDefaultPrompt');void send();}
 async function fillResumePrompt(){if(!draft.value.trim())draft.value=t('agyResumeDefaultPrompt');await nextTick();composerInput.value?.focus?.();}
+function lastRemoteUserPrompt() {
+  const msgs = history.value?.messages || [];
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i]?.role === 'user' && String(msgs[i]?.text || '').trim()) {
+      return String(msgs[i].text).trim();
+    }
+  }
+  return '';
+}
+
+async function dispatchRemotePendingSteerIfReady() {
+  if (remoteSteerDispatching || isRemoteBusy.value || isRemoteQueueDispatchBlocked()) return false;
+  const item = remotePendingSteer.value;
+  if (!item) return false;
+  const targetKey = item.targetQueueKey || remoteQueueKey();
+  remotePendingSteer.value = null;
+  if ((item.sessionId && item.sessionId !== selected.value?.id) || (targetKey && targetKey !== remoteQueueKey())) {
+    restoreItemToRemoteQueue(targetKey, item, item.originalIndex ?? 0);
+    return false;
+  }
+  remoteSteerDispatching = true;
+  try {
+    const textToSend = String(item.prompt || item.text || '').trim();
+    const ok =
+      textToSend || (item.attachments && item.attachments.length > 0)
+        ? await send({ fromQueue: true, queuedText: textToSend, queuedAttachments: item.attachments || [] })
+        : false;
+    if (!ok && !pending.value) {
+      restoreItemToRemoteQueue(targetKey, item, item.originalIndex ?? 0);
+      return false;
+    }
+    return Boolean(ok);
+  } finally {
+    remoteSteerDispatching = false;
+  }
+}
+
+async function steerRemoteQueuedMessage(id) {
+  if (isRemoteQueueDispatchBlocked()) return false;
+  const targetKey = remoteQueueKey();
+  const originalIndex = queuedMessages.value.findIndex(entry => entry?.id === id);
+  const { item, rest } = _takeQueued(queuedMessages.value, id);
+  if (!item) return false;
+  queuedMessages.value = rest;
+  remoteQueuePaused.value = rest.length > 0;
+  persistRemoteQueue(targetKey, rest, remoteQueuePaused.value);
+  const isChinese = !String(locale?.value || 'zh-CN').toLowerCase().startsWith('en');
+  if (isRemoteBusy.value) {
+    activeRemoteBusyQueueKey = activeRemoteBusyQueueKey || targetKey;
+    const prompt = _buildSteerPrompt(item.text, {
+      priorPrompt: lastRemoteUserPrompt(),
+      isChinese,
+    });
+    remotePendingSteer.value = {
+      ...item,
+      sessionId: selected.value?.id || '',
+      targetQueueKey: targetKey,
+      originalIndex: originalIndex >= 0 ? originalIndex : 0,
+      prompt: prompt || item.text,
+    };
+    if (canStopDsh.value) await stopDsh({ keepQueueStopped: true, forSteer: true });
+    else if (cancellableRequest.value) await cancelNative({ keepQueueStopped: true, forSteer: true });
+    if (!isRemoteBusy.value && remotePendingSteer.value) {
+      return dispatchRemotePendingSteerIfReady();
+    }
+    return true;
+  }
+  remotePendingSteer.value = null;
+  const ok =
+    item.text || (item.attachments && item.attachments.length > 0)
+      ? await send({ fromQueue: true, queuedText: item.text, queuedAttachments: item.attachments || [] })
+      : false;
+  if (!ok && !pending.value) {
+    restoreItemToRemoteQueue(targetKey, item, originalIndex >= 0 ? originalIndex : 0);
+    return false;
+  }
+  return Boolean(ok);
+}
+
+async function sendRemoteQueuedItemNow(id) {
+  if (isRemoteBusy.value || isRemoteQueueDispatchBlocked()) return false;
+  const targetKey = remoteQueueKey();
+  const originalIndex = queuedMessages.value.findIndex(entry => entry?.id === id);
+  const { item, rest } = _takeQueued(queuedMessages.value, id);
+  if (!item) return false;
+  queuedMessages.value = rest;
+  remoteQueuePaused.value = rest.length > 0;
+  persistRemoteQueue(targetKey, rest, remoteQueuePaused.value);
+  const ok =
+    item.text || (item.attachments && item.attachments.length > 0)
+      ? await send({ fromQueue: true, queuedText: item.text, queuedAttachments: item.attachments || [] })
+      : false;
+  if (!ok && !pending.value) {
+    restoreItemToRemoteQueue(targetKey, item, originalIndex >= 0 ? originalIndex : 0);
+    return false;
+  }
+  return Boolean(ok);
+}
+
+function startEditRemoteQueuedItem(item) {
+  if (!item?.id) return;
+  editingRemoteQueueId.value = item.id;
+  editingRemoteQueueText.value = String(item.text || '');
+}
+
+function saveEditRemoteQueuedItem(id) {
+  if (!id) return;
+  const updated = _updateQueued(queuedMessages.value, id, editingRemoteQueueText.value);
+  queuedMessages.value = updated;
+  if (updated.length === 0) remoteQueuePaused.value = false;
+  persistRemoteQueue();
+  editingRemoteQueueId.value = null;
+  editingRemoteQueueText.value = '';
+}
+
+function cancelEditRemoteQueuedItem() {
+  editingRemoteQueueId.value = null;
+  editingRemoteQueueText.value = '';
+}
+
+function removeRemoteQueuedItem(id) {
+  const updated = _removeQueued(queuedMessages.value, id);
+  queuedMessages.value = updated;
+  if (updated.length === 0) remoteQueuePaused.value = false;
+  persistRemoteQueue();
+  if (editingRemoteQueueId.value === id) {
+    editingRemoteQueueId.value = null;
+    editingRemoteQueueText.value = '';
+  }
+}
+
+async function resumeRemoteQueue() {
+  if (isRemoteQueueDispatchBlocked()) return false;
+  const targetKey = remoteQueueKey();
+  remoteQueuePaused.value = false;
+  dshStoppedByUser = false;
+  if (queuedMessages.value.length === 0) {
+    persistRemoteQueue(targetKey, [], false);
+    return false;
+  }
+  if (isRemoteBusy.value) {
+    dshFlushAfterStop = false;
+    persistRemoteQueue(targetKey, queuedMessages.value, false);
+    return true;
+  }
+  const snapshotItems = [...queuedMessages.value];
+  const merged = coalesceQueuedMessages(snapshotItems);
+  queuedMessages.value = [];
+  persistRemoteQueue(targetKey, [], false);
+  dshFlushAfterStop = false;
+  const ok =
+    merged.text || merged.attachments.length > 0
+      ? await send({ fromQueue: true, queuedText: merged.text, queuedAttachments: merged.attachments })
+      : false;
+  if (!ok && !pending.value) {
+    restoreBatchToRemoteQueue(targetKey, snapshotItems);
+    return false;
+  }
+  return Boolean(ok);
+}
+
 async function flushRemoteQueueNow() {
-  if (queuedMessages.value.length === 0) return;
+  if (queuedMessages.value.length === 0 || isRemoteQueueDispatchBlocked()) return false;
   if (isRemoteBusy.value) {
     dshFlushAfterStop = true;
     dshStoppedByUser = false;
+    remoteQueuePaused.value = false;
+    persistRemoteQueue();
     if (canStopDsh.value) await stopDsh({ keepQueueStopped: false });
     else if (cancellableRequest.value) await cancelNative({ keepQueueStopped: false });
-    return;
+    return true;
   }
-  const merged = coalesceQueuedMessages(queuedMessages.value);
-  queuedMessages.value = [];
-  persistRemoteQueue();
-  dshFlushAfterStop = false;
-  dshStoppedByUser = false;
-  if (merged.text || merged.attachments.length > 0) {
-    await send({ fromQueue: true, queuedText: merged.text, queuedAttachments: merged.attachments });
-  }
+  return resumeRemoteQueue();
 }
 
 function editRemoteQueue() {
   if (queuedMessages.value.length === 0) return;
   const merged = coalesceQueuedMessages(queuedMessages.value);
   queuedMessages.value = [];
+  remoteQueuePaused.value = false;
   persistRemoteQueue();
   draft.value = [draft.value.trim(), merged.text].filter(Boolean).join('\n\n');
   persist();
@@ -1800,38 +2116,84 @@ function editRemoteQueue() {
 
 function clearRemoteQueue() {
   queuedMessages.value = [];
+  remoteQueuePaused.value = false;
   persistRemoteQueue();
+  remotePendingSteer.value = null;
+  editingRemoteQueueId.value = null;
+  editingRemoteQueueText.value = '';
 }
 
-watch(isRemoteBusy, (busyNow, wasBusy) => {
-  if (wasBusy && !busyNow && queuedMessages.value.length > 0 && !pending.value) {
-    if (dshFlushAfterStop || !dshStoppedByUser) {
-      dshFlushAfterStop = false;
-      dshStoppedByUser = false;
-      const merged = coalesceQueuedMessages(queuedMessages.value);
-      queuedMessages.value = [];
-      persistRemoteQueue();
-      if (merged.text || merged.attachments.length > 0) {
-        void send({ fromQueue: true, queuedText: merged.text, queuedAttachments: merged.attachments });
-      }
-    } else {
-      dshStoppedByUser = false;
+watch(
+  isRemoteBusy,
+  (busyNow, wasBusy) => {
+    if (busyNow && !wasBusy) {
+      activeRemoteBusyQueueKey = remoteQueueKey() || null;
+      return;
     }
-  } else if (wasBusy && !busyNow) {
-    dshFlushAfterStop = false;
-    dshStoppedByUser = false;
-  }
-});
+    if (wasBusy && !busyNow) {
+      const finishedKey = activeRemoteBusyQueueKey;
+      activeRemoteBusyQueueKey = null;
+      if (isRemoteQueueDispatchBlocked()) {
+        dshFlushAfterStop = false;
+        dshStoppedByUser = false;
+        return;
+      }
+      if (remotePendingSteer.value) {
+        dshFlushAfterStop = false;
+        dshStoppedByUser = false;
+        void dispatchRemotePendingSteerIfReady();
+        return;
+      }
+      const currentKey = remoteQueueKey();
+      const sameSession = !finishedKey || finishedKey === currentKey;
+      if (!sameSession) {
+        dshFlushAfterStop = false;
+        dshStoppedByUser = false;
+        return;
+      }
+      if (queuedMessages.value.length > 0) {
+        if (dshFlushAfterStop || (!dshStoppedByUser && !remoteQueuePaused.value)) {
+          dshFlushAfterStop = false;
+          dshStoppedByUser = false;
+          remoteQueuePaused.value = false;
+          const snapshotItems = [...queuedMessages.value];
+          const merged = coalesceQueuedMessages(snapshotItems);
+          queuedMessages.value = [];
+          persistRemoteQueue(currentKey, [], false);
+          if (merged.text || merged.attachments.length > 0) {
+            void send({ fromQueue: true, queuedText: merged.text, queuedAttachments: merged.attachments }).then(ok => {
+              if (!ok && !pending.value) {
+                restoreBatchToRemoteQueue(currentKey, snapshotItems);
+              }
+            });
+          }
+        } else {
+          if (dshStoppedByUser) {
+            remoteQueuePaused.value = true;
+            persistRemoteQueue();
+          }
+          dshStoppedByUser = false;
+          dshFlushAfterStop = false;
+        }
+      } else {
+        dshFlushAfterStop = false;
+        dshStoppedByUser = false;
+        remoteQueuePaused.value = false;
+      }
+    }
+  },
+  { immediate: true },
+);
 
 async function send(opts={}){
   const takeover=opts?.takeover===true;
   const fromQueue=opts?.fromQueue===true;
-  if(!canReadOrResume(selected.value)){error.value=t('agyHistoryPending');return;}
-  if(isRemoteProtected.value){notice.value=t(remoteProtectedTitleKey.value);return;}
+  if(!canReadOrResume(selected.value)){error.value=t('agyHistoryPending');return false;}
+  if(isRemoteProtected.value){notice.value=t(remoteProtectedTitleKey.value);return false;}
   const attBlock=fromQueue?'':formatAttachmentBlock(attachments.value);
   const text=fromQueue?String(opts.queuedText||'').trim():[draft.value.trim(),attBlock].filter(Boolean).join('\n\n');
-  if(!fromQueue&&(attachmentsUploading.value||pending.value||nativeUnresolved.value||dshQuestionBlocking.value||dshStop.value||!text))return;
-  if(fromQueue&&!text&&!(opts.queuedAttachments?.length))return;
+  if(!fromQueue&&(attachmentsUploading.value||pending.value||nativeUnresolved.value||dshQuestionBlocking.value||dshStop.value||!text))return false;
+  if(fromQueue&&(isRemoteQueueDispatchBlocked()||(!text&&!(opts.queuedAttachments?.length))))return false;
   if(!takeover&&!fromQueue&&isRemoteBusy.value){
     const attPayload=attachments.value.filter(a=>a.uploadId||a.base64).map(a=>a.uploadId?{name:a.name,type:a.type,size:a.size,uploadId:a.uploadId,sha256:a.sha256}:{name:a.name,type:a.type,size:a.size,base64:a.base64});
     try{
@@ -1844,18 +2206,19 @@ async function send(opts={}){
     }catch{
       error.value=t('chatQueueLimitReached');
     }
-    return;
+    return false;
   }
   if(!takeover&&!fromQueue&&isExternalHolderBusy.value){
     takeoverPrompt.value=activeTerminalHolder.value||{busy:true,remote_control:false,harness:holderHarness.value,mode:holderMode.value};
-    return;
+    return false;
   }
   dshStoppedByUser=false;
   dshFlushAfterStop=false;
+  activeRemoteBusyQueueKey=remoteQueueKey()||null;
   const g=generation, address={connection:connection.value,session:selected.value.id};
   const attPayload=fromQueue?(opts.queuedAttachments||[]):attachments.value.filter(a=>a.uploadId||a.base64).map(a=>a.uploadId?{name:a.name,type:a.type,size:a.size,uploadId:a.uploadId,sha256:a.sha256}:{name:a.name,type:a.type,size:a.size,base64:a.base64});
   pending.value={id:crypto.randomUUID(),text};
-  if(!persist()){pending.value=null;return;}
+  if(!persist()){pending.value=null;return false;}
   sending.value=true;error.value='';
   try{
     const requestId=pending.value.id;
@@ -1874,22 +2237,39 @@ async function send(opts={}){
           notice.value=t('dshNotDispatched');
         }
       }
-      return;
+      if(fromQueue||queuedMessages.value.length>0){
+        dshStoppedByUser=true;
+        remoteQueuePaused.value=true;
+        persistRemoteQueue();
+      }
+      return false;
     }
     if(receipt?.status!=='accepted'||receipt.session_id!==address.session||receipt.request_id!==requestId)throw Error('DSH_RECEIPT_UNKNOWN');
     if(g===generation){
       takeoverPrompt.value=null;terminalHolderOverride.value={busy:false,remote_control:false,harness:holderHarness.value,mode:''};
-      bobHolderOverride.value=null;awaitingReply.value=requestId;replying.value=false;activityChecked=0;pending.value=null;attachments.value=[];
-      if(draft.value.trim()===text||attBlock)draft.value='';persist();notice.value=t('dshAccepted');
+      bobHolderOverride.value=null;awaitingReply.value=requestId;replying.value=false;activityChecked=0;pending.value=null;
+      if(!fromQueue){
+        attachments.value=[];
+        if(draft.value.trim()===text||attBlock)draft.value='';
+      }
+      persist();notice.value=t('dshAccepted');
     }
+    return true;
   }catch(e){
     if(g===generation){error.value=fault(e);notice.value=t('dshUncertain');}
+    if(fromQueue||queuedMessages.value.length>0){
+      dshStoppedByUser=true;
+      remoteQueuePaused.value=true;
+      persistRemoteQueue();
+    }
+    return false;
   }finally{
     sending.value=false;if(g===generation&&!busy.value)refresh();
   }
 }
 watch(()=>props.target, async target=>{if(!target)return;connection.value=target.node.id;await open(target.session)},{immediate:true});
-onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener('pointerdown',handleModelPickerPointerDown,true);document.removeEventListener('keydown',handleModelPickerKeydown);}if(typeof window!=='undefined')window.removeEventListener('bob:remote-title-changed',onRemoteTitleChangedEvent);resetDshStop();stopVoiceInput();chatScroll.dispose();clearTimeout(dshLiveTimer);clearTimeout(nativeTimer);if(globalThis.__bobForceRefreshDsh===forceRefresh)globalThis.__bobForceRefreshDsh=null;clearTimeout(syncPulseTimer);if(typeof globalThis.__bobSetRemoteSyncPhase==='function')globalThis.__bobSetRemoteSyncPhase('');if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);clearTimeout(wheelResetTimer);clearTimeout(artifactTimer);clearTimeout(syncTimer);clearTimeout(copyTimer);artifactQueue=[];fileCache.clear();persist();disposed=true;++generation;clearTimeout(timer)});
+if(typeof onBeforeUnmount==='function')onBeforeUnmount(flushPendingRemoteSteerOnUnmount);
+onUnmounted(()=>{flushPendingRemoteSteerOnUnmount();if(typeof document!=='undefined'){document.removeEventListener('pointerdown',handleModelPickerPointerDown,true);document.removeEventListener('keydown',handleModelPickerKeydown);}if(typeof window!=='undefined')window.removeEventListener('bob:remote-title-changed',onRemoteTitleChangedEvent);resetDshStop();stopVoiceInput();chatScroll.dispose();clearTimeout(dshLiveTimer);clearTimeout(nativeTimer);if(globalThis.__bobForceRefreshDsh===forceRefresh)globalThis.__bobForceRefreshDsh=null;clearTimeout(syncPulseTimer);if(typeof globalThis.__bobSetRemoteSyncPhase==='function')globalThis.__bobSetRemoteSyncPhase('');if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);clearTimeout(wheelResetTimer);clearTimeout(artifactTimer);clearTimeout(syncTimer);clearTimeout(copyTimer);artifactQueue=[];fileCache.clear();persist();disposed=true;++generation;clearTimeout(timer)});
 </script>
 <template>
  <DshFilePreview v-if="preview" :address="preview" @close="closePreview" @quote="onQuoteToPrompt" />
@@ -2212,16 +2592,46 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
    <div v-if="syncStatus==='offline_cached' && syncStatusLabel" class="dsh-offline-strip" role="status" aria-live="polite">
     <span>{{ syncStatusLabel }}</span>
    </div>
-   <div v-if="queuedMessages.length" class="dsh-queue-bar" role="status" aria-live="polite">
-    <div class="dsh-queue-meta">
-     <span class="dsh-queue-badge">{{ t('chatQueueCount', { count: queuedMessages.length }) }}</span>
-     <span class="dsh-queue-preview">{{ queuedPreview }}</span>
+   <div v-if="queuedMessages.length || remotePendingSteer" class="dsh-queue-bar" role="region" :aria-label="t('chatQueueRegionAria')">
+    <div class="dsh-queue-header">
+     <div class="dsh-queue-meta">
+      <span class="dsh-queue-badge" :class="{ paused: remoteQueuePaused && !remotePendingSteer }">
+       {{
+        remotePendingSteer
+         ? t('chatQueueSteeringBadge')
+         : remoteQueuePaused
+          ? t('chatQueuePausedCount', { count: queuedMessages.length })
+          : t('chatQueuePendingCount', { count: queuedMessages.length })
+       }}
+      </span>
+      <span v-if="remotePendingSteer" class="dsh-queue-preview">{{ remotePendingSteer.text }}</span>
+     </div>
+     <div v-if="queuedMessages.length" class="dsh-queue-actions">
+      <button v-if="remoteQueuePaused && !isRemoteBusy" type="button" class="dsh-queue-btn primary" @click="resumeRemoteQueue">{{ t('chatQueueResumeAll') }}</button>
+      <button type="button" class="dsh-queue-btn" @click="clearRemoteQueue">{{ t('chatQueueClear') }}</button>
+     </div>
     </div>
-    <div class="dsh-queue-actions">
-     <button type="button" class="dsh-queue-btn primary" @click="flushRemoteQueueNow">{{ t('chatQueueSendNow') }}</button>
-     <button type="button" class="dsh-queue-btn" @click="editRemoteQueue">{{ t('chatQueueEdit') }}</button>
-     <button type="button" class="dsh-queue-btn" @click="clearRemoteQueue">{{ t('chatQueueClear') }}</button>
-    </div>
+    <ul v-if="queuedMessages.length" class="dsh-queue-list">
+     <li v-for="item in queuedMessages" :key="item.id" class="dsh-queue-item">
+      <template v-if="editingRemoteQueueId === item.id">
+       <input v-model="editingRemoteQueueText" type="text" class="dsh-queue-edit-input" :aria-label="t('chatQueueEditInputAria')" @keydown.enter.prevent="saveEditRemoteQueuedItem(item.id)" @keydown.esc.prevent="cancelEditRemoteQueuedItem" />
+       <div class="dsh-queue-item-actions">
+        <button type="button" class="dsh-queue-btn primary" @click="saveEditRemoteQueuedItem(item.id)">{{ t('chatQueueSaveEdit') }}</button>
+        <button type="button" class="dsh-queue-btn" @click="cancelEditRemoteQueuedItem">{{ t('chatQueueCancelEdit') }}</button>
+       </div>
+      </template>
+      <template v-else>
+       <span class="dsh-queue-item-text" :title="item.text">{{ item.text }}</span>
+       <div class="dsh-queue-item-actions">
+        <button v-if="isRemoteBusy" type="button" class="dsh-queue-btn primary" :disabled="Boolean(remotePendingSteer)" @click="steerRemoteQueuedMessage(item.id)">{{ t('chatQueueSteerNow') }}</button>
+        <button v-else type="button" class="dsh-queue-btn primary" @click="sendRemoteQueuedItemNow(item.id)">{{ t('chatQueueSendItemNow') }}</button>
+        <button type="button" class="dsh-queue-btn" @click="startEditRemoteQueuedItem(item)">{{ t('chatQueueEdit') }}</button>
+        <button type="button" class="dsh-queue-btn danger" @click="removeRemoteQueuedItem(item.id)">{{ t('chatQueueDelete') }}</button>
+       </div>
+      </template>
+     </li>
+    </ul>
+    <p class="dsh-queue-disclaimer">{{ t('chatQueueSteerDisclaimer') }}</p>
    </div>
    <div class="dsh-compose-box">
     <div v-if="modelPickerOpen && (supportsModelOverride || supportsEffortOverride)" ref="modelPickerRef" class="dsh-model-popover" role="dialog" :aria-label="t('sessionModelPickerAria')" @click.stop>
@@ -2464,13 +2874,22 @@ onUnmounted(()=>{if(typeof document!=='undefined'){document.removeEventListener(
 .composer-upload-label{white-space:nowrap;flex-shrink:0}
 .composer-upload-track{flex:1;min-width:60px;height:5px;border-radius:var(--radius-pill);background:var(--bg-tertiary);overflow:hidden}
 .composer-upload-fill{height:100%;border-radius:var(--radius-pill);background:var(--accent-primary);transition:width .15s ease}
-.dsh-queue-bar{width:min(100%,46rem);margin:0 auto 4px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-radius:var(--radius-sm);border:1px solid color-mix(in srgb,var(--accent-primary) 35%,var(--border-color));background:color-mix(in srgb,var(--accent-primary) 8%,var(--bg-secondary));font-size:var(--text-xs)}
+.dsh-queue-bar{width:min(100%,46rem);margin:0 auto 4px;box-sizing:border-box;display:flex;flex-direction:column;gap:6px;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid color-mix(in srgb,var(--accent-primary) 35%,var(--border-color));background:color-mix(in srgb,var(--accent-primary) 8%,var(--bg-secondary));font-size:var(--text-xs)}
+.dsh-queue-header{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .dsh-queue-meta{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
 .dsh-queue-badge{flex-shrink:0;padding:1px 7px;border-radius:var(--radius-pill);background:var(--accent-primary);color:var(--bg-primary);font-size:var(--text-2xs);font-weight:600}
+.dsh-queue-badge.paused{background:color-mix(in srgb,var(--color-warning) 20%,var(--bg-primary));color:var(--text-primary);border:1px solid color-mix(in srgb,var(--color-warning) 55%,var(--border-color))}
 .dsh-queue-preview{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary)}
-.dsh-queue-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.dsh-queue-actions,.dsh-queue-item-actions{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.dsh-queue-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;max-height:9rem;overflow-y:auto}
+.dsh-queue-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 7px;border-radius:var(--radius-sm);border:1px solid var(--border-color);background:var(--bg-primary)}
+.dsh-queue-item-text{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary);font-size:var(--text-xs)}
+.dsh-queue-edit-input{min-width:0;flex:1;padding:3px 6px;border-radius:var(--radius-sm);border:1px solid var(--accent-primary);background:var(--bg-secondary);color:var(--text-primary);font-size:var(--text-xs)}
 .dsh-queue-btn{min-height:1.5rem;padding:2px 8px;border-radius:var(--radius-sm);border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-secondary);font-size:var(--text-2xs);font-weight:600;cursor:pointer}
+.dsh-queue-btn:disabled{opacity:.5;cursor:not-allowed}
 .dsh-queue-btn.primary{background:var(--accent-primary);border-color:var(--accent-primary);color:var(--bg-primary)}
+.dsh-queue-btn.danger:hover{border-color:var(--color-error);color:var(--color-error)}
+.dsh-queue-disclaimer{margin:0;font-size:var(--text-2xs);line-height:1.4;color:var(--text-tertiary)}
 .composer-right-actions{display:inline-flex;align-items:center;gap:6px;margin-left:auto;flex-shrink:0}
 .composer-stop-btn{flex-shrink:0;height:1.85rem;min-height:1.85rem;padding:0.3rem 0.7rem;border-radius:var(--radius-md);border:1px solid var(--color-error);background:color-mix(in srgb,var(--color-error) 10%,var(--bg-secondary));color:var(--error-text);font-size:var(--text-xs);font-weight:600;cursor:pointer}
 .composer-stop-btn:disabled{opacity:.5;cursor:not-allowed}

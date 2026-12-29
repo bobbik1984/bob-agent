@@ -234,7 +234,7 @@ fn legacy_v1_upgrades_to_v3_and_rejects_future_or_tampered_versions() {
     let probe_dir = tmp.path().join("probe");
     std::fs::create_dir(&probe_dir).unwrap();
     let probe = app.open_file_intake(&probe_dir).unwrap();
-    assert_eq!(probe.schema_version().unwrap(), 4);
+    assert_eq!(probe.schema_version().unwrap(), 5);
     drop(probe);
     let probe_conn = Connection::open(probe_dir.join("file-intake.sqlite3")).unwrap();
     let origin: String = probe_conn
@@ -291,9 +291,9 @@ fn legacy_v1_upgrades_to_v3_and_rejects_future_or_tampered_versions() {
         .unwrap();
     drop(legacy_conn);
 
-    // Reopen through U1-C client: must upgrade cleanly to v4 and preserve original row.
+    // Reopen through current client: must upgrade cleanly to v5 and preserve original row.
     let mut upgraded = app.open_file_intake(&legacy_dir).unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 4);
+    assert_eq!(upgraded.schema_version().unwrap(), 5);
     assert!(upgraded.get("legacy-1").unwrap().as_ref() == Some(&legacy_item));
     assert_eq!(upgraded.record(&legacy_item).unwrap(), Receipt::Replay);
     // Upgraded DB supports v2/v3 tables cleanly.
@@ -351,7 +351,7 @@ fn legacy_v1_upgrades_to_v3_and_rejects_future_or_tampered_versions() {
     let mig_count: i64 = verify_conn
         .query_row("SELECT count(*) FROM intake_migrations", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(mig_count, 4);
+    assert_eq!(mig_count, 5);
     drop(verify_conn);
 
     // Future user_version = 99 must fail closed with UnsupportedVersion without touching bytes.
@@ -394,8 +394,8 @@ fn legacy_v1_upgrades_to_v3_and_rejects_future_or_tampered_versions() {
     let frconn = Connection::open(&future_row_path).unwrap();
     frconn
         .execute(
-            "INSERT INTO intake_migrations (version, checksum, applied_at) VALUES (5, ?1, 200)",
-            [digest(b"v5")],
+            "INSERT INTO intake_migrations (version, checksum, applied_at) VALUES (6, ?1, 200)",
+            [digest(b"v6")],
         )
         .unwrap();
     drop(frconn);
@@ -2815,9 +2815,9 @@ fn codex_p1_05_sync_root_exclusion_and_populated_v3_to_v4_backfill() {
     .unwrap();
     drop(conn);
 
-    // Upgrade v3 -> v4 via normal open_file_intake and verify backfill + search.
+    // Upgrade v3 -> v5 via normal open_file_intake and verify backfill + search.
     let upgraded = app.open_file_intake(&v3_dir).unwrap();
-    assert_eq!(upgraded.schema_version().unwrap(), 4);
+    assert_eq!(upgraded.schema_version().unwrap(), 5);
     let hits = upgraded
         .search_resources(&ResourceSearchQuery {
             query: "幕墙 R03".into(),

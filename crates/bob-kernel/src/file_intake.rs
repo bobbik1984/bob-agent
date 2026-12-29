@@ -5,6 +5,7 @@
 mod fs_ops;
 mod migrations;
 mod search_and_undo;
+pub mod standing_watch;
 mod types;
 
 use crate::app::LocalApp;
@@ -23,6 +24,12 @@ pub use search_and_undo::{
     extract_version_label, LocalClassifyInput, LocalClassifyResult, ReconcileReport,
     ResourceSearchHit, ResourceSearchQuery, ResourceSearchResponse, UndoArchiveOutcome,
     UndoArchiveRequest, UndoableArchiveSummary,
+};
+pub use standing_watch::{
+    validate_watch_root_path, MissingDayGap, NewStandingWatch, StandingWatch, WatchCoverageReport,
+    WatchObservedItem, WatchScanStatus, WatchScanSummary, WatchState, DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_FILES_PER_SCAN, WATCH_ACTION_NEW, WATCH_ACTION_UPDATED,
+    WATCH_ACTION_VERIFIED_UNCHANGED,
 };
 pub use types::{
     ActionIntent, ActionJournalEntry, ActionProgressUpdate, ActionStage, DecisionKind,

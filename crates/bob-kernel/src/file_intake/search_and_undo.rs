@@ -531,6 +531,31 @@ impl FileIntake {
              INNER JOIN resource_versions rv ON rv.resource_id = r.id
              LEFT JOIN file_search_docs fsd ON fsd.resource_id = r.id
              WHERE r.project_id IN ({placeholders})
+               AND NOT (
+                   EXISTS (
+                       SELECT 1
+                       FROM watch_observations wo
+                       INNER JOIN standing_watches sw ON sw.id = wo.watch_id
+                       WHERE wo.resource_id = r.id AND sw.state = 'revoked'
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM watch_observations wo
+                       INNER JOIN standing_watches sw ON sw.id = wo.watch_id
+                       WHERE wo.resource_id = r.id AND sw.state <> 'revoked'
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM intake_decisions d
+                       WHERE d.resource_id = r.id
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1
+                       FROM version_replicas rep
+                       INNER JOIN resource_versions rv2 ON rv2.id = rep.version_id
+                       WHERE rv2.resource_id = r.id AND rep.availability <> 'revoked'
+                   )
+               )
              ORDER BY rv.created_at DESC, rv.id ASC"
         );
         let mut stmt = self.db.prepare(&sql)?;

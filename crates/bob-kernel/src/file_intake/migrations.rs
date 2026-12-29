@@ -9,13 +9,14 @@ use rusqlite::{
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../../migrations/file_intake/0001.sql")),
     (2, include_str!("../../migrations/file_intake/0002.sql")),
     (3, include_str!("../../migrations/file_intake/0003.sql")),
     (4, include_str!("../../migrations/file_intake/0004.sql")),
+    (5, include_str!("../../migrations/file_intake/0005.sql")),
 ];
 
 pub(super) fn sql_checksum(sql: &str) -> String {

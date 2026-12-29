@@ -47,3 +47,4 @@ pub mod assistant_context;
 pub mod federated_retrieval;
 pub mod bot_todos;
 pub mod archive;
+pub mod visual_and_version_index;
