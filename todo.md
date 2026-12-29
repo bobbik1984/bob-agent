@@ -7,6 +7,19 @@
 
 ---
 
+## 〇、当前唯一产品主线：`WP-P1` 个人信息获得、检索与使用（继承 `WP-U1`，`BOB-D-025`）
+
+> 详情与退出门唯一见 [CURRENT_STAGE §2.8](docs/CURRENT_STAGE.md#wp-p1) 与 [BOB-D-025](docs/DECISIONS.md#bob-d-025)；以下复用既有 `WP-U1` 实现与验收记录，不重复立项：
+
+- [/] **`WP-P1.1` 完成既有 `U1-D` 桌面交互冒烟与本人真实试用**：以商业项目报价/修订文件与设计参考图素材跑通 `WP-U1` 离线候选，记录操作负担、找回准确度、错版与权限缺口（不绕过 `U1-D` 试用直接重构收件系统）。
+- [ ] **`WP-P1.2` 分域隔离与最小统一授权联邦检索**：坚守 `BOB-D-022` 分域存储（`WP-U1` 私有库不并入通用 `kb_fts`），在 Pre-LLM 层统一裁决可见范围；补齐通用库非记忆文档的项目/密级过滤；将 `assistant_memory_readers` 登记收窄至最终注入上下文的 Top-K 条目（保留遗忘屏障失效机制）；确保检索可溯源原件并在撤权后阻断调用、缓存与重试。
+- [ ] **`WP-P1.3` 持续委托收件与指定工作目录增量整理**：对显式授权工作目录与收藏来源按约定持续整理新版本，支持追问“看到了哪些资料、漏了哪几天、为何未更新”。
+- [ ] **`WP-P1.4` Android 低阻力信息入口**：在现有 `bob-app` Tauri 壳上以轻量原生 Kotlin 插件补齐系统分享直投、专属截图收藏入口与授权系统日历（严禁盲扫普通截屏目录绕过私人通信默认禁入）。
+- [ ] **`WP-P1.5` 模糊视觉线索检索与业务版本关联**：按本机/云端授权边界为设计参考图建立可模糊检索线索，并将同一品牌/项目的多版条件提议与确认态串联溯源。
+- [ ] **`WP-P1.6` 四个真实日常场景端到端验收**：验证设计门头参考图找回对比、品牌免租条件溯源与内外隔离起草、行程票据区分与日历盲区诚实提示、以及手机收 PDF 交电脑比对 Excel 差异四条完整链路。
+
+---
+
 ## 一、`WP-E1` 线上实景闭环与桌面 / 手机用户终验
 
 - [/] **`WP-E1.1` 常驻节点无头浏览器真实办公站点接管验收**：在常驻节点（含 `fonts-noto-cjk` 与 `0700` `--user-data-dir`）选取 3～5 个真实办公站点（测试账号），跑通自动浏览 → 手机 390px `<VirtualBrowserModal />` 接管 → 重启 Cookie 保活 → Routine 复跑并落盘证据。
@@ -85,9 +98,9 @@
 
 ---
 
-## 八、首月聚焦验证与产品策略调整（2026-12-26 L3 辩论收敛）
+## 八、首月聚焦验证与产品策略调整（2026-12-26 L3 辩论收敛；2026-12-29 按 `BOB-D-025` 延后外部招募）
 
-> 来源：结合三档辩论与代码核对收敛的聚焦方案，详见 [product-positioning-and-gtm-study.md](docs/wiki/product-positioning-and-gtm-study.md)。首月先验证「跨 Agent 网页返修复验」核心假设，暂缓扩大远程控制、多平台云市场铺设与泛用长期记忆。
+> 来源：结合三档辩论与代码核对收敛的聚焦方案，详见 [product-positioning-and-gtm-study.md](docs/wiki/product-positioning-and-gtm-study.md)。**2026-12-29 更新（`BOB-D-025`）**：已完成的单页 HTML 返修复验台与规则导出能力保留在主干可用；**外部 5–10 人招募与 4 周商业化对照试验延后**，近期唯一产品主线收敛为上文 **`WP-P1`（先服务好第一位真实用户）**。
 
 - [/] **版本验收契约闭环与单稿防造假修复**：修复 `WorkView.vue` 单稿捏造重复 `V1/V2`、`ArtifactRevisionReview.vue` 看旧稿误批新稿、`useOnlineWorkNode.mjs` / `kernel-bridge.mjs` / `direct_llm.rs` / `bob-node` 透传丢失 `versionId`/`verdict`/`note`/`annotations` 及字段名不匹配问题；后端硬拒绝缺失 `verdict`（`400`）与过期版本（`409 STALE_VERSION_MISMATCH`）并返回 `published: false` 验收回执（剩余：真实客户端/服务端对客 HTML 联调复测）。
 - [/] **首月 MVP · 单页 HTML 跨 Agent 返修复验闭环**：已完成纯 Rust 跨 Agent HTML 语义复验引擎（`crates/bob-node/src/html_review_guard.rs`）与前端沙箱预览工作台（`HtmlDeliveryReviewPanel.vue` 挂载于 `WorkView.vue`），已通过 5 类核心边界场景自动化单测——① 已确认区重排移位不误报（`relocated_ok`）、② 已撤下旧文案复现告警并附原话出处（`violation`）、③ 页内多个相似控件请求人工点选澄清（`needs_clarification`）、④ 新旧客户确认冲突提示（`rule_conflict`）、⑤ 旧标签页 V2 与 V3 并存禁止误批且严格区分验收与发布（`published: false`）；剩余：带真实客户脱敏页面完成端到端交互试用。

@@ -1,6 +1,7 @@
 # Bob — Current Stage（1.0.2 施工与交接合同）
 
-> **当前基线（2026-12-27）**：分支 `main` / `1.0.2`，最新主干基线 `a877bb2`（VPS2 `bob-online` 已部署至 `a877bb2`，VPS3 `bob-node-access` 已更新至 `d585a6c`；已合入 `WP-J1`～`WP-J6`、`WP-E1`、`BOB-D-017`～`023`、Phase 1–4 复验闭环与 `BP6` 审计、外部平台待办合流、可选插件中心 `AI Forum`、Agent 友好安装、跨节点 `sandbox:`/PDF/CSV/沙箱 HTML 预览全链路及方案 B 视觉升级）。**`BOB-D-024` 与 [GENOME.md](GENOME.md) (`v0.3 candidate`) 宏观愿景及 `P0` 4 项协作分寸已获用户拍板定案，当前严守「必须通过 `0.1` + 基因图谱完整复现 `Phenotype-001` 方晋升正式愿景」门禁**（详见 [复现盲测审计](evidence/2026-12-18-genome-phenotype001-repro-test.md) 与 [演化计划](wiki/chief-of-staff-evolution.md)）。
+> **当前基线（2026-12-29）**：分支 `main` / `1.0.2`，最新主干提交 `84d96ba`（在 `a877bb2` 之上已合入登机牌 Wallet 扫码布局 `7e1a002`、流式会话归档压缩与节点存储管家 `0060124`、原生 Grok CLI 适配与探测超时容错 `a0d60e7`/`84d96ba`；此前已合入 `WP-J1`～`WP-J6`、`WP-E1`、`BOB-D-017`～`023`、`WP-U1` 离线候选、Phase 1–4 复验能力与 `BP6` 审计）。
+> **当前唯一近期产品开发主线（`BOB-D-025`）**：回归“先把第一个用户的真实日常服务好”，正式确立 **`WP-P1`（个人信息获得、检索与使用，继承 `WP-U1` 既有实现与验收记录）**，**延后外部用户招募与 4 周商业化对照试验（§2.7 Phase 3）**；已有线上维护、安全修复与独立专业工具（`bob-pilot` / `ai-forum` / `bob-bot` 原型与网关）按各自边界推进，不另建第二套个人助理主脑。**`BOB-D-024` 与 [GENOME.md](GENOME.md) (`v0.3 candidate`) 仍严守「必须通过 `0.1` + 基因图谱完整复现 `Phenotype-001` 方晋升 `accepted`」门禁**（详见 [复现盲测审计](evidence/2026-12-18-genome-phenotype001-repro-test.md) 与 [演化计划](wiki/chief-of-staff-evolution.md)）。
 > 2026-10-31 至 2026-11-17 逐日历史流水、发布哈希与回退细节已完整归档至 [历史阶段归档（2026-10-31～2026-11-17）](evidence/2026-11-17-historical-stage-archive-oct31-nov15.md) 与 [2026-10-29 历史归档](evidence/2026-10-29-historical-stage-log.md)。
 
 ---
@@ -90,11 +91,29 @@
 | **Phase 1b · 多源链接自动速筛** | `crates/bob-node/src/link_triage.rs`（`app_link_triage` 锁外 I/O）：支持 YouTube oEmbed + 时长、微信公众号防抓降级（诚实报 `blocked` 不编造）、GitHub 与通用网页正文抽取 + Flash LLM 增强，自动落盘并展示 Quick Triage 要点 | `link_triage::tests` 全绿 | 真实公网微信文章与 YouTube 链接联调复测 |
 | **Phase 1c · 统一决策卡闭环** | `crates/bob-runtime/src/agy_index_probe.py` 补齐 Codex `item/tool/requestUserInput` 捕获、新建会话首轮放行、`answers` 与 `custom:` 自由补充回传；`DshSessions.vue` 悬浮卡展示完整选项、推荐项标亮与自由补充输入框 | `test_codex_user_input.py` 全绿 + `py_compile` 通过 | 真实 Codex 会话触发 `requestUserInput` 联动推送复测 |
 | **Phase 2 · 版本验收契约 + HTML 返修复验台** | `d50184f` / `eee2d9f` 修通单稿防造假 V1/V2、看旧稿禁批及 `409 STALE_VERSION_MISMATCH` / `published: false` 回执；新增 `crates/bob-node/src/html_review_guard.rs`（5 类边界场景检查 + 可导出 JSON/Markdown 规则库，默认仅当前任务生效）与 `HtmlDeliveryReviewPanel.vue`（沙箱双栏预览 + 4 组一键示例 + 3 套脱敏空白规则模板 + 自定义上传） | `html_review_guard::tests` + `artifact-review-contract.test.mjs` + `bob_node_rpc_and_client_v1_end_to_end_closed_loop` + `ia-and-orphan-gate` 全绿；VPS2 线上实测 `LIVE_HTML_VERIFY` 通过 | 进入 **Phase 3** 外部实人验证 |
-| **Phase 3 · 同数据 A/B 基准工具与 4 周试用套件** | 新增可复现基准脚本 `scripts/html-review-ab-benchmark.py`、4 周外部对照试验手册与 60 秒实录分镜 `docs/wiki/phase3-ab-trial-playbook.md`；导出可供竞品读取的等量规则包 `docs/evidence/ab-trial-kit/`（`exported_rules.json` / `.md` / `blank_template.md`） | VPS2 线上实跑 `5/5` 场景全绿（[2026-12-27 机器基线](evidence/2026-12-27-phase3-ab-baseline.json)，严格区分机器基线与外部实人数据） | 人工录屏 60 秒真实演示、招募 5–10 名对客开发者完成 4 周真实配对试验并按改判条件决策 |
+| **Phase 3 · 同数据 A/B 基准工具与 4 周试用套件** | 新增可复现基准脚本 `scripts/html-review-ab-benchmark.py`、4 周外部对照试验手册与 60 秒实录分镜 `docs/wiki/phase3-ab-trial-playbook.md`；导出可供竞品读取的等量规则包 `docs/evidence/ab-trial-kit/`（`exported_rules.json` / `.md` / `blank_template.md`） | VPS2 线上实跑 `5/5` 场景全绿（[2026-12-27 机器基线](evidence/2026-12-27-phase3-ab-baseline.json)，严格区分机器基线与外部实人数据） | **已按 `BOB-D-025` 延后**：保留代码与基准套件，暂缓 5–10 人外部招募与 4 周对照试验，优先推进 `WP-P1` 本人日常验证 |
 | **Phase 4 · `BP6` 开源审计、隐私透明与零门槛部署** | 新增 `scripts/bp6-open-source-audit.py` 并落盘 [BP6 审计报告](evidence/2026-12-27-bp6-audit.md)（核实 0 真实密钥泄漏、`IBM Bob` 商业同名冲突并清理个人路径/占位域名）；发布 [隐私与数据流说明](wiki/privacy-and-data-flow.md)；修复原本含行号损坏的 `deploy/Dockerfile`、`deploy/docker-compose.yml` 与 `deploy/Caddyfile.example`，新增 `deploy/1panel/docker-compose.yml` 与 90 秒 Linux 安装脚本 `scripts/install-bob-node.sh`；内置 3 套脱敏通用复验模板 | 前端 9/9 单测 + `vite build` 全绿；`bp6-open-source-audit.py` 扫描完成 | 创始人拍板最终对外品牌名/副标题与根目录 `LICENSE`（建议 `Apache-2.0`），并在独立干净 Linux 机实测一键安装 |
 | **外部平台待办合流与可选插件中心（`347c5da`～`b8ba54c`）** | `crates/bob-runtime/src/external_todos.rs` + `tool_bus.rs` 打通关联外部平台（如「万象龙华」）待办合流查询与原位写回；`ScheduleView.vue` 新增搜索与来源筛选；新增 `crates/bob-node/src/plugins.rs` 可选插件中心与 `AI Forum` 一键安装开关（订阅优先 + 加密保险箱 BYOK/API 显式授权）、主对话「深度评审」弹窗及 Remote Home APK 代理放行；修复设置栏路由、重复用户卡片挂载与冗余文本输出 | VPS2 线上实测 58 条待办（日常 5 + 外部 53）核对通过、`AI Forum` 开关一键安装通过；前端单测全绿 | 如对外开放外部用户一键拉取，须将 `ai-forum` GitHub 仓库由 Private 切为 Public；APK 随下一轮发包统一覆盖 |
 | **Agent 友好安装与双兼容扫码（`367de4d`）** | `bob-node doctor --json` / `onboard --json` CLI、Web+App 双兼容 `#pair=`/`#setup=` 扫码与自动回填、`AGENT_INSTALL.md` 与 `.github/workflows/release-bob-node.yml` 预编译发布流 | `dual-qr-pairing.test.mjs` 与 X1C/VPS2 CLI 实测通过 | 干净外部 Linux 机端到端安装实测 |
 | **跨节点成果预览修复、方案 B 视觉升级与统一存储契约（`d585a6c`～`a877bb2`）** | 前后端双端安全剥离 `sandbox:` URI、补齐 `.csv`/`.tsv` 表格预览与无 `poppler` 节点原生 PDF 降级预览（同步升级 VPS3 `bob-node-access` 至 `d585a6c`）；`gdrive_relay.rs` 对 `.html` 启用同源隔离 `CSP: sandbox` 内联打开；全局对话与 `ActionCard` / Markdown 表格列表 / 附件条 / Google Drive 卡片升级为方案 B 线性工作台风格（统一 `54rem` 对齐、不换行等宽 `TODO` 编号、语义 Color Code 点）；在 [ARCHITECTURE.md](ARCHITECTURE.md) 确立统一存储驱动、冷热分层与双阈值配额「打包拷走」契约 | 前端 54/54、Linux `test_native_preview.py` 18/18、`gdrive_relay` 单测全绿；VPS3 真实 PDF/CSV/PNG 与 VPS2 线上实测通过 | 后续按 `todo.md` 落地 `storage_relay`（`rclone` 适配器）与双阈值水位线流式 `.zip` 打包拷走闭环 |
+
+<a id="wp-p1"></a>
+
+### 2.8 WP-P1 · 个人信息获得、检索与使用（当前唯一近期产品开发主线 · 继承 WP-U1，BOB-D-025）
+
+> 依据 [BOB-D-025](DECISIONS.md#bob-d-025)、[PROJECT_VISION](PROJECT_VISION.md) 与 [分域统一检索架构](ARCHITECTURE.md#federated-retrieval-privacy)，本工作包继承 [WP-U1](#wp-u1) 既有独立私有文件库实现与离线验收记录，**严禁推倒 `WP-U1` 或将私有文件数据回灌通用 `kb_fts`**。按「每完成一步即可真用」的顺序逐段推进：
+
+| 工作包 | 目标与范围 | 当前状态与交付门槛 |
+| --- | --- | --- |
+| **WP-P1.0** | 愿景归并、私人秘书操守写入 `GENOME` 与主线收敛 | `[x]` **2026-12-29 已完成权威文档归并**（`PROJECT_VISION` / `GENOME` / `ARCHITECTURE` / `DEVELOPMENT_ROUTE` / `CURRENT_STAGE` / `DECISIONS` / `todo` / `LLM_WIKI`），不改写历史验收记录 |
+| **WP-P1.1** | 完成既有 `U1-D` 桌面交互冒烟与本人真实试用（商业项目报价/修订文件 + 本地设计参考图素材） | `[/]` **当前活跃第一步**：先用现有 `WP-U1` 桌面离线候选验证「收进去省事吗 / 找回来准吗 / 边界值得信任吗」，产出真实摩擦与缺口清单，不提前重造文件收件系统 |
+| **WP-P1.2** | 建立最小统一授权与联邦检索能力（坚守 `BOB-D-022` 分域存储；补齐通用库非记忆文档项目/密级过滤；优化 `assistant_memory_readers` 为 Top-K 注入登记；检索可溯源且撤权阻断调用/缓存/重试） | `[ ]` 待 `P1.1` 试用反馈汇总后开工 |
+| **WP-P1.3** | 持续委托收件与指定工作目录增量整理（授权范围内自动整理新增与版本，可回答看到了哪些、漏了哪几天） | `[ ]` 待 `P1.2` 授权过滤底座稳定后推进 |
+| **WP-P1.4** | Android 低阻力信息入口（复用 `bob-app` + 轻量原生 Kotlin 插件：系统分享直投、专属截图收藏入口、授权系统日历；严禁盲扫截屏绕过私人通信禁入） | `[ ]` 待推进 |
+| **WP-P1.5** | 模糊视觉线索检索与业务版本关联（按授权策略对设计参考图做视觉线索索引，并串联品牌条件/报价多版与确认态） | `[ ]` 待推进 |
+| **WP-P1.6** | 四类真实日常场景端到端验收（设计参考找回对比 / 品牌免租条件核对与内外隔离起草 / 行程票据与盲区诚实提示 / 跨设备 PDF 与 Excel 差异核对） | `[ ]` 待前面子包完成后实景终验 |
+
+**护栏与禁止项**：未完成 `WP-P1.1` 本人试用清单前，不启动大规模底层存储重构；私人通信（微信等）默认禁入，不得经截图、通知、剪贴板或读屏绕过；`WP-P1` 与独立隐私脱敏/线上运维重启事项严格解耦，互不捆绑执行。
 
 ---
 
