@@ -1,8 +1,9 @@
 <script setup>
-import { computed, inject, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, nextTick, onUnmounted, provide, ref, watch } from 'vue';
 import DshSessions from './DshSessions.vue';
 import {createChatScroll} from '../chat-scroll.mjs';
 import { countTodayPendingTodos } from '../assistant-home-entry.mjs';
+import { appendComparePrompt, formatElapsedTimer, sanitizeShareableMediaUrl } from '../mobile-ux-helpers.mjs';
 import MessageContent from './MessageContent.vue';
 import { TERMINAL_ROD_FRAMES } from '../thinking-process.mjs';
 import JarvisOrb from './JarvisOrb.vue';
@@ -11,6 +12,7 @@ import JarvisWidgetGrid from './JarvisWidgetGrid.vue';
 import FeatureTrialBanner from './FeatureTrialBanner.vue';
 import VirtualBrowserModal from './VirtualBrowserModal.vue';
 import AiForumReviewModal from './AiForumReviewModal.vue';
+import MediaLightboxModal from './MediaLightboxModal.vue';
 
 function isStaleWaitingConfirmation(message) {
   return message?.role === 'assistant' && String(message?.content || '').trim() === '[Waiting for confirmation]';
@@ -65,8 +67,11 @@ const {
   quickSwitcherModels,
   activeMainRole,
   selectRoleModel,
+  isModelStarred,
+  toggleModelStar,
   quickSwitcherProvider,
   quickSwitcherHiddenMatches,
+  startCreateConversation,
   input,
   draft,
   updateDraft,
@@ -140,6 +145,37 @@ function handleAiForumBringBack(summaryText) {
   focusComposer?.();
 }
 
+const mediaLightboxOpen = ref(false);
+const mediaLightboxItems = ref([]);
+const mediaLightboxIndex = ref(0);
+const mediaLightboxCompareHandler = ref(null);
+function openMediaLightbox(items, idx = 0, options = {}) {
+  if (!Array.isArray(items) || !items.length) return;
+  mediaLightboxItems.value = items;
+  mediaLightboxIndex.value = Number(idx) || 0;
+  mediaLightboxCompareHandler.value = typeof options?.onCompare === 'function' ? options.onCompare : null;
+  mediaLightboxOpen.value = true;
+}
+function handleLightboxCompare({ item, index }) {
+  const safeRef = sanitizeShareableMediaUrl(item?.shareUrl);
+  const label = item?.title || `#${index + 1}`;
+  const refSuffix = safeRef ? ` (${safeRef})` : ` (#${index + 1})`;
+  const prompt = t('mediaLightboxComparePrompt', { title: `${label}${refSuffix}` });
+  if (typeof mediaLightboxCompareHandler.value === 'function') {
+    mediaLightboxCompareHandler.value(prompt);
+    return;
+  }
+  const nextText = appendComparePrompt(draft?.value || '', prompt);
+  if (typeof updateDraft === 'function') {
+    updateDraft({ target: { value: nextText } });
+  } else if (typeof setComposerDraft === 'function') {
+    setComposerDraft(nextText);
+  }
+  focusComposer?.();
+  void nextTick(() => input?.value?.focus?.());
+}
+provide('openMediaLightbox', openMediaLightbox);
+
 const emptyHome = computed(() => !loading.value && !messages.value.length && !jarvisHome?.widgetSheetOpen?.value);
 const emptyHeight = ref(400);
 let emptyObserver;
@@ -159,7 +195,12 @@ function jumpLatest(){chatScroll.bottom();}
 onUnmounted(()=>chatScroll.dispose());
 const rodIdx = ref(0);
 let rodTimer = null;
+const elapsedBusySec = ref(0);
+let turnStartedAtMs = 0;
+let elapsedTimer = null;
 const isBusy = computed(() => Boolean(loading.value || dispatchPending.value || saving.value || activeExecution.value));
+const isTurnRunning = computed(() => Boolean(dispatchPending.value || saving.value || isMainTurnBusy.value));
+const formattedElapsed = computed(() => formatElapsedTimer(elapsedBusySec.value));
 const rodFrame = computed(() => `\u2060${TERMINAL_ROD_FRAMES[rodIdx.value % TERMINAL_ROD_FRAMES.length]}\u2060`);
 const stripDots = s => String(s ?? '').replace(/\s*(?:…|\.{2,})\s*$/, '');
 const streamingMsgId = ref(null);
@@ -185,7 +226,27 @@ watch(isBusy, val => {
     rodTimer = null;
   }
 }, { immediate: true });
-onUnmounted(() => { if (rodTimer) clearInterval(rodTimer); });
+watch([isTurnRunning, sessionId], ([running], [prevRunning, prevSid] = []) => {
+  if (typeof setInterval !== 'function') return;
+  const sessionChanged = prevSid !== undefined && prevSid !== sessionId.value;
+  if (running && (!elapsedTimer || sessionChanged || !prevRunning)) {
+    if (elapsedTimer) clearInterval(elapsedTimer);
+    turnStartedAtMs = Date.now();
+    elapsedBusySec.value = 0;
+    elapsedTimer = setInterval(() => {
+      elapsedBusySec.value = Math.max(0, Math.floor((Date.now() - turnStartedAtMs) / 1000));
+    }, 1000);
+  } else if (!running && elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+    turnStartedAtMs = 0;
+    elapsedBusySec.value = 0;
+  }
+}, { immediate: true });
+onUnmounted(() => {
+  if (rodTimer) clearInterval(rodTimer);
+  if (elapsedTimer) clearInterval(elapsedTimer);
+});
 
 const jarvisOrbMood = computed(() => {
   const mood = jarvisHome?.orbMood?.value || 'idle';
@@ -388,6 +449,9 @@ watch(queuedMessages, list => {
             <button type="button" class="ux1-starter-chip" @click="switchPrimaryDrawer?.('inbox')">
               {{ t('ux1ChipTriageInbox') }}
             </button>
+            <button type="button" class="ux1-starter-chip" @click="startCreateConversation?.(null)">
+              {{ t('ux1ChipNewProjectSession') }}
+            </button>
           </div>
           <JarvisWidgetGrid v-if="jarvisHome?.widgetSheetOpen?.value" />
         </div>
@@ -420,7 +484,7 @@ watch(queuedMessages, list => {
                 : t('waitingForConfirmationExpired')
             }}
           </div>
-          <MessageContent v-else :content="message.content" :plain="message.role === 'user'" :stream="message.role === 'assistant' && msgIdx === messages.length - 1 && message.id === streamingMsgId" />
+          <MessageContent v-else :content="message.content" :plain="message.role === 'user'" :stream="message.role === 'assistant' && msgIdx === messages.length - 1 && message.id === streamingMsgId" :live-streaming="Boolean(isTurnRunning && message.role === 'assistant' && msgIdx === messages.length - 1)" />
           <div v-if="jarvisHome?.cardsForMessage(message)?.length" class="message-action-cards">
             <ActionCard
               v-for="c in jarvisHome.cardsForMessage(message)"
@@ -490,7 +554,7 @@ watch(queuedMessages, list => {
           class="message assistant-message streaming-live-bubble"
         >
           <span class="message-state">{{ t('assistantReply') }}</span>
-          <MessageContent :content="jarvisHome.streamingReplyText.value" :stream="true" />
+          <MessageContent :content="jarvisHome.streamingReplyText.value" :stream="true" :live-streaming="true" />
         </article>
         <div v-if="jarvisHome?.pendingApprovals?.value?.length || jarvisHome?.reviewOrchestrationCards?.value?.length" class="pending-approvals-stream">
           <ActionCard
@@ -731,26 +795,42 @@ watch(queuedMessages, list => {
               </button>
             </div>
             <div class="quick-model-col">
-              <button
+              <div
                 v-for="mdl in quickSwitcherModels"
                 :key="mdl.id"
-                type="button"
-                class="quick-model-item"
-                :class="{
-                  selected:
-                    activeMainRole.model_id === mdl.id &&
-                    activeMainRole.provider_id === quickSwitcherProviderId,
-                }"
-                @click="selectRoleModel('main', quickSwitcherProvider, mdl)"
+                class="quick-model-row"
               >
-                <strong class="quick-model-title-row">
-                  <span>{{ mdl.name || mdl.id }}</span>
-                  <span v-if="mdl.discovered" class="model-tag-pill">{{
-                    t('discoveredModelBadge')
-                  }}</span>
-                </strong>
-                <small>{{ mdl.id }}</small>
-              </button>
+                <button
+                  type="button"
+                  class="quick-model-item"
+                  :class="{
+                    selected:
+                      activeMainRole.model_id === mdl.id &&
+                      activeMainRole.provider_id === quickSwitcherProviderId,
+                  }"
+                  @click="selectRoleModel('main', quickSwitcherProvider, mdl)"
+                >
+                  <strong class="quick-model-title-row">
+                    <span>{{ mdl.name || mdl.id }}</span>
+                    <span v-if="mdl.discovered" class="model-tag-pill">{{
+                      t('discoveredModelBadge')
+                    }}</span>
+                  </strong>
+                  <small>{{ mdl.id }}</small>
+                </button>
+                <button
+                  type="button"
+                  class="model-star-btn"
+                  :class="{ starred: isModelStarred?.(quickSwitcherProviderId, mdl.id) }"
+                  :aria-label="t(isModelStarred?.(quickSwitcherProviderId, mdl.id) ? 'unstarModelBtn' : 'starModelBtn')"
+                  :title="t(isModelStarred?.(quickSwitcherProviderId, mdl.id) ? 'unstarModelBtn' : 'starModelBtn')"
+                  @click.stop="toggleModelStar?.(quickSwitcherProviderId, mdl.id)"
+                >
+                  <svg viewBox="0 0 24 24" width="14" height="14" :fill="isModelStarred?.(quickSwitcherProviderId, mdl.id) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                  </svg>
+                </button>
+              </div>
               <template v-if="quickSwitcherHiddenMatches.length">
                 <div class="catalog-matches-label">{{ t('catalogHiddenMatchesLabel') }}</div>
                 <button
@@ -928,13 +1008,25 @@ watch(queuedMessages, list => {
 
           <p class="composer-queue-disclaimer">{{ t('chatQueueSteerDisclaimer') }}</p>
         </div>
+        <div
+          v-if="isTurnRunning"
+          class="composer-live-timer-bar"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="live-timer-dot" aria-hidden="true"></span>
+          <span class="live-timer-label">
+            {{ stripDots(t(dispatchPending ? 'requestingExecution' : saving ? 'saving' : 'agentLiveThinking')) }}
+          </span>
+          <span class="live-timer-clock">{{ formattedElapsed }}</span>
+        </div>
         <label class="visually-hidden" for="message-input">{{ t('message') }}</label>
         <textarea
           id="message-input"
           ref="input"
           :value="draft"
           :disabled="!sessionId"
-          :placeholder="t('placeholder')"
+          :placeholder="t(isMainTurnBusy ? 'composerBusyPlaceholder' : 'placeholder')"
           rows="2"
           @input="updateDraft"
           @focus="focusComposer"
@@ -1050,6 +1142,13 @@ watch(queuedMessages, list => {
         </div>
       </form>
     </main>
+    <MediaLightboxModal
+      :open="mediaLightboxOpen"
+      :items="mediaLightboxItems"
+      :initial-index="mediaLightboxIndex"
+      @close="mediaLightboxOpen = false"
+      @compare="handleLightboxCompare"
+    />
     <VirtualBrowserModal />
     <AiForumReviewModal
       :open="aiForumModalOpen"

@@ -9,6 +9,7 @@ import {
 } from '../todo-archive.mjs';
 import { calendarEntries, entryDay } from '../todo-calendar.mjs';
 import { calendarPatch, timedDayLayout } from '../calendar-gesture.mjs';
+import { computeQuickSchedulePatch } from '../mobile-ux-helpers.mjs';
 import TicketWalletPanel from '../components/TicketWalletPanel.vue';
 
 const props = defineProps({
@@ -68,7 +69,19 @@ watch(activeSubtab, next => {
 const todoSearchQuery = ref('');
 const todoSourceFilter = ref('__all__'); // '__all__' | '__personal__' | 'ext:<label>'
 const showCreateForm = ref(false);
+const mobileEditorMoreOpen = ref(false);
 const editor = ref(null), editingItem = ref(null), saving = ref(false), saveError = ref('');
+
+function applyQuickScheduleDate(mode) {
+  const patch = computeQuickSchedulePatch({
+    kind: draft.kind,
+    preset: mode,
+    dueDate: draft.dueDate,
+    deadline: draft.deadline,
+    now: new Date(),
+  });
+  Object.assign(draft, patch);
+}
 let returnFocus = null;
 const timelineViewMode = ref('grid'); // 'grid' | 'list'
 const weekOffset = ref(0);
@@ -356,6 +369,7 @@ function changePrecision(boundary) {
 async function openEditor(item = null, date = '') {
   item = item?.original || item;
   editingItem.value = item; saveError.value = '';
+  mobileEditorMoreOpen.value = false;
   returnFocus = document.activeElement;
   const asLocal = ms => ms ? new Date(Number(ms) - new Date(Number(ms)).getTimezoneOffset()*60000).toISOString().slice(0,16) : '';
   Object.assign(draft, {title:item?.title || '',kind:item?.kind || (activeSubtab.value === 'todo' ? 'todo':'event'),projectId:item?.project_id || '',dueDate:item ? (item.timing?.start_date || asLocal(item.start_at)) : date,deadline:item?.timing?.due_date || asLocal(item?.end_at),startDateOnly:!!item?.timing?.start_date,dueDateOnly:!!item?.timing?.due_date,notes:item?.notes || ''});
@@ -376,6 +390,18 @@ function getProjectName(projectId) {
   return found ? found.title : projectId;
 }
 
+watch(
+  () => draft.kind,
+  nextKind => {
+    if (nextKind === 'event') {
+      draft.startDateOnly = false;
+      draft.dueDateOnly = false;
+      if (draft.dueDate && draft.dueDate.length === 10) draft.dueDate = `${draft.dueDate}T09:00`;
+      if (draft.deadline && draft.deadline.length === 10) draft.deadline = '';
+    }
+  },
+);
+
 function switchSubtab(tab) {
   activeSubtab.value = tab;
   if (tab === 'timeline') draft.kind = 'event';
@@ -386,8 +412,16 @@ async function submitNewSchedule() {
   if (saving.value || !draft.title.trim()) return;
   const startAt = draft.dueDate && !(draft.kind==='todo' && draft.startDateOnly) ? Date.parse(draft.dueDate) : null;
   const endAt = draft.deadline && !draft.dueDateOnly ? Date.parse(draft.deadline) : null;
+  const invalidDateOnlyRange =
+    draft.kind === 'todo' &&
+    draft.startDateOnly &&
+    draft.dueDateOnly &&
+    Boolean(draft.dueDate) &&
+    Boolean(draft.deadline) &&
+    draft.deadline < draft.dueDate;
   if ((startAt !== null && !Number.isFinite(startAt)) || (endAt !== null && !Number.isFinite(endAt))
-      || (draft.kind === 'event' && startAt === null) || (startAt !== null && endAt !== null && endAt < startAt)) {
+      || (draft.kind === 'event' && startAt === null) || (startAt !== null && endAt !== null && endAt < startAt)
+      || invalidDateOnlyRange) {
     saveError.value = t('scheduleInvalidDates'); return;
   }
   saving.value = true; saveError.value = '';
@@ -688,6 +722,7 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
         class="quick-schedule-form hub-card"
         @submit.prevent="submitNewSchedule"
       >
+        <div class="mobile-sheet-handle" aria-hidden="true"></div>
         <header class="schedule-editor-header">
           <h3 id="schedule-editor-title">{{ t(editingItem ? 'scheduleEditTitle' : 'scheduleToggleNewBtn') }}</h3>
           <div class="schedule-editor-header-actions">
@@ -708,6 +743,28 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
               autofocus
               required
             />
+            <div class="schedule-quick-date-row">
+              <button type="button" class="schedule-quick-pill" @click="applyQuickScheduleDate('today')">{{ t('todoDateToday') }}</button>
+              <button type="button" class="schedule-quick-pill" @click="applyQuickScheduleDate('tomorrow')">{{ t('todoDateTomorrow') }}</button>
+              <button type="button" class="schedule-quick-pill" @click="applyQuickScheduleDate('week')">{{ t('scheduleQuickThisWeek') }}</button>
+              <button v-if="draft.kind === 'todo'" type="button" class="schedule-quick-pill" @click="applyQuickScheduleDate('none')">{{ t('scheduleQuickNoDate') }}</button>
+            </div>
+            <div v-if="draft.kind === 'event'" class="schedule-editor-time-group">
+              <div class="schedule-time-label-row">
+                <span class="schedule-field-label">{{ t('scheduleDueLabel') }}</span>
+              </div>
+              <input v-model="draft.dueDate" type="datetime-local" class="schedule-date-input" required :aria-label="t('scheduleDueLabel')" />
+            </div>
+            <button
+              v-if="compactCalendar && !editingItem"
+              type="button"
+              class="schedule-more-fields-toggle"
+              :aria-expanded="mobileEditorMoreOpen"
+              @click="mobileEditorMoreOpen = !mobileEditorMoreOpen"
+            >
+              <span>{{ t(mobileEditorMoreOpen ? 'scheduleHideMoreOptions' : 'scheduleShowMoreOptions') }}</span>
+            </button>
+            <div v-show="!compactCalendar || !!editingItem || mobileEditorMoreOpen" class="schedule-secondary-fields">
             <div class="schedule-editor-two-col">
               <CustomSelect
                 v-model="draft.kind"
@@ -722,15 +779,15 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
                 class="schedule-project-select"
               />
             </div>
-            <div class="schedule-editor-time-group">
+            <div v-if="draft.kind === 'todo'" class="schedule-editor-time-group">
               <div class="schedule-time-label-row">
-                <span class="schedule-field-label">{{ t(draft.kind === 'todo' ? 'todoStartOptional' : 'scheduleDueLabel') }}</span>
-                <label v-if="draft.kind === 'todo'" class="schedule-inline-check">
+                <span class="schedule-field-label">{{ t('todoStartOptional') }}</span>
+                <label class="schedule-inline-check">
                   <input type="checkbox" v-model="draft.startDateOnly" @change="changePrecision('start')" />
                   <span>{{ t('todoStartDateOnly') }}</span>
                 </label>
               </div>
-              <input v-model="draft.dueDate" :type="draft.kind === 'todo' && draft.startDateOnly ? 'date' : 'datetime-local'" class="schedule-date-input" :required="draft.kind === 'event'" :aria-label="t(draft.kind === 'todo' ? 'todoStartOptional' : 'scheduleDueLabel')" />
+              <input v-model="draft.dueDate" :type="draft.startDateOnly ? 'date' : 'datetime-local'" class="schedule-date-input" :aria-label="t('todoStartOptional')" />
             </div>
             <div class="schedule-editor-time-group">
               <div class="schedule-time-label-row">
@@ -749,6 +806,7 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
               :placeholder="t('scheduleNotesPlaceholder')"
               :aria-label="t('scheduleNotesPlaceholder')"
             ></textarea>
+            </div>
             <button
               type="submit"
               class="primary-action-btn schedule-editor-submit"
@@ -1260,6 +1318,18 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
         </section>
       </template>
     </div>
+    <button
+      v-if="activeSubtab !== 'cron'"
+      type="button"
+      class="mobile-view-fab"
+      :aria-label="t('scheduleToggleNewBtn')"
+      :title="t('scheduleToggleNewBtn')"
+      @click="mobileEditorMoreOpen = false; openEditor()"
+    >
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <path d="M12 5v14M5 12h14" />
+      </svg>
+    </button>
   </section>
 </template>
 

@@ -2,6 +2,7 @@
 import CaptureImage from '../components/CaptureImage.vue';
 import TicketWalletPanel from '../components/TicketWalletPanel.vue';
 import InboxView from './InboxView.vue';
+import { filterKnowledgeNotesByFacet } from '../mobile-ux-helpers.mjs';
 import { computed, inject, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
@@ -50,6 +51,7 @@ const inboxUnsortedCount = computed(() => shell?.inbox?.unsortedCount?.value ?? 
 const triageBannerOpen = ref(false);
 const activeSubtab = ref('notes'); // 'notes' | 'tickets' | 'memories' | 'decisions'
 const searchQuery = ref('');
+const noteFacet = ref('all'); // 'all' | 'visual' | 'quote'
 const selectedNoteId = ref(null);
 const mobileEditorOpen = ref(false);
 const showCaptureForm = ref(false);
@@ -96,7 +98,7 @@ const ticketNotesCount = computed(() =>
 
 const filteredNotes = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
-  const list = regularNotes.value;
+  const list = filterKnowledgeNotesByFacet(regularNotes.value, noteFacet.value);
   if (!q) return list;
   return list.filter(n => {
     const inTitle = (n.title || '').toLowerCase().includes(q);
@@ -134,6 +136,7 @@ function selectNote(note) {
 }
 
 function startNewNote() {
+  triageBannerOpen.value = false;
   const id = `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   selectedNoteId.value = id;
   noteEditor.id = id;
@@ -152,12 +155,20 @@ function submitNote() {
     .split(',')
     .map(s => s.trim())
     .filter(Boolean);
-  emit('save-note', {
-    id,
-    title,
-    body: noteEditor.body,
-    tags,
-  });
+  const candidate = { id, title, body: noteEditor.body, tags };
+  if (noteFacet.value !== 'all' && filterKnowledgeNotesByFacet([candidate], noteFacet.value).length === 0) {
+    noteFacet.value = 'all';
+  }
+  const activeQuery = searchQuery.value.trim().toLowerCase();
+  if (
+    activeQuery &&
+    !title.toLowerCase().includes(activeQuery) &&
+    !String(noteEditor.body || '').toLowerCase().includes(activeQuery) &&
+    !tags.some(tag => tag.toLowerCase().includes(activeQuery))
+  ) {
+    searchQuery.value = '';
+  }
+  emit('save-note', candidate);
   mobileEditorOpen.value = false;
 }
 
@@ -308,6 +319,41 @@ function submitDecision() {
             class="knowledge-search-input"
             :placeholder="t('knowledgeSearchPlaceholder')"
           />
+          <div class="knowledge-facet-bar" role="group" :aria-label="t('knowledgeFacetAria')">
+            <button
+              type="button"
+              class="knowledge-facet-chip"
+              :class="{ active: noteFacet === 'all' && !triageBannerOpen }"
+              @click="noteFacet = 'all'; triageBannerOpen = false"
+            >
+              {{ t('filterAllOption') }}
+            </button>
+            <button
+              v-if="inboxUnsortedCount > 0"
+              type="button"
+              class="knowledge-facet-chip tone-warn"
+              :class="{ active: triageBannerOpen }"
+              @click="triageBannerOpen = !triageBannerOpen; if (triageBannerOpen) noteFacet = 'all'"
+            >
+              {{ t('knowledgeFacetUnsorted', { count: inboxUnsortedCount }) }}
+            </button>
+            <button
+              type="button"
+              class="knowledge-facet-chip"
+              :class="{ active: noteFacet === 'visual' && !triageBannerOpen }"
+              @click="triageBannerOpen = false; noteFacet = noteFacet === 'visual' ? 'all' : 'visual'"
+            >
+              {{ t('knowledgeFacetVisual') }}
+            </button>
+            <button
+              type="button"
+              class="knowledge-facet-chip"
+              :class="{ active: noteFacet === 'quote' && !triageBannerOpen }"
+              @click="triageBannerOpen = false; noteFacet = noteFacet === 'quote' ? 'all' : 'quote'"
+            >
+              {{ t('knowledgeFacetQuote') }}
+            </button>
+          </div>
         </div>
 
         <div class="knowledge-split-pane" :class="{ 'mobile-editor-active': mobileEditorOpen }">
@@ -532,5 +578,17 @@ function submitDecision() {
         </div>
       </template>
     </div>
+    <button
+      v-if="(activeSubtab === 'notes' && !mobileEditorOpen) || activeSubtab === 'decisions'"
+      type="button"
+      class="mobile-view-fab"
+      :aria-label="t(activeSubtab === 'decisions' ? 'knowledgeToggleNewDecisionBtn' : 'knowledgeNewNoteBtn')"
+      :title="t(activeSubtab === 'decisions' ? 'knowledgeToggleNewDecisionBtn' : 'knowledgeNewNoteBtn')"
+      @click="activeSubtab === 'decisions' ? (showDecisionForm = !showDecisionForm) : startNewNote()"
+    >
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <path d="M12 5v14M5 12h14" />
+      </svg>
+    </button>
   </section>
 </template>

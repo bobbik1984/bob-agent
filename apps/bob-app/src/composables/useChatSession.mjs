@@ -506,6 +506,7 @@ watch(immersive, value => { try { localStorage.setItem('bob-immersive', String(v
 const immersiveActive = computed(() => immersive.value && activeDrawer.value === 'chat' && !settingsOpen.value);
 const settingsView = ref('home'); // 'home' | 'device' | 'provider'
 const settingsTab = ref('model'); // 'model' | 'connection' | 'workspace' | 'tasks' | 'appearance' | 'about'
+const settingsMobileRoot = ref(false);
 const navigationOpen = ref(false);
 const devicePanel = ref(null);
 const deviceCapabilities = ref(null);
@@ -612,6 +613,7 @@ function toggleSettingsHome() {
     navigationOpen.value = false;
     settingsView.value = 'home';
     settingsTab.value = 'model';
+    settingsMobileRoot.value = Boolean(layoutState.value.isCompact);
     settingsOpen.value = true;
     void ctx.loadModelHub();
     void ctx.loadPersonalOps();
@@ -621,6 +623,7 @@ function toggleSettingsHome() {
 async function switchSettingsTab(tab) {
   settingsTab.value = tab;
   settingsView.value = 'home';
+  settingsMobileRoot.value = false;
   if (tab === 'connection') {
     await nextTick();
     await devicePanel.value?.openDetails();
@@ -643,6 +646,7 @@ async function openDevices() {
   activeDrawer.value = 'settings';
   settingsView.value = 'home';
   settingsTab.value = 'connection';
+  settingsMobileRoot.value = false;
   settingsOpen.value = true;
   await nextTick();
   await devicePanel.value?.openDetails();
@@ -1458,8 +1462,8 @@ function applyCatalogPreferences(snap) {
   if (JSON.stringify(catalog.value) !== JSON.stringify(snap)) catalog.value = snap;
   let localMode = null;
   try { localMode = localStorage.getItem('bob-sidebar-mode'); } catch {}
-  if (localMode === 'smart') {
-    sidebarGroupMode.value = 'smart';
+  if (localMode === 'smart' || localMode === 'recent') {
+    sidebarGroupMode.value = localMode;
   } else if (snap.preferences?.sidebar_group_mode) {
     sidebarGroupMode.value = snap.preferences.sidebar_group_mode;
   }
@@ -3159,6 +3163,7 @@ const statusKeys = {
     immersiveActive,
     settingsView,
     settingsTab,
+    settingsMobileRoot,
     navigationOpen,
     devicePanel,
     deviceCapabilities,

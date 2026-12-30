@@ -5,6 +5,7 @@ import { getHomeModeState, HOME_MODE_REMOTE } from '../home-mode.mjs';
 import { resolveAssistantFirstStartup } from '../assistant-home-entry.mjs';
 import defaultRegistryData from '../assets/model_providers.json' with { type: 'json' };
 import mobileModelsData from '../assets/mobile_models.json' with { type: 'json' };
+import { loadStarredModels, saveStarredModels, sortModelsWithStarred, starredModelKey, toggleStarredModel } from '../mobile-ux-helpers.mjs';
 
 export function useModelHub(ctx) {
   const {
@@ -143,6 +144,17 @@ function toggleAutoRouting() {
   try { localStorage.setItem('bob-assistant-auto-routing', String(assistantAutoRouting.value)); } catch {}
 }
 
+const starredModelKeys = ref(typeof loadStarredModels === 'function' ? loadStarredModels() : []);
+const starredModelSet = computed(() => new Set(starredModelKeys.value));
+function isModelStarred(providerId, modelId) {
+  return typeof starredModelKey === 'function' && starredModelSet.value.has(starredModelKey(providerId, modelId));
+}
+function toggleModelStar(providerId, modelId) {
+  if (typeof toggleStarredModel !== 'function' || typeof saveStarredModels !== 'function') return;
+  const next = toggleStarredModel(starredModelKeys.value, providerId, modelId);
+  starredModelKeys.value = saveStarredModels(next);
+}
+
 const roleCards = computed(() => {
   const roles = modelHub.value?.state?.active_roles || {};
   return [
@@ -215,7 +227,7 @@ const currentSelectorModels = computed(() => {
   if (!prov) return [];
   const q = modelSearchQuery.value.trim().toLowerCase();
   const seen = new Set();
-  return (prov.models || []).filter(m => {
+  const filtered = (prov.models || []).filter(m => {
     if (m.visible === false) return false;
     const norm = String(m.id || '').replace(/^models\//, '');
     if (!norm || seen.has(norm)) return false;
@@ -226,6 +238,9 @@ const currentSelectorModels = computed(() => {
       (m.id && m.id.toLowerCase().includes(q))
     );
   });
+  return typeof sortModelsWithStarred === 'function'
+    ? sortModelsWithStarred(filtered, prov.id, starredModelSet.value)
+    : filtered;
 });
 
 const currentSelectorHiddenMatches = computed(() => {
@@ -255,7 +270,7 @@ const quickSwitcherModels = computed(() => {
   if (!prov) return [];
   const q = quickSwitcherSearchQuery.value.trim().toLowerCase();
   const seen = new Set();
-  return (prov.models || []).filter(m => {
+  const filtered = (prov.models || []).filter(m => {
     if (m.visible === false) return false;
     const norm = String(m.id || '').replace(/^models\//, '');
     if (!norm || seen.has(norm)) return false;
@@ -266,6 +281,9 @@ const quickSwitcherModels = computed(() => {
       (m.id && m.id.toLowerCase().includes(q))
     );
   });
+  return typeof sortModelsWithStarred === 'function'
+    ? sortModelsWithStarred(filtered, prov.id, starredModelSet.value)
+    : filtered;
 });
 
 const quickSwitcherHiddenMatches = computed(() => {
@@ -1031,6 +1049,9 @@ const prepaidUsageList = computed(() => {
     totalAvailableModelsCount,
     assistantAutoRouting,
     toggleAutoRouting,
+    starredModelKeys,
+    isModelStarred,
+    toggleModelStar,
     roleCards,
     activeMainRole,
     selectorProviders,

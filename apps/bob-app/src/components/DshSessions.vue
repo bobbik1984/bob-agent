@@ -20,6 +20,7 @@ import {createPersistentPreviewCache} from '../persistent-preview-cache.mjs';
 import {CHUNK_UPLOAD_THRESHOLD,MAX_ATTACHMENT_BYTES,bytesToBase64,prepareAttachmentBinary,uploadAttachmentChunks} from '../attachment-upload.mjs';
 import { buildHarnessEffortOptions, buildHarnessModelOptions, resolveModelLabel, resolveEffortLabel } from '../harness-models.mjs';
 import { loadQueueState, saveQueueState, loadQueuedMessages, saveQueuedMessages, enqueueQueuedMessage, insertQueuedMessageAt, prependQueuedMessages, removeQueuedMessage, takeQueuedMessage, updateQueuedMessage, buildSteerContinuationPrompt, coalesceQueuedMessages, queuePreviewText } from '../chat-queue.mjs';
+import { appendComparePrompt } from '../mobile-ux-helpers.mjs';
 const props=defineProps({nodes:{type:Array,default:()=>[]}, target:{type:Object,default:null}});
 const {t, locale}=useI18n();
 const connection=ref(''), sessions=ref([]), selected=ref(null), history=ref(null), search=ref(''), busy=ref(false), sending=ref(false), error=ref(''), notice=ref(''), draft=ref(''), pending=ref(null);
@@ -1556,6 +1557,19 @@ provide('dshPreviewGet',async(a,onUpdate)=>{
 });
 async function closePreview(){preview.value=null;await nextTick();if(reader.value){reader.value.scrollTop=previewScroll;lastTop=previewScroll;}clearTimeout(timer);timer=setTimeout(refresh,60000)}
 provide('dshOpenFile',(path,seq)=>{previewScroll=reader.value?.scrollTop||0;clearTimeout(timer);preview.value=fileAddress(path,seq)});
+const parentOpenMediaLightbox = typeof inject === 'function' ? inject('openMediaLightbox', null) : null;
+if (typeof parentOpenMediaLightbox === 'function') {
+  provide('openMediaLightbox', (items, idx = 0) => {
+    parentOpenMediaLightbox(items, idx, {
+      onCompare: prompt => {
+        draft.value = typeof appendComparePrompt === 'function'
+          ? appendComparePrompt(draft.value, prompt)
+          : (draft.value ? `${draft.value}\n${prompt}` : prompt);
+        nextTick(() => composerInput.value?.focus({ preventScroll: true }));
+      },
+    });
+  });
+}
 let generation=0, disposed=false, restoring=false, timer;
 const nodes=computed(()=>props.nodes.filter(n=>n.enabled!==false));
 const historyKey=()=>readingKey(connection.value,'history',nodes.value.find(n=>n.id===connection.value)?.baseUrl||nodes.value.find(n=>n.id===connection.value)?.url||'',selected.value?.id);
@@ -2459,8 +2473,8 @@ onUnmounted(()=>{flushPendingRemoteSteerOnUnmount();if(typeof document!=='undefi
    <button v-if="history?.has_more" class="dsh-older" :disabled="loadingOlder || busy" @click="loadOlder"><span v-if="loadingOlder" class="terminal-rod" aria-hidden="true">[{{ rodFrame }}]</span> {{ t(loadingOlder ? 'dshLoading' : 'dshLoadOlder') }}</button>
    <article v-for="(m, idx) in filteredDisplayMessages" :key="m.sequence" :data-sequence="m.sequence" :data-chat-anchor="String(m.sequence)" class="dsh-message" :class="{user:m.role==='user'}"><div class="dsh-message-meta"><small class="dsh-role"><HarnessIcon v-if="m.role!=='user'" :session="selected" class="role-harness-icon" />{{ m.role==='user'?t('dshYou'):agentLabel }}</small><time v-if="formatMessageTime(m.created_at || m.createdAt || m.timestamp)" class="dsh-time">{{ formatMessageTime(m.created_at || m.createdAt || m.timestamp) }}</time><button type="button" class="dsh-copy-btn" @click="copyMessage(m)">{{ t(copiedSeq===m.sequence?'copied':'copyMessage') }}</button></div><MessageContent :message-sequence="m.sequence" :content="m.text" :thinking-steps="m.thinkingSteps || []" :plain="m.role==='user'" :stream="m.role!=='user' && idx===displayMessages.length-1 && m.sequence===streamSeq" /></article>
    <p v-if="dshLiveState && dshLiveState.status!=='live'" class="dsh-notice" role="status">{{ t(dshLiveState.status==='connecting'?'dshLiveConnecting':'dshLiveReconnecting') }}</p>
-   <article v-for="m in dshLiveMessages" :key="'dsh-live-'+m.id" :data-chat-anchor="'live-'+m.id" class="dsh-message"><small><HarnessIcon :session="selected" class="role-harness-icon" />{{ agentLabel }}</small><MessageContent :message-sequence="m.sequence" :content="m.text" :stream="m.active" /></article>
-   <article v-for="m in nativeMessages" :key="m.id" :data-chat-anchor="m.id" class="dsh-message"><small><HarnessIcon :session="selected" class="role-harness-icon" />{{ agentLabel }}</small><MessageContent :message-sequence="m.sequence" :content="m.text" :stream="m.active" /></article>
+   <article v-for="m in dshLiveMessages" :key="'dsh-live-'+m.id" :data-chat-anchor="'live-'+m.id" class="dsh-message"><small><HarnessIcon :session="selected" class="role-harness-icon" />{{ agentLabel }}</small><MessageContent :message-sequence="m.sequence" :content="m.text" :stream="m.active" :live-streaming="Boolean(m.active)" /></article>
+   <article v-for="m in nativeMessages" :key="m.id" :data-chat-anchor="m.id" class="dsh-message"><small><HarnessIcon :session="selected" class="role-harness-icon" />{{ agentLabel }}</small><MessageContent :message-sequence="m.sequence" :content="m.text" :stream="m.active" :live-streaming="Boolean(m.active)" /></article>
    <p v-if="inSessionSearchQuery.trim() && !filteredDisplayMessages.length" class="dsh-empty-search" role="status">{{ t('dshSearchNoMatches') }}</p>
     <NativeActivity v-for="record in nativeActivities" :key="'activity-'+record.id" :activity="record.activity" :busy-permission="busyPermission" :approval-errors="approvalErrors" @decide="(permission,option)=>decidePermission(record.id,permission,option)"/>
    <div v-if="pullUpDistance > 10" class="pull-up-refresh-hint" :class="{ready: pullUpDistance >= 36}" role="status" aria-live="polite"><span class="terminal-rod" aria-hidden="true">[{{ rodFrame }}]</span><span>{{ t(pullUpDistance >= 36 ? 'releaseToRefresh' : 'pullUpToRefresh') }}</span></div>

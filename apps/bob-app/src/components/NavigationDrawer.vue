@@ -186,6 +186,20 @@ const activeConnectionId = computed(() => remoteConversation?.value?.node?.id ||
       <button
         type="button"
         class="sidebar-mode-btn"
+        :class="{ active: effectiveSidebarMode === 'recent' }"
+        :title="t('groupByRecent')"
+        :aria-label="t('groupByRecent')"
+        @click="switchSidebarMode('recent')"
+      >
+        <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <polyline points="12 7 12 12 15 14" />
+        </svg>
+        <span>{{ t('modeRecentShort') }}</span>
+      </button>
+      <button
+        type="button"
+        class="sidebar-mode-btn"
         :class="{ active: effectiveSidebarMode === 'smart' }"
         :title="t('groupBySmart')"
         :aria-label="t('groupBySmart')"
@@ -268,6 +282,18 @@ const activeConnectionId = computed(() => remoteConversation?.value?.node?.id ||
         <button type="button" class="sidebar-drawer-settings-btn" @click="navigationOpen = false; switchPrimaryDrawer('settings')">
           <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
           <span>{{ t('navSettings') }}</span>
+        </button>
+        <button
+          type="button"
+          class="sidebar-drawer-new-fab"
+          :title="t('newConversation')"
+          :aria-label="t('newConversation')"
+          @click="navigationOpen = false; startCreateConversation(null)"
+        >
+          <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+          <span>{{ t('newConversation') }}</span>
         </button>
       </div>
     </nav>

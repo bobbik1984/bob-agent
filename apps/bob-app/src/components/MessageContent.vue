@@ -10,6 +10,12 @@ import {
   summarizeProcessSteps,
   TERMINAL_ROD_FRAMES,
 } from '../thinking-process.mjs';
+import {
+  isImageMediaReference,
+  sanitizeShareableMediaUrl,
+  shouldCollapseUserMessage,
+  shouldUsePhotoStack,
+} from '../mobile-ux-helpers.mjs';
 
 export default defineComponent({
   props: {
@@ -18,11 +24,20 @@ export default defineComponent({
     messageSequence: { type: Number, default: null },
     thinkingSteps: { type: Array, default: () => [] },
     stream: { type: Boolean, default: false },
+    liveStreaming: { type: Boolean, default: false },
   },
   setup(props) {
     const { t, locale } = useI18n();
     const openFile = inject('dshOpenFile', null);
+    const openMediaLightbox = inject('openMediaLightbox', null);
     const isBrowser = typeof window !== 'undefined';
+    const userExpanded = ref(false);
+    watch(
+      () => [props.content, props.plain],
+      () => {
+        userExpanded.value = false;
+      },
+    );
 
     const visibleLen = ref(props.stream && isBrowser ? 0 : Infinity);
     const rodIdx = ref(0);
@@ -119,15 +134,18 @@ export default defineComponent({
       }
       if (!origin && isBobNodeRuntime()) origin = '';
       if (!isBobNodeRuntime() && !origin) return null;
-      const qs = `id=${encodeURIComponent(fileId)}` + (token ? `&token=${encodeURIComponent(token)}` : '');
+      const baseQs = `id=${encodeURIComponent(fileId)}`;
+      const qs = baseQs + (token ? `&token=${encodeURIComponent(token)}` : '');
       return {
         thumb: `${origin}/api/gdrive/thumb?${qs}`,
         stream: `${origin}/api/gdrive/stream?${qs}`,
         download: `${origin}/api/gdrive/stream?${qs}&download=1`,
+        authThumb: `${origin}/api/gdrive/thumb?${baseQs}`,
+        authStream: `${origin}/api/gdrive/stream?${baseQs}`,
       };
     }
 
-    function renderGdriveCard(fileId, label, fallbackHref) {
+    function renderGdriveCard(fileId, label, fallbackHref, gallery = null, isImageHint = false, streaming = false) {
       const urls = buildGdriveRelayUrls(fileId);
       if (!urls) {
         return h(
@@ -137,6 +155,28 @@ export default defineComponent({
         );
       }
       const displayTitle = label && label !== fallbackHref ? label : `Google Drive · ${fileId.slice(0, 8)}`;
+      const confirmedImage = Boolean(isImageHint || isImageMediaReference(fallbackHref, label));
+      const mediaEntry = confirmedImage
+        ? {
+            id: fileId,
+            title: displayTitle,
+            fetchThumbUrl: urls.authThumb,
+            fetchSrcUrl: urls.authStream,
+            shareUrl: sanitizeShareableMediaUrl(fallbackHref),
+          }
+        : null;
+      let entryIdx = 0;
+      if (confirmedImage && Array.isArray(gallery)) {
+        entryIdx = gallery.length;
+        gallery.push(mediaEntry);
+      }
+      const onOpenLightbox =
+        confirmedImage && !streaming && openMediaLightbox
+          ? ev => {
+              ev.preventDefault();
+              openMediaLightbox(Array.isArray(gallery) && gallery.length ? gallery : [mediaEntry], entryIdx);
+            }
+          : undefined;
       return h('span', { class: 'gdrive-media-card' }, [
         h(
           'a',
@@ -146,6 +186,7 @@ export default defineComponent({
             target: '_blank',
             rel: 'noopener noreferrer',
             title: t('gdrivePreviewOriginal'),
+            onClick: onOpenLightbox,
           },
           [
             h('img', {
@@ -173,6 +214,7 @@ export default defineComponent({
                 href: urls.stream,
                 target: '_blank',
                 rel: 'noopener noreferrer',
+                onClick: onOpenLightbox,
               },
               t('gdrivePreviewOriginal'),
             ),
@@ -189,6 +231,54 @@ export default defineComponent({
           ]),
         ]),
       ]);
+    }
+
+    function renderPhotoStackSummary(gallery) {
+      if (!shouldUsePhotoStack(gallery) || !openMediaLightbox) return null;
+      const layerCount = Math.min(3, gallery.length);
+      const layers = [];
+      for (let rev = layerCount - 1; rev >= 0; rev -= 1) {
+        layers.push(
+          h('span', { class: 'photo-stack-layer photo-stack-placeholder', 'data-layer': String(rev) }, [
+            rev === 0
+              ? h(
+                  'svg',
+                  {
+                    viewBox: '0 0 24 24',
+                    width: '18',
+                    height: '18',
+                    fill: 'none',
+                    stroke: 'currentColor',
+                    'stroke-width': '1.8',
+                    'stroke-linecap': 'round',
+                    'stroke-linejoin': 'round',
+                    'aria-hidden': 'true',
+                  },
+                  [
+                    h('rect', { x: '3', y: '5', width: '18', height: '14', rx: '2' }),
+                    h('circle', { cx: '8.5', cy: '10', r: '1.5' }),
+                    h('path', { d: 'm21 16-5-5-4 4-2-2-5 5' }),
+                  ],
+                )
+              : null,
+          ]),
+        );
+      }
+      return h(
+        'button',
+        {
+          type: 'button',
+          class: 'photo-stack-deck',
+          onClick: () => openMediaLightbox(gallery, 0),
+        },
+        [
+          h('span', { class: 'photo-stack-cards', 'aria-hidden': 'true' }, layers),
+          h('span', { class: 'photo-stack-caption' }, [
+            h('strong', t('photoStackCountLabel', { count: gallery.length })),
+            h('small', t('photoStackTapHint')),
+          ]),
+        ],
+      );
     }
 
     function nodePlainText(node) {
@@ -239,7 +329,16 @@ export default defineComponent({
         const label = node.label || node.url;
         if (node.href) {
           const gdriveId = extractGdriveFileId(node.href);
-          if (gdriveId) return renderGdriveCard(gdriveId, node.label || '', node.href);
+          if (gdriveId) {
+            return renderGdriveCard(
+              gdriveId,
+              node.label || '',
+              node.href,
+              ctx.gallery || null,
+              node.tag === 'image-reference',
+              Boolean(ctx.streaming),
+            );
+          }
           return h(
             'a',
             { href: node.href, target: '_blank', rel: 'noopener noreferrer', referrerpolicy: 'no-referrer' },
@@ -269,6 +368,7 @@ export default defineComponent({
         if (tableNode && tableNode.tag === 'table') {
           const thead = tableNode.children?.find(c => c.tag === 'thead');
           const tbody = tableNode.children?.find(c => c.tag === 'tbody');
+          const renderedThead = thead ? renderNode(thead, ctx) : null;
           const renderedTbody = tbody
             ? h(
                 'tbody',
@@ -298,7 +398,7 @@ export default defineComponent({
           return h(
             'div',
             { class: 'message-table-scroll', tabindex: 0, role: 'region', 'aria-label': t('messageTable') },
-            [h('table', null, [thead ? renderNode(thead, ctx) : null, renderedTbody].filter(Boolean))],
+            [h('table', null, [renderedThead, renderedTbody].filter(Boolean))],
           );
         }
         return h(
@@ -317,7 +417,7 @@ export default defineComponent({
       );
     }
 
-    function renderMarkdownBlocks(blocks) {
+    function renderMarkdownBlocks(blocks, gallery = null, streaming = false) {
       let sectionTone = null;
       return blocks.map(block => {
         const isBoldSectionLine =
@@ -331,13 +431,13 @@ export default defineComponent({
           if (/^h[1-6]$/.test(block.tag) || detected) {
             sectionTone = detected;
           }
-          const renderedChildren = (block.children || []).map(c => renderNode(c, { sectionTone }));
+          const renderedChildren = (block.children || []).map(c => renderNode(c, { sectionTone, gallery, streaming }));
           if (detected) {
             return h(block.tag, null, [h('span', { class: `md-tone-dot tone-${detected}`, 'aria-hidden': 'true' }), ...renderedChildren]);
           }
           return h(block.tag, null, renderedChildren);
         }
-        return renderNode(block, { sectionTone });
+        return renderNode(block, { sectionTone, gallery, streaming });
       });
     }
 
@@ -414,8 +514,27 @@ export default defineComponent({
 
     return () => {
       if (props.plain) {
-        return h('div', { class: 'message-body' }, props.content);
+        if (!shouldCollapseUserMessage(props.content)) {
+          return h('div', { class: 'message-body' }, props.content);
+        }
+        return h('div', { class: 'message-body user-collapsible-body' }, [
+          h('div', { class: userExpanded.value ? 'user-msg-expanded' : 'user-msg-clamped' }, props.content),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'user-msg-expand-btn',
+              'aria-expanded': userExpanded.value,
+              onClick: () => {
+                userExpanded.value = !userExpanded.value;
+              },
+            },
+            t(userExpanded.value ? 'collapseMessageBtn' : 'expandMessageBtn'),
+          ),
+        ]);
       }
+
+      const messageGallery = [];
 
       const segments = parseMessageSegments(props.content, props.thinkingSteps);
       const textSegments = segments.filter(s => s.kind === 'text');
@@ -426,6 +545,7 @@ export default defineComponent({
       const hasAnyText = textSegments.length > 0;
       const activelyStreaming =
         isBrowser && props.stream && Number.isFinite(visibleLen.value) && visibleLen.value < totalBodyLen;
+      const suppressLightbox = Boolean(activelyStreaming || props.liveStreaming);
 
       const children = [];
 
@@ -477,7 +597,7 @@ export default defineComponent({
             const shown =
               activelyStreaming && rem < seg.text.length ? seg.text.slice(0, Math.max(1, rem)) : seg.text;
             rem -= seg.text.length + 2;
-            const mdNodes = renderMarkdownBlocks(parseMessageMarkdown(shown));
+            const mdNodes = renderMarkdownBlocks(parseMessageMarkdown(shown), messageGallery, suppressLightbox);
             if (activelyStreaming && !cursorPlaced && rem <= 0) {
               mdNodes.push(h('span', { class: 'streaming-cursor', 'aria-hidden': 'true' }, '▋'));
               cursorPlaced = true;
@@ -498,7 +618,7 @@ export default defineComponent({
             const shown =
               activelyStreaming && rem < seg.text.length ? seg.text.slice(0, Math.max(1, rem)) : seg.text;
             rem -= seg.text.length + 2;
-            const mdNodes = renderMarkdownBlocks(parseMessageMarkdown(shown));
+            const mdNodes = renderMarkdownBlocks(parseMessageMarkdown(shown), messageGallery, suppressLightbox);
             if (activelyStreaming && !cursorPlaced && rem <= 0) {
               mdNodes.push(h('span', { class: 'streaming-cursor', 'aria-hidden': 'true' }, '▋'));
               cursorPlaced = true;
@@ -507,6 +627,9 @@ export default defineComponent({
           }
         }
       }
+
+      const stackDeck = !suppressLightbox ? renderPhotoStackSummary(messageGallery) : null;
+      if (stackDeck) children.push(stackDeck);
 
       return h('div', { class: 'message-body message-markdown' }, children);
     };

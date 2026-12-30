@@ -1,0 +1,232 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parse, compileScript, compileTemplate } from 'vue/compiler-sfc';
+import {
+  STARRED_MODELS_STORAGE_KEY,
+  appendComparePrompt,
+  computeQuickSchedulePatch,
+  filterKnowledgeNotesByFacet,
+  formatElapsedTimer,
+  isImageMediaReference,
+  loadStarredModels,
+  sanitizeShareableMediaUrl,
+  saveStarredModels,
+  shouldCollapseUserMessage,
+  shouldUsePhotoStack,
+  sortModelsWithStarred,
+  starredModelKey,
+  toggleStarredModel,
+} from '../src/mobile-ux-helpers.mjs';
+import { projectDirectorySnapshot } from '../src/conversation-directory.mjs';
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: k => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: k => { map.delete(k); },
+  };
+}
+
+test('shouldCollapseUserMessage collapses long or multi-line user bubbles cleanly', () => {
+  assert.equal(shouldCollapseUserMessage(''), false);
+  assert.equal(shouldCollapseUserMessage('短消息'), false);
+  assert.equal(shouldCollapseUserMessage('1\n2\n3\n4'), false);
+  assert.equal(shouldCollapseUserMessage('1\n2\n3\n4\n5'), true);
+  assert.equal(shouldCollapseUserMessage('a'.repeat(261)), true);
+});
+
+test('formatElapsedTimer formats seconds as m:ss safely', () => {
+  assert.equal(formatElapsedTimer(0), '0:00');
+  assert.equal(formatElapsedTimer(-5), '0:00');
+  assert.equal(formatElapsedTimer(9), '0:09');
+  assert.equal(formatElapsedTimer(75), '1:15');
+});
+
+test('P0-01: sanitizeShareableMediaUrl blocks relay URLs and session tokens from clipboard copy', () => {
+  assert.equal(
+    sanitizeShareableMediaUrl('https://bob-online.example/api/gdrive/stream?id=abc&token=SECRET123'),
+    '',
+  );
+  assert.equal(
+    sanitizeShareableMediaUrl('https://bob-online.example/api/gdrive/stream?id=abc'),
+    '',
+  );
+  assert.equal(
+    sanitizeShareableMediaUrl('https://example.com/photo.png?token=xyz'),
+    '',
+  );
+  assert.equal(sanitizeShareableMediaUrl('javascript:alert(1)'), '');
+  assert.equal(
+    sanitizeShareableMediaUrl('https://drive.google.com/file/d/1AbCdEf/view'),
+    'https://drive.google.com/file/d/1AbCdEf/view',
+  );
+
+  const lightboxSrc = readFileSync(new URL('../src/components/MediaLightboxModal.vue', import.meta.url), 'utf8');
+  assert.equal(lightboxSrc.includes('openUrl'), false, 'Lightbox must never bind authenticated relay openUrl to anchors or clipboard');
+  assert.equal(lightboxSrc.includes('currentItem.src'), false, 'Lightbox must never bind raw token-bearing src directly to img');
+  assert.equal(lightboxSrc.includes('item.thumb'), false, 'Lightbox must never bind raw token-bearing thumb directly to img');
+  assert.ok(lightboxSrc.includes('Authorization: `Bearer ${token}`'), 'Lightbox fetches protected media with Bearer auth into revocable Blob URLs');
+  assert.ok(lightboxSrc.includes('revokeObjectURL'), 'Lightbox must revoke Blob URLs on close/unmount');
+  assert.ok(lightboxSrc.includes('loadActiveFullImage'), 'Lightbox must load full-resolution images on demand per active index');
+  assert.ok(lightboxSrc.includes('fullErrorMap'), 'Lightbox must track fetch failures per occurrence key');
+  assert.ok(lightboxSrc.includes('safeShareUrl.value'));
+
+  const msgContentSrc = readFileSync(new URL('../src/components/MessageContent.vue', import.meta.url), 'utf8');
+  const stackFn = msgContentSrc.slice(msgContentSrc.indexOf('function renderPhotoStackSummary'));
+  assert.equal(stackFn.slice(0, 1200).includes('item.thumb'), false, 'Photo stack must never bind token-bearing item.thumb');
+  const dshSrc = readFileSync(new URL('../src/components/DshSessions.vue', import.meta.url), 'utf8');
+  assert.ok(dshSrc.includes(':live-streaming="Boolean(m.active)"'), 'Remote live messages must propagate liveStreaming');
+});
+
+test('P1-03 & P2-04: computeQuickSchedulePatch shifts event intervals cleanly and keeps "week" in current week', () => {
+  const wed = new Date(2026, 11, 30, 10, 0, 0, 0); // Wed Dec 30, 2026
+  const shifted = computeQuickSchedulePatch({
+    kind: 'event',
+    preset: 'tomorrow',
+    dueDate: '2026-12-30T16:00',
+    deadline: '2026-12-30T17:30',
+    now: wed,
+  });
+  assert.equal(shifted.dueDate, '2026-12-31T16:00');
+  assert.equal(shifted.deadline, '2026-12-31T17:30');
+  assert.equal(shifted.startDateOnly, false);
+  assert.equal(shifted.dueDateOnly, false);
+
+  const freshEvent = computeQuickSchedulePatch({
+    kind: 'event',
+    preset: 'today',
+    dueDate: '',
+    deadline: '',
+    now: wed,
+  });
+  assert.equal(freshEvent.dueDate, '2026-12-30T09:00');
+  assert.equal(freshEvent.deadline, '');
+
+  // Friday Dec 25, 2026 -> "this week" must land on Sunday Dec 27 (same week), NOT next Tuesday
+  const fri = new Date(2026, 11, 25, 10, 0, 0, 0);
+  const weekTodo = computeQuickSchedulePatch({ kind: 'todo', preset: 'week', now: fri });
+  assert.equal(weekTodo.deadline, '2026-12-27');
+  assert.equal(weekTodo.dueDateOnly, true);
+
+  // Wednesday Dec 30 -> "this week" lands on Friday Jan 1, 2027 (same Mon..Sun week)
+  const wedWeek = computeQuickSchedulePatch({ kind: 'todo', preset: 'week', now: wed });
+  assert.equal(wedWeek.deadline, '2027-01-01');
+});
+
+test('P1-04: appendComparePrompt preserves existing unsent draft text', () => {
+  assert.equal(appendComparePrompt('', '对比方案'), '对比方案');
+  assert.equal(appendComparePrompt('已有草稿', '对比方案'), '已有草稿\n对比方案');
+  assert.equal(appendComparePrompt('已有草稿\n', '对比方案'), '已有草稿\n对比方案');
+});
+
+test('starred models persist, toggle, and pin stably ahead of unstarred models', () => {
+  const storage = makeMemoryStorage();
+  assert.deepEqual(loadStarredModels(storage), []);
+
+  let keys = toggleStarredModel([], 'google', 'gemini-4-neon');
+  keys = toggleStarredModel(keys, 'openai', 'gpt-6.3-astra');
+  saveStarredModels(keys, storage);
+  assert.deepEqual(loadStarredModels(storage), [
+    starredModelKey('google', 'gemini-4-neon'),
+    starredModelKey('openai', 'gpt-6.3-astra'),
+  ]);
+  assert.ok(storage.getItem(STARRED_MODELS_STORAGE_KEY));
+
+  const models = [
+    { id: 'gemini-4-helium', name: 'Helium' },
+    { id: 'gemini-4-carbon', name: 'Carbon' },
+    { id: 'gemini-4-neon', name: 'Neon' },
+  ];
+  const sorted = sortModelsWithStarred(models, 'google', keys);
+  assert.deepEqual(sorted.map(m => m.id), ['gemini-4-neon', 'gemini-4-helium', 'gemini-4-carbon']);
+
+  const afterRemove = toggleStarredModel(keys, 'google', 'gemini-4-neon');
+  assert.deepEqual(afterRemove, ['openai::gpt-6.3-astra']);
+});
+
+test('Photo Stack & WP-P1 knowledge facet helpers classify accurately and exclude non-image files', () => {
+  assert.equal(isImageMediaReference('https://example.invalid/facade.webp'), true);
+  assert.equal(isImageMediaReference('https://drive.google.com/file/d/123/view', 'facade.png'), true);
+  assert.equal(isImageMediaReference('https://drive.google.com/file/d/123/view', 'quotation.pdf'), false);
+  assert.equal(shouldUsePhotoStack([{ id: '1' }]), false);
+  assert.equal(shouldUsePhotoStack([{ id: '1' }, { id: '2' }]), true);
+
+  const notes = [
+    { id: 'n1', title: '深色金属门头参考图', tags: ['设计'], body: '檐口暗藏灯槽' },
+    { id: 'n2', title: '品牌 A 招商免租期 v3 报价', tags: ['招商'], body: '90天免租' },
+    { id: 'n3', title: '日常会议纪要', tags: ['日常'], body: '行政安排' },
+  ];
+  assert.equal(filterKnowledgeNotesByFacet(notes, 'all').length, 3);
+  assert.deepEqual(filterKnowledgeNotesByFacet(notes, 'visual').map(n => n.id), ['n1']);
+  assert.deepEqual(filterKnowledgeNotesByFacet(notes, 'quote').map(n => n.id), ['n2']);
+});
+
+test('P2-06 & P2-07: recent mode forces descending recency even under saved sortBy prefs and translates heading', () => {
+  const snap = projectDirectorySnapshot({
+    catalog: {
+      projects: [{ id: 'p1', title: 'Mall', status: 'active' }],
+      conversations: [
+        { id: 'c1', title: 'Alpha Earlier', project_id: 'p1', updated_at: 1000, message_count: 2 },
+        { id: 'c2', title: 'Zeta Latest', project_id: 'p1', updated_at: 5000, message_count: 3 },
+        { id: 'c3', title: 'smoke test probe', updated_at: 9000, message_count: 1 },
+      ],
+    },
+    mode: 'recent',
+    filters: { sortBy: 'title_asc' },
+    translate: k => (k === 'modeRecentGroupTitle' ? 'Recent Translated' : k),
+  });
+  const recentGroup = snap.groups.find(g => g.isRecentGroup);
+  const testGroup = snap.groups.find(g => g.isTestGroup);
+  assert.ok(recentGroup);
+  assert.equal(recentGroup.name, 'Recent Translated');
+  assert.deepEqual(recentGroup.items.map(i => i.id), ['c2', 'c1']);
+  assert.ok(testGroup);
+  assert.deepEqual(testGroup.items.map(i => i.id), ['c3']);
+});
+
+test('Touched Vue SFCs compile cleanly, resolve every literal t() key in ZH/EN, and enforce zero hardcoded colors', () => {
+  const files = [
+    '../src/components/MediaLightboxModal.vue',
+    '../src/components/MessageContent.vue',
+    '../src/components/PrimaryChatPane.vue',
+    '../src/components/NavigationDrawer.vue',
+    '../src/components/ConversationDirectory.vue',
+    '../src/components/SidebarCreateForm.vue',
+    '../src/views/SettingsView.vue',
+    '../src/views/ScheduleView.vue',
+    '../src/views/KnowledgeView.vue',
+  ];
+
+  const zh = JSON.parse(readFileSync(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'));
+  const en = JSON.parse(readFileSync(new URL('../src/locales/en-US.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), 'zh-CN.json and en-US.json must have identical keys');
+
+  for (const rel of files) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    const { descriptor, errors } = parse(src, { filename: rel });
+    assert.deepEqual(errors, [], `SFC parse errors in ${rel}`);
+    if (descriptor.script || descriptor.scriptSetup) {
+      compileScript(descriptor, { id: rel });
+    }
+    if (descriptor.template) {
+      const tpl = compileTemplate({ source: descriptor.template.content, filename: rel, id: rel });
+      assert.deepEqual(tpl.errors, [], `Template compile errors in ${rel}`);
+    }
+    for (const m of src.matchAll(/\bt\(\s*'([A-Za-z0-9_]+)'\s*[,)]/g)) {
+      const key = m[1];
+      assert.ok(Object.hasOwn(zh, key), `Missing zh-CN translation key "${key}" referenced in ${rel}`);
+      assert.ok(Object.hasOwn(en, key), `Missing en-US translation key "${key}" referenced in ${rel}`);
+    }
+  }
+
+  const lightboxSrc = readFileSync(new URL('../src/components/MediaLightboxModal.vue', import.meta.url), 'utf8');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(lightboxSrc), false, 'MediaLightboxModal must use CSS variables only');
+
+  const cssSrc = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+  const addedCss = cssSrc.slice(cssSrc.indexOf('Mobile & Cross-Platform UX Polish'));
+  assert.ok(addedCss.length > 100);
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(addedCss), false, 'Added CSS must use CSS variables only');
+  assert.ok(addedCss.includes('.schedule-view .schedule-editor[open]'), 'Bottom sheet CSS must be scoped to .schedule-view');
+});

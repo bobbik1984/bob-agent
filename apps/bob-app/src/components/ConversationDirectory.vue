@@ -258,18 +258,18 @@ const rowTooltip = s => {
 
   <template v-for="group in groups" :key="group.key">
    <details
-    v-if="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup || group.name"
+    v-if="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup || group.isRecentGroup || group.name"
     :class="['directory-group', { 'directory-test-group': group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup }]"
-    :open="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup ? (!!search || (group.isUngroupedGroup && activeFilterCount > 0)) : (!!search || mode==='device' || mode==='smart' || activeFilterCount>0)"
+    :open="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup ? (!!search || (group.isUngroupedGroup && activeFilterCount > 0)) : (!!search || group.isRecentGroup || mode==='recent' || mode==='device' || mode==='smart' || activeFilterCount>0)"
    >
-    <summary :title="group.fullName">
+    <summary :title="group.isRecentGroup ? t('modeRecentGroupTitle') : group.fullName">
      <span class="directory-heading" :class="{ 'test-heading': group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup }">
       <svg v-if="group.isTestGroup || group.isUnassignedGroup || group.isUngroupedGroup" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>
       <svg v-else-if="groupIconKind(group, mode)==='project'" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
       <svg v-else-if="groupIconKind(group, mode)==='phone'" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg>
       <svg v-else-if="groupIconKind(group, mode)==='cloud'" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 19h11a4.5 4.5 0 0 0 .7-8.95A5.5 5.5 0 0 0 7.4 8.5 4 4 0 0 0 6.5 19Z"/></svg>
       <svg v-else aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
-      <span class="directory-heading-name">{{ group.isTestGroup ? t('testAndScratchSessions') : group.isUngroupedGroup ? t('ungroupedConversations') : group.isUnassignedGroup ? t('unassignedExplorations') : group.name }}</span>
+      <span class="directory-heading-name">{{ group.isTestGroup ? t('testAndScratchSessions') : group.isUngroupedGroup ? t('ungroupedConversations') : group.isUnassignedGroup ? t('unassignedExplorations') : group.isRecentGroup ? t('modeRecentGroupTitle') : group.name }}</span>
       <small class="directory-heading-count">{{group.items.length}}</small>
       <span v-if="groupRunningCount(group)>0" class="group-live-pill"><span class="session-live-dot" aria-hidden="true"></span>{{groupRunningCount(group)}}</span>
       <span v-if="group.projectId" class="directory-group-actions">

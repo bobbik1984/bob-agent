@@ -81,7 +81,7 @@ export function projectDirectorySnapshot({
     row.workspace, row.toolLabel, row.harness, row.remote ? nodeLabel(row.node) : row.device]
     .join(' ').toLocaleLowerCase().includes(query))
     .sort((left, right) => directoryStamp(right) - directoryStamp(left) || left.uid.localeCompare(right.uid));
-  const options = { ...filters, projects: available, ownerInstance };
+  const options = { ...filters, projects: available, ownerInstance, translate };
   const groups = directoryGroups(rows, mode, pinnedUids, options);
   if (mode === 'project') {
     for (const group of groups) {
@@ -666,7 +666,10 @@ export function attachInferredProjects(rows, catalogProjects = [], defaultOwner 
 
 // Display names never become identity keys: equal basenames can belong to different nodes/paths.
 export function directoryGroups(rows, mode, pinnedSet = null, options = null) {
-  const ordered = filterAndSortRows(rows, pinnedSet, options);
+  const effectiveOptions = mode === 'recent'
+    ? { ...(options && typeof options === 'object' ? options : {}), sortBy: 'time_desc' }
+    : options;
+  const ordered = filterAndSortRows(rows, pinnedSet, effectiveOptions);
 
   const pins =
     pinnedSet instanceof Set
@@ -745,6 +748,30 @@ export function directoryGroups(rows, mode, pinnedSet = null, options = null) {
       groups.get(key).items.push(row);
     }
     const res = [...groups.values()];
+    if (testRows.length > 0) {
+      res.push({
+        key: 'group:test-scratch',
+        name: '实验与临时测试',
+        fullName: '实验与临时测试',
+        isTestGroup: true,
+        items: testRows,
+      });
+    }
+    return res;
+  }
+
+  if (mode === 'recent') {
+    const res = [];
+    const recentTitle = typeof options?.translate === 'function' ? options.translate('modeRecentGroupTitle') : 'modeRecentGroupTitle';
+    if (activeRows.length > 0) {
+      res.push({
+        key: 'group:recent-all',
+        name: recentTitle,
+        fullName: recentTitle,
+        isRecentGroup: true,
+        items: activeRows,
+      });
+    }
     if (testRows.length > 0) {
       res.push({
         key: 'group:test-scratch',

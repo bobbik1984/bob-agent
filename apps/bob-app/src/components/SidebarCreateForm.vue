@@ -207,6 +207,7 @@ function submitLabelKey() {
       @click.self="onBackdropClick"
     >
       <form class="create-modal-card" @submit.prevent="submitCreateItem()">
+        <div class="create-sheet-handle" aria-hidden="true"></div>
         <header class="create-modal-header">
           <div class="create-modal-heading">
             <h2>{{ t(isForkMode ? 'forkModalTitle' : creatingKind === 'project' ? 'createModalProjectTitle' : 'createModalConversationTitle') }}</h2>
@@ -1229,5 +1230,37 @@ function submitLabelKey() {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
+}
+
+.create-sheet-handle {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .create-modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .create-modal-card {
+    width: 100%;
+    max-width: 100%;
+    max-height: 88dvh;
+    border-radius: 1.25rem 1.25rem 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .create-sheet-handle {
+    display: block;
+    width: 2.5rem;
+    height: 0.25rem;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text-secondary) 32%, transparent);
+    margin: 0.55rem auto 0.15rem;
+    flex-shrink: 0;
+  }
 }
 </style>

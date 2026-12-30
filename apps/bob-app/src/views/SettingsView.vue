@@ -25,6 +25,7 @@ const {
   settingsPanel,
   settingsView,
   settingsTab,
+  settingsMobileRoot,
   settingsKeydown,
   switchSettingsTab,
   devicePanel,
@@ -107,7 +108,45 @@ const {
   personalOps,
   jarvisHome,
   kernelBridge,
+  layoutState,
+  starredModelKeys,
+  isModelStarred,
+  toggleModelStar,
 } = shell;
+
+const isCompactViewport = computed(() => Boolean(layoutState?.value?.isCompact));
+const mobileSettingsRootOpen = settingsMobileRoot || ref(false);
+watch(isCompactViewport, compact => {
+  if (!compact) mobileSettingsRootOpen.value = false;
+});
+const showMobileRootMenu = computed(
+  () => isCompactViewport.value && settingsView?.value === 'home' && mobileSettingsRootOpen.value,
+);
+const showMobileSectionBack = computed(
+  () => isCompactViewport.value && settingsView?.value === 'home' && !mobileSettingsRootOpen.value,
+);
+function openMobileSettingsSection(tabId) {
+  mobileSettingsRootOpen.value = false;
+  switchSettingsTab(tabId);
+}
+const mobileSettingsSectionTitleKey = computed(() => ({
+  model: 'tabModel',
+  connection: 'tabConnection',
+  workspace: 'tabWorkspace',
+  tasks: 'tabTasks',
+  plugins: 'tabPlugins',
+  appearance: 'tabAppearance',
+}[settingsTab?.value] || 'settings'));
+const activeRemoteNodeCount = computed(() => {
+  const list = modelHub?.value?.state?.remote_nodes || [];
+  return Array.isArray(list) ? list.filter(n => n && n.enabled !== false).length : 0;
+});
+const activeProactivityLabelKey = computed(() => {
+  const val = currentProactivityLevel.value;
+  const match = proactivityLevels.find(p => Math.abs(p.value - val) < 0.05) || proactivityLevels[1];
+  return match.labelKey;
+});
+const starredModelsCount = computed(() => (starredModelKeys?.value || []).length);
 
 const proactivityLevels = [
   { value: 0.0, labelKey: 'proactivitySilent', descKey: 'proactivitySilentDesc' },
@@ -242,8 +281,8 @@ async function handleSendTestApprovalNotification() {
       "
       @keydown="settingsKeydown"
     >
-      <!-- Legacy-aligned Flush Top 5-Tab Bar: 模型 | 连接 | 工作间 | 任务 | 外观 -->
-      <nav class="settings-top-tabs" role="tablist">
+      <!-- Desktop Horizontal Tab Bar (hidden on compact mobile in favor of Inset Grouped Root Menu) -->
+      <nav v-show="!isCompactViewport" class="settings-top-tabs" role="tablist">
         <button
           type="button"
           class="settings-top-tab"
@@ -316,10 +355,95 @@ async function handleSendTestApprovalNotification() {
         </button>
       </nav>
 
+      <div v-if="showMobileSectionBack" class="mobile-settings-back-bar">
+        <button
+          type="button"
+          class="mobile-settings-back-btn"
+          @click="mobileSettingsRootOpen = true"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 18-6-6 6-6" />
+          </svg>
+          <span>{{ t('settings') }}</span>
+        </button>
+        <strong class="mobile-settings-section-title">{{ t(mobileSettingsSectionTitleKey) }}</strong>
+        <span class="mobile-settings-back-spacer" aria-hidden="true"></span>
+      </div>
+
       <div class="settings-scroll-container">
+        <!-- Mobile Inset Grouped Root Settings Menu -->
+        <div v-if="showMobileRootMenu" class="mobile-settings-root">
+          <div class="inset-group-section">
+            <span class="inset-group-heading">{{ t('settingsGroupBrainNodes') }}</span>
+            <div class="inset-group-card">
+              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('model')">
+                <span class="inset-row-label">{{ t('settingsMenuModels') }}</span>
+                <span class="inset-row-meta">
+                  <span>{{ activeMainRole?.model_name || activeMainRole?.model_id }}<template v-if="starredModelsCount > 0"> · {{ t('starredCountShort', { count: starredModelsCount }) }}</template></span>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                </span>
+              </button>
+              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('connection')">
+                <span class="inset-row-label">{{ t('settingsMenuNodes') }}</span>
+                <span class="inset-row-meta">
+                  <span>{{ t('settingsNodesSummary', { count: activeRemoteNodeCount }) }}</span>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div class="inset-group-section">
+            <span class="inset-group-heading">{{ t('settingsGroupTrustPrivacy') }}</span>
+            <div class="inset-group-card">
+              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('tasks')">
+                <span class="inset-row-label">{{ t('privacyTrustTitle') }}</span>
+                <span class="inset-row-meta">
+                  <span>{{ t('privacyWechatDefaultClosed') }}</span>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                </span>
+              </button>
+              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('workspace')">
+                <span class="inset-row-label">{{ t('tabWorkspace') }}</span>
+                <span class="inset-row-meta">
+                  <span>{{ t('settingsWorkspaceSummary', { count: (projectList || []).length }) }}</span>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div class="inset-group-section">
+            <span class="inset-group-heading">{{ t('settingsGroupAssistantSystem') }}</span>
+            <div class="inset-group-card">
+              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('tasks')">
+                <span class="inset-row-label">{{ t('tabTasks') }}</span>
+                <span class="inset-row-meta">
+                  <span>{{ t(activeProactivityLabelKey) }}</span>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                </span>
+              </button>
+              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('plugins')">
+                <span class="inset-row-label">{{ t('tabPlugins') }}</span>
+                <span class="inset-row-meta">
+                  <span>{{ t('settingsPluginsSummary') }}</span>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                </span>
+              </button>
+              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('appearance')">
+                <span class="inset-row-label">{{ t('tabAppearance') }}</span>
+                <span class="inset-row-meta">
+                  <span>{{ t('settingsAppearanceSummary') }}</span>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <!-- Tab 1: 模型 (Model Center + Local Models + API Key Management + Registry) -->
         <div
-          v-show="settingsView === 'home' && settingsTab === 'model'"
+          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'model'"
           class="model-hub-stack"
         >
           <!-- Card 1: 模型中心 (199 个可用模型) -->
@@ -468,35 +592,51 @@ async function handleSendTestApprovalNotification() {
               </div>
 
               <div class="model-pool-grid">
-                <button
+                <div
                   v-for="mdl in currentSelectorModels"
                   :key="mdl.id"
-                  type="button"
-                  class="model-pool-chip"
-                  :title="mdl.id"
-                  :class="{
-                    selected:
-                      modelHub.state.active_roles?.[editingRole]?.model_id === mdl.id &&
-                      modelHub.state.active_roles?.[editingRole]?.provider_id ===
-                        selectorProviderId,
-                  }"
-                  @click="selectRoleModel(editingRole, currentSelectorProvider, mdl)"
+                  class="model-pool-chip-wrap"
                 >
-                  <img
-                    :src="getProviderLogo(selectorProviderId)"
-                    alt=""
-                    class="chip-logo"
-                  />
-                  <div class="chip-text">
-                    <strong>
-                      {{ String(mdl.name || mdl.id || '').replace(/^models\//, '') }}
-                      <span v-if="mdl.discovered" class="model-tag-pill">{{
-                        t('discoveredModelBadge')
-                      }}</span>
-                    </strong>
-                    <small>{{ String(mdl.id || '').replace(/^models\//, '') }}</small>
-                  </div>
-                </button>
+                  <button
+                    type="button"
+                    class="model-pool-chip"
+                    :title="mdl.id"
+                    :class="{
+                      selected:
+                        modelHub.state.active_roles?.[editingRole]?.model_id === mdl.id &&
+                        modelHub.state.active_roles?.[editingRole]?.provider_id ===
+                          selectorProviderId,
+                    }"
+                    @click="selectRoleModel(editingRole, currentSelectorProvider, mdl)"
+                  >
+                    <img
+                      :src="getProviderLogo(selectorProviderId)"
+                      alt=""
+                      class="chip-logo"
+                    />
+                    <div class="chip-text">
+                      <strong>
+                        {{ String(mdl.name || mdl.id || '').replace(/^models\//, '') }}
+                        <span v-if="mdl.discovered" class="model-tag-pill">{{
+                          t('discoveredModelBadge')
+                        }}</span>
+                      </strong>
+                      <small>{{ String(mdl.id || '').replace(/^models\//, '') }}</small>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    class="model-star-btn chip-star-btn"
+                    :class="{ starred: isModelStarred?.(selectorProviderId, mdl.id) }"
+                    :aria-label="t(isModelStarred?.(selectorProviderId, mdl.id) ? 'unstarModelBtn' : 'starModelBtn')"
+                    :title="t(isModelStarred?.(selectorProviderId, mdl.id) ? 'unstarModelBtn' : 'starModelBtn')"
+                    @click.stop="toggleModelStar?.(selectorProviderId, mdl.id)"
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" :fill="isModelStarred?.(selectorProviderId, mdl.id) ? 'currentColor' : 'none'" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true">
+                      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                    </svg>
+                  </button>
+                </div>
               </div>
               <div v-if="currentSelectorHiddenMatches.length" class="catalog-matches-section">
                 <div class="catalog-matches-label">{{ t('catalogHiddenMatchesLabel') }}</div>
@@ -830,7 +970,7 @@ async function handleSendTestApprovalNotification() {
 
         <!-- Model Tab Quick Jump Cards (Protocol Override & Device Connection) -->
         <div
-          v-show="settingsView === 'home' && settingsTab === 'model'"
+          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'model'"
           class="settings-home-grid"
         >
           <div class="settings-card">
@@ -856,7 +996,7 @@ async function handleSendTestApprovalNotification() {
 
         <!-- Tab 3: 工作间 (SettingsWorkspace: Workspace Directory, Device Node, Memory & Kernel Stats) -->
         <div
-          v-show="settingsView === 'home' && settingsTab === 'workspace'"
+          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'workspace'"
           class="model-hub-stack settings-tab-panel"
         >
           <ProjectContextPane :active="settingsOpen && settingsTab === 'workspace'" />
@@ -955,7 +1095,7 @@ async function handleSendTestApprovalNotification() {
 
         <!-- Tab 4: 任务 (SettingsDailyRoutine: Execution Route & @daily_startup) -->
         <div
-          v-show="settingsView === 'home' && settingsTab === 'tasks'"
+          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'tasks'"
           class="model-hub-stack settings-tab-panel"
         >
           <!-- 4-Level Proactivity Slider Card -->
@@ -1145,6 +1285,30 @@ async function handleSendTestApprovalNotification() {
           <section class="hub-card">
             <div class="hub-card-header">
               <div class="hub-card-title-group">
+                <h3>{{ t('privacyTrustTitle') }}</h3>
+                <span class="hub-count-pill">WP-P1</span>
+              </div>
+            </div>
+            <p class="view-card-desc">{{ t('privacyTrustDesc') }}</p>
+            <div class="inset-group-card">
+              <div class="inset-group-row static-row">
+                <span class="inset-row-label">{{ t('privacyRuleWechatLabel') }}</span>
+                <span class="inset-row-badge">{{ t('privacyWechatDefaultClosed') }}</span>
+              </div>
+              <div class="inset-group-row static-row">
+                <span class="inset-row-label">{{ t('privacyRuleIsolationLabel') }}</span>
+                <span class="inset-row-badge">{{ t('privacyIsolationActive') }}</span>
+              </div>
+              <div class="inset-group-row static-row">
+                <span class="inset-row-label">{{ t('privacyRuleTraceabilityLabel') }}</span>
+                <span class="inset-row-badge">{{ t('privacyTraceabilityEnabled') }}</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="hub-card">
+            <div class="hub-card-header">
+              <div class="hub-card-title-group">
                 <h3>{{ t('dailyRoutineCardTitle') }}</h3>
                 <span class="hub-count-pill">@daily_startup</span>
               </div>
@@ -1159,14 +1323,14 @@ async function handleSendTestApprovalNotification() {
 
         <!-- Tab 5: 外观 (SettingsAppearance: Theme & Language) -->
         <div
-          v-show="settingsView === 'home' && settingsTab === 'plugins'"
+          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'plugins'"
           class="model-hub-stack settings-tab-panel"
         >
           <OptionalPluginsPanel :active="settingsOpen && settingsTab === 'plugins'" />
         </div>
 
         <div
-          v-show="settingsView === 'home' && settingsTab === 'appearance'"
+          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'appearance'"
           class="model-hub-stack settings-tab-panel"
         >
           <section class="hub-card">
@@ -1339,7 +1503,7 @@ async function handleSendTestApprovalNotification() {
         </div>
 
         <div
-          v-show="settingsView === 'home' && settingsTab === 'connection'"
+          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'connection'"
           class="settings-device-subpage"
         >
     <WorkView
