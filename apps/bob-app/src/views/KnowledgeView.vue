@@ -49,7 +49,7 @@ const { t } = useI18n();
 const shell = inject('bobAppShell', {});
 const inboxUnsortedCount = computed(() => shell?.inbox?.unsortedCount?.value ?? shell?.inbox?.unsortedCount ?? 0);
 const triageBannerOpen = ref(false);
-const activeSubtab = ref('notes'); // 'notes' | 'tickets' | 'memories' | 'decisions'
+const activeSubtab = shell?.knowledgeSubtab || ref('notes'); // 'notes' | 'tickets' | 'memories' | 'decisions'
 const searchQuery = ref('');
 const noteFacet = ref('all'); // 'all' | 'visual' | 'quote'
 const selectedNoteId = ref(null);

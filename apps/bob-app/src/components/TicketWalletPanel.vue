@@ -1577,6 +1577,8 @@ onUnmounted(() => {
 }
 .ticket-action-sheet {
   width: min(460px, 100%);
+  max-height: 82dvh;
+  overflow-y: auto;
   border-radius: 1.25rem 1.25rem 0 0;
   border-top: 1px solid var(--line);
   background: var(--bg-primary);
@@ -1672,9 +1674,12 @@ onUnmounted(() => {
 }
 
 /* Mobile uses spacious non-overlapping Wallet hero cards + thumb-zone FAB */
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .ticket-wallet-toolbar {
     display: none;
+  }
+  .ticket-groups-container {
+    padding-bottom: 4.5rem;
   }
   .ticket-recognizing-banner {
     display: flex;

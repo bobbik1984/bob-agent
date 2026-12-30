@@ -6,6 +6,8 @@ import HomeConnection from '../HomeConnection.vue';
 import WorkView from './WorkView.vue';
 import SiteSessionVault from '../components/SiteSessionVault.vue';
 import OptionalPluginsPanel from '../components/OptionalPluginsPanel.vue';
+import SettingsSwitch from '../components/SettingsSwitch.vue';
+import { SETTINGS_MOBILE_GROUPS, SETTINGS_SECTIONS } from '../settings-ia.mjs';
 
 const shell = inject('bobAppShell');
 const {
@@ -26,6 +28,10 @@ const {
   settingsView,
   settingsTab,
   settingsMobileRoot,
+  knowledgeSubtab,
+  openSettings,
+  backFromSettings,
+  switchPrimaryDrawer,
   settingsKeydown,
   switchSettingsTab,
   devicePanel,
@@ -117,13 +123,14 @@ const {
 const isCompactViewport = computed(() => Boolean(layoutState?.value?.isCompact));
 const mobileSettingsRootOpen = settingsMobileRoot || ref(false);
 watch(isCompactViewport, compact => {
-  if (!compact) mobileSettingsRootOpen.value = false;
+  if (!compact) {
+    mobileSettingsRootOpen.value = false;
+  } else if (settingsOpen?.value && settingsView?.value === 'home') {
+    mobileSettingsRootOpen.value = true;
+  }
 });
 const showMobileRootMenu = computed(
   () => isCompactViewport.value && settingsView?.value === 'home' && mobileSettingsRootOpen.value,
-);
-const showMobileSectionBack = computed(
-  () => isCompactViewport.value && settingsView?.value === 'home' && !mobileSettingsRootOpen.value,
 );
 function openMobileSettingsSection(tabId) {
   mobileSettingsRootOpen.value = false;
@@ -132,14 +139,55 @@ function openMobileSettingsSection(tabId) {
     toggleRoleEditor('main');
   }
 }
-const mobileSettingsSectionTitleKey = computed(() => ({
-  model: 'tabModel',
-  connection: 'tabConnection',
-  workspace: 'tabWorkspace',
-  tasks: 'tabTasks',
-  plugins: 'tabPlugins',
-  appearance: 'tabAppearance',
-}[settingsTab?.value] || 'settings'));
+function openAboutSettings() {
+  if (typeof openSettings === 'function') {
+    void openSettings({ view: 'about' });
+    return;
+  }
+  settingsView.value = 'about';
+  mobileSettingsRootOpen.value = false;
+}
+function openKnowledgeMemories() {
+  if (knowledgeSubtab) knowledgeSubtab.value = 'memories';
+  if (typeof switchPrimaryDrawer === 'function') {
+    void switchPrimaryDrawer('knowledge');
+  }
+}
+function handleHomeConnected() {
+  if (settingsOpen?.value && settingsTab?.value === 'connection' && !showMobileRootMenu.value) {
+    settingsOpen.value = false;
+    focusPairedComposer();
+  }
+}
+function sectionById(id) {
+  return SETTINGS_SECTIONS.find(s => s.id === id) || SETTINGS_SECTIONS[0];
+}
+function mobileSectionMeta(sectionId) {
+  switch (sectionId) {
+    case 'model': {
+      const mainName = activeMainRole?.value?.model_name || activeMainRole?.value?.model_id || '';
+      return starredModelsCount.value > 0
+        ? `${mainName} · ${t('starredCountShort', { count: starredModelsCount.value })}`
+        : mainName;
+    }
+    case 'connection':
+      return t('settingsNodesSummary', { count: activeRemoteNodeCount.value });
+    case 'workspace':
+      return t('settingsWorkspaceSummary', { count: (projectList?.value || []).length });
+    case 'tasks':
+      return t(activeProactivityLabelKey.value);
+    case 'privacy':
+      return t('privacyWechatDefaultClosed');
+    case 'plugins':
+      return t('settingsPluginsSummary');
+    case 'appearance': {
+      const cur = (themeOptions?.value || []).find(o => o.value === theme?.value);
+      return cur?.label || t('settingsAppearanceSummary');
+    }
+    default:
+      return '';
+  }
+}
 const activeRemoteNodeCount = computed(() => {
   const list = modelHub?.value?.state?.remote_nodes || [];
   return Array.isArray(list) ? list.filter(n => n && n.enabled !== false).length : 0;
@@ -166,10 +214,15 @@ const proactivityLevels = [
 const currentProactivityLevel = computed(() => {
   return jarvisHome?.proactivityState?.value?.level ?? 0.35;
 });
+const proactivityError = ref(false);
 
-function setProactivity(level) {
+async function setProactivity(level) {
+  proactivityError.value = false;
   if (typeof jarvisHome?.saveProactivity === 'function') {
-    jarvisHome.saveProactivity(level);
+    const res = await jarvisHome.saveProactivity(level);
+    if (res && res.ok === false) {
+      proactivityError.value = true;
+    }
   }
 }
 
@@ -180,16 +233,25 @@ function onProactivitySliderInput(e) {
   else if (raw <= 0.52) snapped = 0.35;
   else if (raw <= 0.85) snapped = 0.7;
   else snapped = 1.0;
-  setProactivity(snapped);
+  void setProactivity(snapped);
 }
 
 const monthlyCapInput = ref(10);
+const confirmedCapUsd = ref(10);
 const capSavedNotice = ref(false);
+const capSaveError = ref(false);
+const capSaving = ref(false);
+const isRemoteChatActive = computed(() => Boolean(shell?.remoteConversation?.value));
+const currentSpendUsd = computed(() => {
+  const b = jarvisHome?.budgetState?.value;
+  return Number(b?.spent_usd ?? b?.current_spend_usd ?? 0);
+});
 
 watch(
   () => jarvisHome?.budgetState?.value?.monthly_cap_usd,
   val => {
-    if (val !== undefined && val !== null) {
+    if (val !== undefined && val !== null && Number.isFinite(Number(val))) {
+      confirmedCapUsd.value = Number(val);
       monthlyCapInput.value = Number(val);
     }
   },
@@ -198,18 +260,38 @@ watch(
 
 async function saveMonthlySpendCap(val) {
   const cap = Number(val ?? monthlyCapInput.value);
-  if (Number.isNaN(cap) || cap < 0) return;
-  monthlyCapInput.value = cap;
-  if (typeof kernelBridge?.jarvisBudgetSet === 'function') {
-    await kernelBridge.jarvisBudgetSet(cap).catch(() => null);
+  if (Number.isNaN(cap) || cap < 0 || capSaving.value) return;
+  const prevConfirmed = confirmedCapUsd.value;
+  capSaving.value = true;
+  capSavedNotice.value = false;
+  capSaveError.value = false;
+  try {
+    if (typeof kernelBridge?.jarvisBudgetSet !== 'function') {
+      monthlyCapInput.value = prevConfirmed;
+      capSaveError.value = true;
+      return;
+    }
+    const res = await kernelBridge.jarvisBudgetSet(cap);
+    if (res === false || res?.ok === false) {
+      monthlyCapInput.value = prevConfirmed;
+      capSaveError.value = true;
+      return;
+    }
+    confirmedCapUsd.value = cap;
+    monthlyCapInput.value = cap;
+    if (jarvisHome?.budgetState?.value) {
+      jarvisHome.budgetState.value.monthly_cap_usd = cap;
+    }
+    capSavedNotice.value = true;
+    setTimeout(() => {
+      capSavedNotice.value = false;
+    }, 2000);
+  } catch {
+    monthlyCapInput.value = prevConfirmed;
+    capSaveError.value = true;
+  } finally {
+    capSaving.value = false;
   }
-  if (jarvisHome?.budgetState?.value) {
-    jarvisHome.budgetState.value.monthly_cap_usd = cap;
-  }
-  capSavedNotice.value = true;
-  setTimeout(() => {
-    capSavedNotice.value = false;
-  }, 2000);
 }
 
 const approvalNotifyState = ref({
@@ -277,6 +359,7 @@ async function handleSendTestApprovalNotification() {
     <section
       v-show="settingsOpen"
       ref="settingsPanel"
+      tabindex="-1"
       class="settings-panel"
       :aria-label="
         t(
@@ -289,112 +372,69 @@ async function handleSendTestApprovalNotification() {
       "
       @keydown="settingsKeydown"
     >
-      <!-- Desktop Horizontal Tab Bar (hidden on compact mobile in favor of Inset Grouped Root Menu) -->
+      <!-- Desktop Horizontal Tab Bar (driven by canonical 7-section registry) -->
       <nav v-show="!isCompactViewport" class="settings-top-tabs" role="tablist">
         <button
+          v-for="sec in SETTINGS_SECTIONS"
+          :key="sec.id"
           type="button"
+          role="tab"
           class="settings-top-tab"
-          :class="{ active: settingsTab === 'model' }"
-          @click="switchSettingsTab('model')"
+          :data-section="sec.id"
+          :aria-selected="settingsView === 'home' && settingsTab === sec.id"
+          :class="{ active: settingsView === 'home' && settingsTab === sec.id }"
+          @click="switchSettingsTab(sec.id)"
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+          <svg v-if="sec.id === 'model'" viewBox="0 0 24 24" aria-hidden="true">
             <rect x="6" y="6" width="12" height="12" rx="2" />
             <path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3" />
           </svg>
-          <span>{{ t('tabModel') }}</span>
-        </button>
-        <button
-          type="button"
-          class="settings-top-tab"
-          :class="{ active: settingsTab === 'connection' }"
-          @click="switchSettingsTab('connection')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+          <svg v-else-if="sec.id === 'connection'" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8Z" />
           </svg>
-          <span>{{ t('tabConnection') }}</span>
-        </button>
-        <button
-          type="button"
-          class="settings-top-tab"
-          :class="{ active: settingsTab === 'workspace' && settingsView === 'home' }"
-          @click="switchSettingsTab('workspace')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+          <svg v-else-if="sec.id === 'workspace'" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
           </svg>
-          <span>{{ t('tabWorkspace') }}</span>
-        </button>
-        <button
-          type="button"
-          class="settings-top-tab"
-          :class="{ active: settingsTab === 'tasks' && settingsView === 'home' }"
-          @click="switchSettingsTab('tasks')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+          <svg v-else-if="sec.id === 'tasks'" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 2L15 8l6 1-4.5 4.5L18 20l-6-3-6 3 1.5-6.5L3 9l6-1z" />
           </svg>
-          <span>{{ t('tabTasks') }}</span>
-        </button>
-        <button
-          type="button"
-          class="settings-top-tab"
-          :class="{ active: settingsTab === 'plugins' && settingsView === 'home' }"
-          @click="switchSettingsTab('plugins')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+          <svg v-else-if="sec.id === 'privacy'" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+          <svg v-else-if="sec.id === 'plugins'" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
           </svg>
-          <span>{{ t('tabPlugins') }}</span>
-        </button>
-        <button
-          type="button"
-          class="settings-top-tab"
-          :class="{ active: settingsTab === 'appearance' && settingsView === 'home' }"
-          @click="switchSettingsTab('appearance')"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+          <svg v-else viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="9" />
             <circle cx="9" cy="10" r="1.2" />
             <circle cx="15" cy="10" r="1.2" />
             <circle cx="12" cy="15" r="1.2" />
           </svg>
-          <span>{{ t('tabAppearance') }}</span>
+          <span>{{ t(sec.tabLabelKey) }}</span>
         </button>
       </nav>
 
-      <div v-if="showMobileSectionBack" class="mobile-settings-back-bar">
-        <button
-          type="button"
-          class="mobile-settings-back-btn"
-          @click="mobileSettingsRootOpen = true"
-        >
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="m15 18-6-6 6-6" />
-          </svg>
-          <span>{{ t('settings') }}</span>
-        </button>
-        <strong class="mobile-settings-section-title">{{ t(mobileSettingsSectionTitleKey) }}</strong>
-        <span class="mobile-settings-back-spacer" aria-hidden="true"></span>
-      </div>
-
       <div class="settings-scroll-container">
-        <!-- Mobile Inset Grouped Root Settings Menu -->
+        <!-- Mobile Inset Grouped Root Settings Menu (driven by canonical 4-group 7-section registry) -->
         <div v-if="showMobileRootMenu" class="mobile-settings-root">
-          <div class="inset-group-section">
-            <span class="inset-group-heading">{{ t('settingsGroupBrainNodes') }}</span>
+          <div
+            v-for="group in SETTINGS_MOBILE_GROUPS"
+            :key="group.id"
+            class="inset-group-section"
+          >
+            <span class="inset-group-heading">{{ t(group.headingKey) }}</span>
             <div class="inset-group-card">
-              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('model')">
-                <span class="inset-row-label">{{ t('settingsMenuModels') }}</span>
+              <button
+                v-for="secId in group.sectionIds"
+                :key="secId"
+                type="button"
+                class="inset-group-row"
+                :data-mobile-section="secId"
+                @click="openMobileSettingsSection(secId)"
+              >
+                <span class="inset-row-label">{{ t(sectionById(secId).mobileLabelKey) }}</span>
                 <span class="inset-row-meta">
-                  <span>{{ activeMainRole?.model_name || activeMainRole?.model_id }}<template v-if="starredModelsCount > 0"> · {{ t('starredCountShort', { count: starredModelsCount }) }}</template></span>
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-                </span>
-              </button>
-              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('connection')">
-                <span class="inset-row-label">{{ t('settingsMenuNodes') }}</span>
-                <span class="inset-row-meta">
-                  <span>{{ t('settingsNodesSummary', { count: activeRemoteNodeCount }) }}</span>
+                  <span>{{ mobileSectionMeta(secId) }}</span>
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
                 </span>
               </button>
@@ -402,46 +442,11 @@ async function handleSendTestApprovalNotification() {
           </div>
 
           <div class="inset-group-section">
-            <span class="inset-group-heading">{{ t('settingsGroupTrustPrivacy') }}</span>
             <div class="inset-group-card">
-              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('tasks')">
-                <span class="inset-row-label">{{ t('privacyTrustTitle') }}</span>
+              <button type="button" class="inset-group-row" data-mobile-section="about" @click="openAboutSettings()">
+                <span class="inset-row-label">{{ t('aboutFooterTitle') }}</span>
                 <span class="inset-row-meta">
-                  <span>{{ t('privacyWechatDefaultClosed') }}</span>
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-                </span>
-              </button>
-              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('workspace')">
-                <span class="inset-row-label">{{ t('tabWorkspace') }}</span>
-                <span class="inset-row-meta">
-                  <span>{{ t('settingsWorkspaceSummary', { count: (projectList || []).length }) }}</span>
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-                </span>
-              </button>
-            </div>
-          </div>
-
-          <div class="inset-group-section">
-            <span class="inset-group-heading">{{ t('settingsGroupAssistantSystem') }}</span>
-            <div class="inset-group-card">
-              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('tasks')">
-                <span class="inset-row-label">{{ t('tabTasks') }}</span>
-                <span class="inset-row-meta">
-                  <span>{{ t(activeProactivityLabelKey) }}</span>
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-                </span>
-              </button>
-              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('plugins')">
-                <span class="inset-row-label">{{ t('tabPlugins') }}</span>
-                <span class="inset-row-meta">
-                  <span>{{ t('settingsPluginsSummary') }}</span>
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-                </span>
-              </button>
-              <button type="button" class="inset-group-row" @click="openMobileSettingsSection('appearance')">
-                <span class="inset-row-label">{{ t('tabAppearance') }}</span>
-                <span class="inset-row-meta">
-                  <span>{{ t('settingsAppearanceSummary') }}</span>
+                  <span>{{ appBuildVersion }}</span>
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
                 </span>
               </button>
@@ -974,40 +979,105 @@ async function handleSendTestApprovalNotification() {
               </div>
             </div>
           </section>
-        </div>
-
-        <!-- Model Tab Quick Jump Cards (Protocol Override & Device Connection) -->
-        <div
-          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'model'"
-          class="settings-home-grid"
-        >
-          <div class="settings-card">
-            <div class="settings-card-info">
-              <span class="settings-card-title">{{ t('directModelProvider') }}</span>
-              <p class="settings-card-desc">{{ t('directModelSubpageDesc') }}</p>
+          <!-- Canonical Session Execution Route -->
+          <section class="hub-card">
+            <div class="hub-card-header">
+              <div class="hub-card-title-group">
+                <h3>{{ t('tasksSettingsTitle') }}</h3>
+              </div>
             </div>
-            <button type="button" class="open-provider-subpage" @click="openProviderSettings">
-              {{ t('openProviderSubpage') }}
+            <p class="view-card-desc">{{ t('tasksSettingsDesc') }}</p>
+            <label class="provider-field">
+              <span>{{ t('executionRouteLabel') }}</span>
+              <CustomSelect
+                v-model="executionRoute"
+                :options="executionRouteOptions"
+                :disabled="isRemoteChatActive"
+                @change="changeExecutionRoute"
+              />
+            </label>
+          </section>
+
+          <!-- Canonical Monthly Spend Cap Card (truthful persistence confirmation) -->
+          <section class="hub-card spend-cap-card">
+            <div class="hub-card-header">
+              <div class="hub-card-title-group">
+                <svg class="hub-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="12" y1="1" x2="12" y2="23" />
+                  <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+                </svg>
+                <h3>{{ t('spendCapTitle') }}</h3>
+                <span class="hub-count-pill">${{ monthlyCapInput }}</span>
+              </div>
+              <span v-if="capSavedNotice" class="save-feedback-pill">{{ t('spendCapSaved') }}</span>
+              <span v-else-if="capSaveError" class="save-error-pill" role="alert">{{ t('spendCapSaveError') }}</span>
+            </div>
+            <p class="view-card-desc">{{ t('spendCapDesc') }}</p>
+
+            <div class="spend-cap-controls">
+              <div class="spend-cap-presets-row">
+                <button
+                  v-for="preset in [5, 10, 20, 50]"
+                  :key="preset"
+                  type="button"
+                  class="spend-preset-btn"
+                  :class="{ active: monthlyCapInput === preset }"
+                  :disabled="capSaving"
+                  @click="saveMonthlySpendCap(preset)"
+                >
+                  ${{ preset }}
+                </button>
+              </div>
+
+              <div class="spend-cap-input-row">
+                <span class="currency-prefix">$</span>
+                <input
+                  v-model.number="monthlyCapInput"
+                  type="number"
+                  min="0"
+                  step="1"
+                  class="spend-cap-number-input"
+                  :disabled="capSaving"
+                  :placeholder="t('spendCapMonthly')"
+                  @keydown.enter.prevent="saveMonthlySpendCap(monthlyCapInput)"
+                />
+                <button
+                  type="button"
+                  class="mini-ghost-btn spend-save-btn"
+                  :disabled="capSaving"
+                  @click="saveMonthlySpendCap(monthlyCapInput)"
+                >
+                  {{ t('spendCapSaveBtn') }}
+                </button>
+              </div>
+
+              <div class="current-spend-bar">
+                <span>{{ t('spendCapCurrentSpend', { spend: currentSpendUsd.toFixed(2) }) }}</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Advanced Direct Protocol Override Link (single non-duplicate entry) -->
+          <div class="inset-group-card">
+            <button type="button" class="inset-group-row open-provider-subpage" @click="openProviderSettings">
+              <span class="inset-row-copy">
+                <strong class="inset-row-label">{{ t('directModelProvider') }}</strong>
+                <small class="inset-row-sub">{{ t('directModelSubpageDesc') }}</small>
+              </span>
+              <span class="inset-row-meta">
+                <span>{{ t('openProviderSubpage') }}</span>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+              </span>
             </button>
           </div>
-
-          <div class="settings-card">
-            <div class="settings-card-info">
-              <span class="settings-card-title">{{ t('deviceAndConnection') }}</span>
-              <p class="settings-card-desc">{{ t('deviceSubpageDesc') }}</p>
-            </div>
-            <button type="button" class="open-device-subpage" @click="openDevices">
-              {{ t('openDeviceSubpage') }}
-            </button>
-          </div>
         </div>
 
-        <!-- Tab 3: 工作间 (SettingsWorkspace: Workspace Directory, Device Node, Memory & Kernel Stats) -->
+        <!-- Tab 3: 工作间 (SettingsWorkspace: Workspace Directory, Device Node & Kernel Stats) -->
         <div
           v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'workspace'"
           class="model-hub-stack settings-tab-panel"
         >
-          <ProjectContextPane :active="settingsOpen && settingsTab === 'workspace'" />
+          <ProjectContextPane :active="settingsOpen && settingsView === 'home' && !showMobileRootMenu && settingsTab === 'workspace'" />
           <section class="hub-card">
             <div class="hub-card-header">
               <div class="hub-card-title-group">
@@ -1057,51 +1127,21 @@ async function handleSendTestApprovalNotification() {
             </div>
           </section>
 
-          <section class="hub-card">
-            <div class="hub-card-header">
-              <div class="hub-card-title-group">
-                <h3>{{ t('workspaceMemoryTitle') }}</h3>
-                <span class="hub-count-pill">{{ personalOps.memories.length }}</span>
-              </div>
-            </div>
-            <p class="view-card-desc">{{ t('workspaceMemoryDesc') }}</p>
-            <p v-if="!personalOps.memories.length" class="view-card-desc">
-              {{ t('knowledgeEmptyMemoriesHint') }}
-            </p>
-            <div v-else class="captures-list">
-              <div
-                v-for="mem in personalOps.memories"
-                :key="mem.id"
-                class="memory-item-card"
-              >
-                <div class="memory-item-main">
-                  <strong>{{ mem.body || mem.summary }}</strong>
-                  <span class="schedule-kind-badge">{{ mem.state }}</span>
-                </div>
-                <div class="memory-item-actions">
-                  <button
-                    v-if="mem.state !== 'active'"
-                    type="button"
-                    class="mini-ghost-btn"
-                    @click="handleUpdateMemory({ id: mem.id, state: 'active' })"
-                  >
-                    {{ t('knowledgeMemoryActivateBtn') }}
-                  </button>
-                  <button
-                    v-if="mem.state !== 'forgotten'"
-                    type="button"
-                    class="mini-ghost-btn"
-                    @click="handleUpdateMemory({ id: mem.id, state: 'forgotten' })"
-                  >
-                    {{ t('knowledgeMemoryForgetBtn') }}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
+          <div class="inset-group-card">
+            <button type="button" class="inset-group-row" @click="openKnowledgeMemories()">
+              <span class="inset-row-copy">
+                <strong class="inset-row-label">{{ t('workspaceMemoryTitle') }}</strong>
+                <small class="inset-row-sub">{{ t('workspaceMemoryManageLink') }}</small>
+              </span>
+              <span class="inset-row-meta">
+                <span>{{ personalOps.memories.length }}</span>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+              </span>
+            </button>
+          </div>
         </div>
 
-        <!-- Tab 4: 任务 (SettingsDailyRoutine: Execution Route & @daily_startup) -->
+        <!-- Tab 4: 助理与自动化 (Proactivity, Approval Notifications & Daily Routine) -->
         <div
           v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'tasks'"
           class="model-hub-stack settings-tab-panel"
@@ -1127,6 +1167,7 @@ async function handleSendTestApprovalNotification() {
                   }}
                 </span>
               </div>
+              <span v-if="proactivityError" class="save-error-pill" role="alert">{{ t('proactivitySaveError') }}</span>
             </div>
             <p class="view-card-desc">{{ t('proactivitySettingsDesc') }}</p>
 
@@ -1215,105 +1256,6 @@ async function handleSendTestApprovalNotification() {
             </div>
           </section>
 
-          <!-- Monthly Spend Cap Card -->
-          <section class="hub-card spend-cap-card">
-            <div class="hub-card-header">
-              <div class="hub-card-title-group">
-                <svg class="hub-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-                  <line x1="12" y1="1" x2="12" y2="23" />
-                  <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-                </svg>
-                <h3>{{ t('spendCapTitle') }}</h3>
-                <span class="hub-count-pill">${{ monthlyCapInput }}</span>
-              </div>
-              <span v-if="capSavedNotice" class="save-feedback-pill">{{ t('spendCapSaved') }}</span>
-            </div>
-            <p class="view-card-desc">{{ t('spendCapDesc') }}</p>
-
-            <div class="spend-cap-controls">
-              <div class="spend-cap-presets-row">
-                <button
-                  v-for="preset in [5, 10, 20, 50]"
-                  :key="preset"
-                  type="button"
-                  class="spend-preset-btn"
-                  :class="{ active: monthlyCapInput === preset }"
-                  @click="saveMonthlySpendCap(preset)"
-                >
-                  ${{ preset }}
-                </button>
-              </div>
-
-              <div class="spend-cap-input-row">
-                <span class="currency-prefix">$</span>
-                <input
-                  v-model.number="monthlyCapInput"
-                  type="number"
-                  min="0"
-                  step="1"
-                  class="spend-cap-number-input"
-                  :placeholder="t('spendCapMonthly')"
-                  @keydown.enter.prevent="saveMonthlySpendCap(monthlyCapInput)"
-                />
-                <button
-                  type="button"
-                  class="mini-ghost-btn spend-save-btn"
-                  @click="saveMonthlySpendCap(monthlyCapInput)"
-                >
-                  {{ t('spendCapSaveBtn') }}
-                </button>
-              </div>
-
-              <div class="current-spend-bar">
-                <span>{{ t('spendCapCurrentSpend', { spend: (jarvisHome?.budgetState?.value?.current_spend_usd ?? 0).toFixed(2) }) }}</span>
-              </div>
-            </div>
-          </section>
-
-          <!-- Site Session Center -->
-          <SiteSessionVault />
-
-          <section class="hub-card">
-            <div class="hub-card-header">
-              <div class="hub-card-title-group">
-                <h3>{{ t('tasksSettingsTitle') }}</h3>
-              </div>
-            </div>
-            <p class="view-card-desc">{{ t('tasksSettingsDesc') }}</p>
-            <label class="provider-field">
-              <span>{{ t('executionRouteLabel') }}</span>
-              <CustomSelect
-                v-model="executionRoute"
-                :options="executionRouteOptions"
-                @change="changeExecutionRoute"
-              />
-            </label>
-          </section>
-
-          <section class="hub-card">
-            <div class="hub-card-header">
-              <div class="hub-card-title-group">
-                <h3>{{ t('privacyTrustTitle') }}</h3>
-                <span class="hub-count-pill">WP-P1</span>
-              </div>
-            </div>
-            <p class="view-card-desc">{{ t('privacyTrustDesc') }}</p>
-            <div class="inset-group-card">
-              <div class="inset-group-row static-row">
-                <span class="inset-row-label">{{ t('privacyRuleWechatLabel') }}</span>
-                <span class="inset-row-badge">{{ t('privacyWechatDefaultClosed') }}</span>
-              </div>
-              <div class="inset-group-row static-row">
-                <span class="inset-row-label">{{ t('privacyRuleIsolationLabel') }}</span>
-                <span class="inset-row-badge">{{ t('privacyIsolationActive') }}</span>
-              </div>
-              <div class="inset-group-row static-row">
-                <span class="inset-row-label">{{ t('privacyRuleTraceabilityLabel') }}</span>
-                <span class="inset-row-badge">{{ t('privacyTraceabilityEnabled') }}</span>
-              </div>
-            </div>
-          </section>
-
           <section class="hub-card">
             <div class="hub-card-header">
               <div class="hub-card-title-group">
@@ -1329,32 +1271,78 @@ async function handleSendTestApprovalNotification() {
           </section>
         </div>
 
-        <!-- Tab 5: 外观 (SettingsAppearance: Theme & Language) -->
+        <!-- Tab 5: 隐私与安全 (Dedicated Privacy, Security Lock & Website Sessions) -->
+        <div
+          v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'privacy'"
+          class="model-hub-stack settings-tab-panel"
+        >
+          <div v-if="securityLock?.state?.value?.supported" class="inset-group-card">
+            <div class="settings-row">
+              <div class="settings-row-copy">
+                <strong class="inset-row-label">{{ t('securityLockSettingsTitle') }}</strong>
+                <small class="inset-row-sub">{{ t('securityLockSettingsDesc') }}</small>
+              </div>
+              <div class="settings-row-control">
+                <SettingsSwitch
+                  :checked="securityLock.state.value.enabled"
+                  :label="t('securityLockSettingsTitle')"
+                  :disabled="securityLock.busy.value"
+                  @toggle="
+                    securityLock.toggleInSettings(!securityLock.state.value.enabled, {
+                      title: t('securityLockPromptTitle'),
+                      subtitle: t('securityLockPromptSubtitle'),
+                    })
+                  "
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Site Session Center (triggers global VirtualBrowserModal cleanly) -->
+          <SiteSessionVault />
+
+          <!-- Flattened Personal Information Boundaries (single-layer Inset Grouped, zero nested borders) -->
+          <div class="inset-group-section">
+            <span class="inset-group-heading">{{ t('privacyBoundaryHeading') }}</span>
+            <div class="inset-group-card">
+              <div class="settings-row">
+                <span class="settings-row-copy inset-row-label">{{ t('privacyRuleWechatLabel') }}</span>
+                <span class="settings-row-control inset-row-badge">{{ t('privacyWechatDefaultClosed') }}</span>
+              </div>
+              <div class="settings-row">
+                <span class="settings-row-copy inset-row-label">{{ t('privacyRuleIsolationLabel') }}</span>
+                <span class="settings-row-control inset-row-badge">{{ t('privacyIsolationActive') }}</span>
+              </div>
+              <div class="settings-row">
+                <span class="settings-row-copy inset-row-label">{{ t('privacyRuleTraceabilityLabel') }}</span>
+                <span class="settings-row-control inset-row-badge">{{ t('privacyTraceabilityEnabled') }}</span>
+              </div>
+            </div>
+            <p class="settings-group-footnote">{{ t('privacyPolicyExplainerNote') }}</p>
+          </div>
+        </div>
+
+        <!-- Tab 6: 插件 (Optional Plugins) -->
         <div
           v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'plugins'"
           class="model-hub-stack settings-tab-panel"
         >
-          <OptionalPluginsPanel :active="settingsOpen && settingsTab === 'plugins'" />
+          <OptionalPluginsPanel :active="settingsOpen && settingsView === 'home' && !showMobileRootMenu && settingsTab === 'plugins'" />
         </div>
 
+        <!-- Tab 7: 外观与语言 (Flattened Single-Layer Inset Grouped Surface — Zero Nested Card Frames) -->
         <div
           v-show="settingsView === 'home' && !showMobileRootMenu && settingsTab === 'appearance'"
           class="model-hub-stack settings-tab-panel"
         >
-          <section class="hub-card">
-            <div class="hub-card-header">
-              <div class="hub-card-title-group">
-                <h3>{{ t('appearanceSettingsTitle') }}</h3>
-              </div>
-            </div>
-            <p class="view-card-desc">{{ t('appearanceSettingsDesc') }}</p>
-
-            <div class="appearance-options-grid">
-              <div class="settings-card">
-                <div class="settings-card-info">
-                  <span class="settings-card-title">{{ t('themeLabel') }}</span>
+          <div class="inset-group-section">
+            <span class="inset-group-heading">{{ t('appearanceSettingsTitle') }}</span>
+            <div class="inset-group-card">
+              <div class="settings-row">
+                <div class="settings-row-copy">
+                  <strong class="inset-row-label">{{ t('themeLabel') }}</strong>
                 </div>
-                <div class="theme-select">
+                <div class="settings-row-control theme-select">
                   <CustomSelect
                     v-model="theme"
                     :options="themeOptions"
@@ -1362,12 +1350,11 @@ async function handleSendTestApprovalNotification() {
                   />
                 </div>
               </div>
-
-              <div class="settings-card">
-                <div class="settings-card-info">
-                  <span class="settings-card-title">{{ t('language') }}</span>
+              <div class="settings-row">
+                <div class="settings-row-copy">
+                  <strong class="inset-row-label">{{ t('language') }}</strong>
                 </div>
-                <div class="language">
+                <div class="settings-row-control language">
                   <CustomSelect
                     v-model="locale"
                     :options="languageOptions"
@@ -1376,58 +1363,24 @@ async function handleSendTestApprovalNotification() {
                 </div>
               </div>
             </div>
-
-            <div v-if="securityLock?.state?.value?.supported" class="settings-card security-lock-setting-card">
-              <div class="settings-card-info">
-                <span class="settings-card-title">{{ t('securityLockSettingsTitle') }}</span>
-                <p class="view-card-desc">{{ t('securityLockSettingsDesc') }}</p>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                class="security-lock-switch"
-                :class="{ on: securityLock.state.value.enabled }"
-                :aria-checked="securityLock.state.value.enabled"
-                :aria-label="t('securityLockSettingsTitle')"
-                :disabled="securityLock.busy.value"
-                @click="
-                  securityLock.toggleInSettings(!securityLock.state.value.enabled, {
-                    title: t('securityLockPromptTitle'),
-                    subtitle: t('securityLockPromptSubtitle'),
-                  })
-                "
-              >
-                <span class="security-lock-switch-thumb" aria-hidden="true"></span>
-              </button>
-            </div>
-          </section>
+            <p class="settings-group-footnote">{{ t('appearanceSettingsDesc') }}</p>
+          </div>
         </div>
 
-        <!-- Direct Provider Protocol Override & Connection Test Form (preserved for subpage & tests) -->
+        <!-- Direct Provider Protocol Override & Connection Test Form (single canonical route stays in Model) -->
         <div v-show="settingsView === 'provider'" class="settings-provider-subpage">
-          <div class="settings-subpage-bar">
+          <div v-if="!isCompactViewport" class="settings-subpage-bar">
             <button
               type="button"
               class="back-settings-btn"
               :aria-label="t('backToSettings')"
-              @click="
-                settingsView = 'home';
-                settingsTab = 'model';
-              "
+              @click="backFromSettings()"
             >
               ← {{ t('backToSettings') }}
             </button>
           </div>
           <form class="provider-form" @submit.prevent="saveProviderSettings(false)">
             <h3 class="provider-form-heading">{{ t('advancedProtocolOverrideTitle') }}</h3>
-            <label class="provider-field">
-              <span>{{ t('executionRouteLabel') }}</span>
-              <CustomSelect
-                v-model="executionRoute"
-                :options="executionRouteOptions"
-                @change="changeExecutionRoute"
-              />
-            </label>
 
             <label class="provider-field">
               <span>{{ t('providerKindLabel') }}</span>
@@ -1548,19 +1501,24 @@ async function handleSendTestApprovalNotification() {
             :paired="devicePaired"
             :online-state="onlineState"
             @changed="reload"
-            @connected="
-              settingsOpen = false;
-              focusPairedComposer();
-            "
+            @connected="handleHomeConnected"
           />
         </div>
 
-        <!-- Low-Profile About & System Diagnostics Footer (demoted from primary top tabs, always at bottom) -->
-        <details v-show="settingsView === 'home'" class="about-footer-details">
-          <summary class="about-footer-summary">
-            <span>{{ t('aboutFooterTitle') }} · {{ t('versionValue', { version: appBuildVersion }) }}</span>
-          </summary>
-          <div class="about-footer-body">
+        <!-- Dedicated Secondary About & System Diagnostics Destination (never repeated inside subsections) -->
+        <div v-show="settingsView === 'about'" class="model-hub-stack settings-tab-panel">
+          <div v-if="!isCompactViewport" class="settings-subpage-bar">
+            <button type="button" class="back-settings-btn" :aria-label="t('backToSettings')" @click="backFromSettings()">
+              ← {{ t('backToSettings') }}
+            </button>
+          </div>
+          <section class="hub-card">
+            <div class="hub-card-header">
+              <div class="hub-card-title-group">
+                <h3>{{ t('aboutFooterTitle') }}</h3>
+                <span class="hub-count-pill">{{ appBuildVersion }}</span>
+              </div>
+            </div>
             <p class="view-card-desc">{{ t('aboutKernelArchDesc') }}</p>
             <div class="settings-kv-list">
               <div class="settings-kv-row">
@@ -1584,8 +1542,16 @@ async function handleSendTestApprovalNotification() {
                 </code>
               </div>
             </div>
-          </div>
-        </details>
+          </section>
+        </div>
+
+        <!-- Desktop-only Low-Profile About Entry (Mobile uses the Root Settings menu row) -->
+        <div v-if="!isCompactViewport && settingsView === 'home'" class="desktop-about-footer">
+          <button type="button" class="desktop-about-link" @click="openAboutSettings()">
+            <span>{{ t('aboutFooterTitle') }} · {{ t('versionValue', { version: appBuildVersion }) }}</span>
+            <span>{{ t('aboutRowMeta') }} ›</span>
+          </button>
+        </div>
       </div>
     </section>
 </template>
@@ -1743,57 +1709,42 @@ async function handleSendTestApprovalNotification() {
   font-weight: 600;
 }
 
+.save-error-pill {
+  font-size: var(--text-2xs);
+  color: var(--error-text);
+  font-weight: 600;
+}
+
 .current-spend-bar {
   font-size: var(--text-xs);
   color: var(--text-secondary);
 }
 
-.security-lock-setting-card {
-  margin-top: var(--gap-sm);
+.desktop-about-footer {
+  margin-top: var(--gap-md);
+  padding-top: var(--gap-sm);
+  border-top: 1px solid var(--line);
+}
+
+.desktop-about-link {
+  width: 100%;
   display: flex;
-  flex-direction: row;
   align-items: center;
   justify-content: space-between;
-  gap: var(--gap-md);
-}
-
-.security-lock-switch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  width: 2.65rem;
-  height: 1.5rem;
-  min-width: 2.65rem;
-  min-height: 1.5rem;
-  flex-shrink: 0;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: var(--bg-secondary);
-  padding: 0;
+  gap: var(--gap-sm);
+  padding: 0.55rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
-.security-lock-switch.on {
-  background: var(--accent-primary);
-  border-color: var(--accent-primary);
-}
-
-.security-lock-switch-thumb {
-  position: absolute;
-  top: 50%;
-  left: 0.16rem;
-  width: 1.08rem;
-  height: 1.08rem;
-  border-radius: 9999px;
-  background: var(--text-primary);
-  transform: translateY(-50%);
-  transition: transform 0.15s ease, background 0.15s ease;
-}
-
-.security-lock-switch.on .security-lock-switch-thumb {
-  transform: translate(1.18rem, -50%);
-  background: var(--text-on-accent);
+.desktop-about-link:hover {
+  background: var(--bg-secondary);
+  border-color: var(--line);
+  color: var(--text-primary);
 }
 
 .approval-notify-card {

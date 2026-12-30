@@ -26,7 +26,7 @@ export function mapClientPointToRemote({
 </script>
 
 <script setup>
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps({
@@ -58,6 +58,8 @@ const sensitiveInputFocused = ref(false);
 const zoomLevel = ref(1);
 const panOffset = ref({ x: 0, y: 0 });
 const stageRef = ref(null);
+const modalRef = ref(null);
+let previousFocusedEl = null;
 let isPointerDown = false;
 let lastMoveTime = 0;
 
@@ -334,7 +336,13 @@ watch(
       zoomLevel.value = 1;
       sensitiveInputFocused.value = false;
       inputMode.value = 'text';
+      if (typeof document !== 'undefined') {
+        previousFocusedEl = document.activeElement;
+      }
       connectWs(newId);
+      void nextTick(() => {
+        modalRef.value?.focus?.();
+      });
     } else {
       if (ws.value) {
         try {
@@ -343,6 +351,14 @@ watch(
         ws.value = null;
       }
       currentFrameSrc.value = '';
+      if (previousFocusedEl && previousFocusedEl.isConnected && !previousFocusedEl.disabled) {
+        previousFocusedEl.focus?.();
+      } else if (typeof document !== 'undefined') {
+        const container = previousFocusedEl?.closest?.('section, .settings-panel') || document.querySelector('.settings-panel');
+        const fallback = container?.querySelector?.('input:not(:disabled), button:not(:disabled), [tabindex="-1"]');
+        (fallback || container)?.focus?.();
+      }
+      previousFocusedEl = null;
     }
   },
   { immediate: true },
@@ -362,11 +378,13 @@ onUnmounted(() => {
   <Teleport to="body">
     <div
       v-if="activeTakeover"
+      ref="modalRef"
+      tabindex="-1"
       class="virtual-browser-backdrop"
       role="dialog"
       aria-modal="true"
       :aria-label="t('browserTakeoverTitle')"
-      @keydown.esc="cancelTakeover"
+      @keydown.esc.stop="cancelTakeover"
     >
       <div
         class="virtual-browser-container"

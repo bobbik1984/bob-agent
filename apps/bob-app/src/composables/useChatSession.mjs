@@ -1,4 +1,5 @@
 import { normalizePrimaryDrawer } from '../navigation-ia.mjs';
+import { normalizeSettingsTab, normalizeSettingsView } from '../settings-ia.mjs';
 import {markRecentProject} from '../recent-projects.mjs';
 import { computed, nextTick, ref, watch } from 'vue';
 import { isBobNodeRuntime } from '../http-bridge.mjs';
@@ -505,8 +506,9 @@ try { immersive.value = localStorage.getItem('bob-immersive') === 'true'; } catc
 watch(immersive, value => { try { localStorage.setItem('bob-immersive', String(value)); } catch {} });
 const immersiveActive = computed(() => immersive.value && activeDrawer.value === 'chat' && !settingsOpen.value);
 const settingsView = ref('home'); // 'home' | 'device' | 'provider'
-const settingsTab = ref('model'); // 'model' | 'connection' | 'workspace' | 'tasks' | 'appearance' | 'about'
+const settingsTab = ref('model'); // 'model' | 'connection' | 'workspace' | 'tasks' | 'privacy' | 'plugins' | 'appearance'
 const settingsMobileRoot = ref(false);
+const knowledgeSubtab = ref('notes'); // 'notes' | 'tickets' | 'memories' | 'decisions'
 const navigationOpen = ref(false);
 const devicePanel = ref(null);
 const deviceCapabilities = ref(null);
@@ -578,9 +580,11 @@ async function switchPrimaryDrawer(drawer) {
     return;
   }
   navigationOpen.value = false;
+  closeProjectDetail();
   previousNonSettingsDrawer.value = drawer;
   activeDrawer.value = drawer;
   settingsOpen.value = false;
+  settingsMobileRoot.value = false;
   if (drawer === 'schedule' || drawer === 'knowledge' || drawer === 'inbox') {
     if (available && kernelBridge.syncHome) {
       void kernelBridge.syncHome().then(async status => {
@@ -601,84 +605,189 @@ async function switchPrimaryDrawer(drawer) {
   }
 }
 
-function toggleSettingsHome() {
-  if (settingsOpen.value && settingsView.value === 'home') {
-    settingsOpen.value = false;
-    activeDrawer.value = previousNonSettingsDrawer.value || 'chat';
-  } else {
-    if (activeDrawer.value !== 'settings') {
-      previousNonSettingsDrawer.value = activeDrawer.value;
-    }
-    activeDrawer.value = 'settings';
-    navigationOpen.value = false;
-    settingsView.value = 'home';
-    settingsTab.value = 'model';
-    settingsMobileRoot.value = Boolean(layoutState.value.isCompact);
-    settingsOpen.value = true;
-    void ctx.loadModelHub();
-    void ctx.loadPersonalOps();
+function navigateToChat() {
+  navigationOpen.value = false;
+  closeProjectDetail();
+  previousNonSettingsDrawer.value = 'chat';
+  activeDrawer.value = 'chat';
+  settingsOpen.value = false;
+  settingsMobileRoot.value = false;
+}
+
+let attachmentSessionEpoch = 0;
+
+async function activateLocalConversation(cid, { draftText = '' } = {}) {
+  attachmentSessionEpoch += 1;
+  remoteConversation.value = null;
+  try {
+    localStorage.removeItem('bob-active-remote');
+  } catch {}
+  clearEphemeralShareContext();
+  locallyAccepted.clear();
+  messages.value = [];
+  executions.value = [];
+  composerAttachments.value = [];
+  fault.value = null;
+  executionFault.value = null;
+  sessionId.value = cid;
+  newConversationPending.value = false;
+  clientState.selectedConversation = cid;
+  saveClientState(clientState);
+  draft.value = draftText;
+  controller.loadDraft(draftText, 0);
+  previousNonSettingsDrawer.value = 'chat';
+  activeDrawer.value = 'chat';
+  settingsOpen.value = false;
+  settingsMobileRoot.value = false;
+  navigationOpen.value = false;
+  closeProjectDetail();
+  await reload();
+}
+
+async function openSettings({ tab = null, view = 'home' } = {}) {
+  if (activeDrawer.value !== 'settings' && !settingsOpen.value) {
+    previousNonSettingsDrawer.value = normalizePrimaryDrawer(activeDrawer.value);
+  }
+  const normalizedView = normalizeSettingsView(view);
+  activeDrawer.value = 'settings';
+  navigationOpen.value = false;
+  closeProjectDetail();
+  settingsView.value = normalizedView;
+  settingsOpen.value = true;
+  if (tab) {
+    const normalized = normalizeSettingsTab(tab);
+    settingsTab.value = normalized;
+    settingsMobileRoot.value = false;
+    await switchSettingsTab(normalized, { view: normalizedView });
+    return;
+  }
+  if (normalizedView === 'about') {
+    settingsMobileRoot.value = false;
+    return;
+  }
+  settingsTab.value = 'model';
+  settingsMobileRoot.value = Boolean(layoutState.value.isCompact);
+  void ctx.loadModelHub?.();
+  void ctx.loadPersonalOps?.();
+  if (available && !remoteConversation.value && sessionId.value && kernelBridge.routeGet) {
+    const targetSession = sessionId.value;
+    void kernelBridge.routeGet(targetSession).then(r => {
+      if (r && sessionId.value === targetSession && !remoteConversation.value) {
+        ctx.executionRoute.value = r;
+      }
+    }).catch(() => {});
   }
 }
 
-async function switchSettingsTab(tab) {
-  settingsTab.value = tab;
+function closeSettings() {
+  settingsOpen.value = false;
   settingsView.value = 'home';
   settingsMobileRoot.value = false;
-  if (tab === 'connection') {
+  activeDrawer.value = previousNonSettingsDrawer.value || 'chat';
+}
+
+function backFromSettings() {
+  if (!settingsOpen.value) return;
+  if (settingsView.value === 'provider') {
+    settingsView.value = 'home';
+    settingsTab.value = 'model';
+    settingsMobileRoot.value = false;
+    return;
+  }
+  if (settingsView.value === 'about') {
+    settingsView.value = 'home';
+    settingsMobileRoot.value = Boolean(layoutState.value.isCompact);
+    return;
+  }
+  if (layoutState.value.isCompact && !settingsMobileRoot.value) {
+    settingsMobileRoot.value = true;
+    return;
+  }
+  closeSettings();
+}
+
+function toggleSettingsHome() {
+  if (settingsOpen.value && settingsView.value === 'home') {
+    closeSettings();
+  } else {
+    void openSettings();
+  }
+}
+
+async function switchSettingsTab(tab, { view = 'home' } = {}) {
+  const normalized = normalizeSettingsTab(tab);
+  settingsTab.value = normalized;
+  settingsView.value = normalizeSettingsView(view);
+  settingsMobileRoot.value = false;
+  if (normalized === 'connection') {
     await nextTick();
     await devicePanel.value?.openDetails();
-  } else if (tab === 'model') {
-    await ctx.loadModelHub();
-  } else if (tab === 'workspace') {
-    await ctx.loadPersonalOps();
-  } else if (tab === 'tasks') {
-    if (available && sessionId.value && kernelBridge.routeGet) {
-      const r = await kernelBridge.routeGet(sessionId.value).catch(() => null);
-      if (r) ctx.executionRoute.value = r;
+  } else if (normalized === 'model') {
+    await ctx.loadModelHub?.();
+    if (available && !remoteConversation.value && sessionId.value && kernelBridge.routeGet) {
+      const targetSession = sessionId.value;
+      const r = await kernelBridge.routeGet(targetSession).catch(() => null);
+      if (r && sessionId.value === targetSession && !remoteConversation.value) {
+        ctx.executionRoute.value = r;
+      }
+    }
+  } else if (normalized === 'workspace') {
+    await ctx.loadPersonalOps?.();
+  } else if (normalized === 'tasks') {
+    if (available && !remoteConversation.value && sessionId.value && kernelBridge.routeGet) {
+      const targetSession = sessionId.value;
+      const r = await kernelBridge.routeGet(targetSession).catch(() => null);
+      if (r && sessionId.value === targetSession && !remoteConversation.value) {
+        ctx.executionRoute.value = r;
+      }
     }
   }
 }
 
 async function openDevices() {
-  if (activeDrawer.value !== 'settings') {
-    previousNonSettingsDrawer.value = activeDrawer.value;
-  }
-  activeDrawer.value = 'settings';
-  settingsView.value = 'home';
-  settingsTab.value = 'connection';
-  settingsMobileRoot.value = false;
-  settingsOpen.value = true;
-  await nextTick();
-  await devicePanel.value?.openDetails();
+  await openSettings({ tab: 'connection' });
 }
 
 const settingsPanel = ref(null);
 let settingsTrigger = null;
+function focusFirstVisibleSettingsControl() {
+  const root = settingsPanel.value;
+  if (!root) return;
+  const candidates = root.querySelectorAll('button,select,input,textarea,summary,[tabindex="0"]');
+  for (const el of candidates) {
+    if (el.disabled) continue;
+    if (typeof el.getClientRects === 'function' && el.getClientRects().length === 0) continue;
+    el.focus?.();
+    return;
+  }
+  root.focus?.();
+}
 watch(settingsOpen, async open => {
   if (open) settingsTrigger = document.activeElement;
   else if (activeDrawer.value === 'settings') {
     activeDrawer.value = previousNonSettingsDrawer.value || 'chat';
   }
   await nextTick();
-  if (open) settingsPanel.value?.querySelector('button')?.focus();
-  else settingsTrigger?.focus();
+  if (open) focusFirstVisibleSettingsControl();
+  else if (settingsTrigger && settingsTrigger.isConnected) settingsTrigger.focus?.();
 });
-watch(settingsView, async () => {
+watch([settingsView, settingsMobileRoot], async () => {
   if (!settingsOpen.value) return;
   await nextTick();
-  settingsPanel.value?.querySelector('button')?.focus();
+  focusFirstVisibleSettingsControl();
 });
 
 function settingsKeydown(event) {
   if (event.key === 'Escape') {
     event.preventDefault();
-    settingsOpen.value = false;
+    event.stopPropagation();
+    backFromSettings();
     return;
   }
   if (event.key !== 'Tab') return;
   const controls = [
     ...settingsPanel.value.querySelectorAll('button,select,input,textarea,summary,[tabindex="0"]'),
-  ].filter(el => !el.disabled && el.getClientRects().length);
+  ].filter(el => !el.disabled && (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0));
   const first = controls[0];
   const last = controls.at(-1);
   if (event.shiftKey && document.activeElement === first) {
@@ -898,7 +1007,10 @@ async function readImageComposerAttachment(f, onProgress) {
 
 async function handleComposerFiles(event) {
   const files = Array.from(event?.target?.files || []);
+  const startSession = sessionId.value;
+  const startEpoch = attachmentSessionEpoch;
   for (const f of files) {
+    if (sessionId.value !== startSession || attachmentSessionEpoch !== startEpoch) break;
     const id = crypto.randomUUID();
     const textCandidate =
       isTextComposerFile(f) && (f.size || 0) <= 256 * 1024;
@@ -921,6 +1033,7 @@ async function handleComposerFiles(event) {
     };
     composerAttachments.value = [...composerAttachments.value, item];
     const updateItem = patch => {
+      if (sessionId.value !== startSession || attachmentSessionEpoch !== startEpoch) return;
       composerAttachments.value = composerAttachments.value.map(att =>
         att.id === id ? { ...att, ...patch } : att,
       );
@@ -3164,6 +3277,12 @@ const statusKeys = {
     settingsView,
     settingsTab,
     settingsMobileRoot,
+    knowledgeSubtab,
+    openSettings,
+    closeSettings,
+    backFromSettings,
+    navigateToChat,
+    activateLocalConversation,
     navigationOpen,
     devicePanel,
     deviceCapabilities,

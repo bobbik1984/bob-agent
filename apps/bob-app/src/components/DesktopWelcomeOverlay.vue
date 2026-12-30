@@ -27,6 +27,7 @@ const {
   settingsOpen,
   settingsTab,
   settingsView,
+  openSettings,
 } = inject('bobAppShell');
 
 const isDesktopTauri = isDesktopTauriWindow();
@@ -100,9 +101,13 @@ async function handleSaveKey() {
 
 function handleConnectHome() {
   dismissWelcome();
-  if (settingsOpen) settingsOpen.value = true;
+  if (typeof openSettings === 'function') {
+    void openSettings({ tab: 'connection' });
+    return;
+  }
+  if (settingsView) settingsView.value = 'home';
   if (settingsTab) settingsTab.value = 'connection';
-  if (settingsView) settingsView.value = 'main';
+  if (settingsOpen) settingsOpen.value = true;
 }
 </script>
 

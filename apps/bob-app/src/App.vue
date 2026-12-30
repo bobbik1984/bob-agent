@@ -20,6 +20,7 @@ import TopbarMoreMenu from './components/TopbarMoreMenu.vue';
 import HtmlDeliveryReviewPanel from './components/HtmlDeliveryReviewPanel.vue';
 import ShareIntakeSheet from './components/ShareIntakeSheet.vue';
 import { PRIMARY_DESTINATIONS, isTopbarSessionConfigVisible } from './navigation-ia.mjs';
+import { resolveSettingsTopbarTitleKey } from './settings-ia.mjs';
 import { bindViewport } from './viewport.mjs';
 import { isBobNodeRuntime } from './http-bridge.mjs';
 import { getProviderLogo } from './layout-mode.mjs';
@@ -66,6 +67,9 @@ const {
   immersiveActive,
   settingsView,
   settingsTab,
+  settingsMobileRoot,
+  openSettings,
+  backFromSettings,
   navigationOpen,
   deviceCapabilities,
   currentConversation,
@@ -93,9 +97,8 @@ const showDesktopWorkspacePanels = computed(() => shouldShowDesktopWorkspacePane
 const showRemoteSessionConfigBtn = computed(() => isTopbarSessionConfigVisible({ activeDrawer: activeDrawer.value, settingsOpen: settingsOpen.value, hasRemoteConversation: Boolean(remoteConversation.value) }));
 const inboxBadgeCount = computed(() => inbox?.unsortedCount?.value ?? inbox?.unsortedCount ?? 0);
 const topbarTitle = computed(() => {
-  if (settingsOpen.value || activeDrawer.value === 'settings') {
-    return t(settingsView.value === 'provider' ? 'directModelProvider' : settingsTab.value === 'connection' ? 'deviceAndConnection' : 'settings');
-  }
+  const settingsKey = resolveSettingsTopbarTitleKey({ settingsOpen: settingsOpen.value, activeDrawer: activeDrawer.value, settingsView: settingsView.value, settingsTab: settingsTab.value, settingsMobileRoot: settingsMobileRoot.value, isCompact: layoutState.value.isCompact });
+  if (settingsKey) return t(settingsKey);
   const dest = PRIMARY_DESTINATIONS.find(d => d.id === activeDrawer.value);
   if (dest && dest.id !== 'chat') return t(dest.titleKey);
   return currentConversation.value;
@@ -182,7 +185,7 @@ const liveAgentOrbMood = computed(() => {
   const hasActiveTask = (jarvisHome?.activeWorkerTasks?.value?.length || 0) > 0;
   return (shell.dispatchPending?.value || shell.saving?.value || shell.activeExecution?.value || hasActiveRun || hasActiveTask) ? 'thinking' : 'idle';
 });
-const orbContextKey = computed(() => `${activeDrawer.value}:${settingsOpen.value}:${remoteConversation.value?.session?.id || ''}`);
+const orbContextKey = computed(() => `${activeDrawer.value}:${settingsOpen.value}:${settingsView.value}:${settingsTab.value}:${settingsMobileRoot.value}:${sessionId.value || ''}:${remoteConversation.value?.session?.id || ''}`);
 function handleOpenOrbRun(run) {
   const nodes = modelHub?.value?.state?.remote_nodes || [];
   const node = nodes.find(n => n && n.id === run?.connection_id);
@@ -229,6 +232,7 @@ function handleGlobalPointerDown(event) {
 
 function handleGlobalKeydown(event) {
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'n') {
+    if (securityLock.isBlocked.value || settingsOpen.value || projectDetailOpen.value) return;
     event.preventDefault();
     if (quickNoteOpen.value) quickNoteOpen.value = false;
     else void openQuickNoteOverlay();
@@ -248,6 +252,11 @@ function handleGlobalKeydown(event) {
     event.preventDefault();
     quickSwitcherOpen.value = false;
     quickSwitcherSearchQuery.value = '';
+    return;
+  }
+  if (event.key === 'Escape' && settingsOpen.value && !jarvisHome?.activeTakeover?.value) {
+    event.preventDefault();
+    backFromSettings();
   }
 }
 
@@ -317,8 +326,12 @@ onUnmounted(() => {
       { 'is-mobile': layoutState.isCompact, 'is-immersive': immersiveActive },
     ]"
   >
-    <header v-if="!securityLock.isBlocked.value" class="topbar" :class="{ 'topbar-centered-orb': isMainAssistantView }">
-      <button v-if="layoutState.isCompact && activeDrawer === 'chat' && !settingsOpen" type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="navigationOpen" @click="navigationOpen = !navigationOpen">
+    <header v-if="!securityLock.isBlocked.value" class="topbar" :class="{ 'topbar-centered-orb': isMainAssistantView, 'topbar-compact-settings': layoutState.isCompact && settingsOpen }">
+      <button v-if="layoutState.isCompact && settingsOpen" type="button" class="topbar-back-btn" :aria-label="t('backToSettings')" @click="backFromSettings()">
+        <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+        <span>{{ t(settingsMobileRoot ? 'close' : 'settings') }}</span>
+      </button>
+      <button v-else-if="layoutState.isCompact && activeDrawer === 'chat' && !settingsOpen" type="button" class="icon-button topbar-nav-toggle" :aria-label="t('openNavigation')" :aria-expanded="navigationOpen" @click="navigationOpen = !navigationOpen">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h15M4 15h9" /></svg>
         <span v-if="totalUnreadCount > 0" class="unread-dot" aria-hidden="true"></span>
       </button>
@@ -330,26 +343,12 @@ onUnmounted(() => {
       <span v-else class="page-name">
         <span class="page-name-label">{{ topbarTitle }}</span>
       </span>
-      <TopbarNodeMenu :device-paired="devicePaired" :device-online="deviceOnline" :device-sync-phase="deviceSyncPhase" :home-fault="homeFault" :remote-conversation="remoteConversation" :connection-target="connectionTarget" :connection-label="connectionLabel" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :context-key="orbContextKey" @refresh="forceRefreshActiveConversation" @manage-nodes="handleWorkOpenSettingsTab('connection')" />
-      <button v-if="globalPendingDecisionCount > 0" type="button" class="topbar-decision-pill" @click="handleOpenPendingDecision"><span class="topbar-decision-dot" aria-hidden="true"></span><span>{{ t('topbarPendingDecisions', { count: globalPendingDecisionCount }) }}</span></button>
+      <TopbarNodeMenu v-if="!(layoutState.isCompact && settingsOpen)" :device-paired="devicePaired" :device-online="deviceOnline" :device-sync-phase="deviceSyncPhase" :home-fault="homeFault" :remote-conversation="remoteConversation" :connection-target="connectionTarget" :connection-label="connectionLabel" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :context-key="orbContextKey" @refresh="forceRefreshActiveConversation" @manage-nodes="handleWorkOpenSettingsTab('connection')" />
+      <button v-if="globalPendingDecisionCount > 0 && !(layoutState.isCompact && settingsOpen)" type="button" class="topbar-decision-pill" @click="handleOpenPendingDecision"><span class="topbar-decision-dot" aria-hidden="true"></span><span>{{ t('topbarPendingDecisions', { count: globalPendingDecisionCount }) }}</span></button>
       <button v-if="showRemoteSessionConfigBtn" type="button" class="icon-button topbar-session-config" :aria-expanded="remoteSessionConfigOpen" :aria-label="t('sessionConfigTitle')" :title="t('sessionConfigTitle')" @click="remoteSessionConfigOpen = !remoteSessionConfigOpen">
         <svg class="topbar-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" /></svg>
       </button>
-      <TopbarMoreMenu
-        :is-compact="layoutState.isCompact"
-        :immersive="immersive"
-        :can-promote-to-work="Boolean(activeDrawer === 'chat' && !remoteConversation && !isMainAssistantView && messages?.length > 0)"
-        :can-customize-widgets="Boolean(activeDrawer === 'chat' && !remoteConversation && (!sessionId || sessionId === assistantConversationId))"
-        :widget-sheet-open="Boolean(jarvisHome?.widgetSheetOpen?.value)"
-        :subscription-quotas="subscriptionQuotas"
-        :quota-checkpoint="quotaCheckpoint"
-        :context-key="orbContextKey"
-        @open="handleConversationMenuOpen"
-        @toggle-immersive="immersive = !immersive"
-        @open-settings="settingsOpen = true"
-        @promote-to-work="promoteConversationToWork()"
-        @toggle-widgets="jarvisHome.widgetSheetOpen.value = !jarvisHome.widgetSheetOpen.value; jarvisHome.editingWidgets.value = jarvisHome.widgetSheetOpen.value"
-      />
+      <TopbarMoreMenu v-if="!(layoutState.isCompact && settingsOpen)" :is-compact="layoutState.isCompact" :immersive="immersive" :can-promote-to-work="Boolean(activeDrawer === 'chat' && !remoteConversation && !isMainAssistantView && messages?.length > 0)" :can-customize-widgets="Boolean(activeDrawer === 'chat' && !remoteConversation && (!sessionId || sessionId === assistantConversationId))" :widget-sheet-open="Boolean(jarvisHome?.widgetSheetOpen?.value)" :subscription-quotas="subscriptionQuotas" :quota-checkpoint="quotaCheckpoint" :context-key="orbContextKey" @open="handleConversationMenuOpen" @toggle-immersive="immersive = !immersive" @open-settings="openSettings()" @promote-to-work="promoteConversationToWork()" @toggle-widgets="jarvisHome.widgetSheetOpen.value = !jarvisHome.widgetSheetOpen.value; jarvisHome.editingWidgets.value = jarvisHome.widgetSheetOpen.value" />
       <DesktopWindowControls />
     </header>
 
@@ -416,7 +415,7 @@ onUnmounted(() => {
         <SettingsView />
 
         <ScheduleView
-          v-if="activeDrawer === 'schedule'"
+          v-if="!settingsOpen && activeDrawer === 'schedule'"
           :schedules="personalOps.schedules"
           :notes="personalOps.notes"
           :recognizing-ticket="recognizingTicket"
@@ -435,7 +434,7 @@ onUnmounted(() => {
         />
 
         <KnowledgeView
-          v-if="activeDrawer === 'knowledge' || activeDrawer === 'inbox'"
+          v-if="!settingsOpen && (activeDrawer === 'knowledge' || activeDrawer === 'inbox')"
           :notes="personalOps.notes"
           :captures="personalOps.captures"
           :memories="personalOps.memories"

@@ -491,20 +491,30 @@ async function handleStartTodoSession({ projectId, todo }) {
       .catch(() => null);
     if (snap) {
       applyCatalogPreferences(snap);
-      locallyAccepted.clear();
-      sessionId.value = cid;
-      newConversationPending.value = false;
-      clientState.selectedConversation = cid;
-      saveClientState(clientState);
-      draft.value = promptText;
-      controller.loadDraft(promptText, 0);
-      activeDrawer.value = 'chat';
-      settingsOpen.value = false;
-      navigationOpen.value = false;
-      await reload();
+      if (typeof ctx.activateLocalConversation === 'function') {
+        await ctx.activateLocalConversation(cid, { draftText: promptText });
+      } else {
+        ctx.remoteConversation && (ctx.remoteConversation.value = null);
+        try { localStorage.removeItem('bob-active-remote'); } catch {}
+        locallyAccepted.clear();
+        sessionId.value = cid;
+        newConversationPending.value = false;
+        clientState.selectedConversation = cid;
+        saveClientState(clientState);
+        draft.value = promptText;
+        controller.loadDraft(promptText, 0);
+        activeDrawer.value = 'chat';
+        settingsOpen.value = false;
+        navigationOpen.value = false;
+        await reload();
+      }
     }
   } else {
-    activeDrawer.value = 'chat';
+    if (typeof ctx.navigateToChat === 'function') ctx.navigateToChat();
+    else {
+      activeDrawer.value = 'chat';
+      settingsOpen.value = false;
+    }
     draft.value = promptText;
     controller.loadDraft(promptText, 0);
   }

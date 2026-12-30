@@ -5,6 +5,10 @@ const {
   t,
   catalog,
   layoutState,
+  activeDrawer,
+  settingsOpen,
+  navigationOpen,
+  projectDetailOpen,
   isDraggingFab,
   fabPos,
   onFabPointerDown,
@@ -46,9 +50,9 @@ async function handleOrganizeCurrentInfo() {
 </script>
 
 <template>
-    <!-- Draggable Edge-Snapping QuickNote Floating Bubble (mobile only; desktop uses left rail button + Ctrl+Shift+N) -->
+    <!-- Draggable Edge-Snapping QuickNote Floating Bubble (compact unobstructed Chat only) -->
     <button
-      v-if="layoutState?.isCompact"
+      v-if="layoutState?.isCompact && activeDrawer === 'chat' && !settingsOpen && !navigationOpen && !projectDetailOpen"
       type="button"
       class="mobile-fab"
       :class="{

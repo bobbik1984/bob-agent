@@ -14,6 +14,7 @@ import {checkPath,pathState,pathHealth} from './path-health.mjs';
 import NodeConnect from './NodeConnect.vue';
 import NodeToolSettings from './NodeToolSettings.vue';
 import NodeStorageManagerModal from './components/NodeStorageManagerModal.vue';
+import SettingsSwitch from './components/SettingsSwitch.vue';
 const addNode = ref(false);
 const webScannerOpen = ref(false);
 const storageModalState = ref({ open: false, connectionId: 'local', nodeName: 'Local' });
@@ -170,6 +171,17 @@ const devices = computed(()=>deviceGroups(connections.value));
 const testing=ref({});
 function isDeviceEnabled(device) {
   return (device?.paths || []).some(p => p && p.enabled !== false);
+}
+function isDeviceReachable(device) {
+  return (device?.paths || []).some(p => p && p.enabled !== false && pathState(p) === 'readable');
+}
+function deviceLiveState(device) {
+  if (!isDeviceEnabled(device)) return 'disabled';
+  const enabledPaths = (device?.paths || []).filter(p => p && p.enabled !== false);
+  if (enabledPaths.some(p => pathState(p) === 'readable')) return 'online';
+  if (enabledPaths.some(p => pathState(p) === 'checking')) return 'checking';
+  if (enabledPaths.some(p => pathState(p) === 'failed')) return 'offline';
+  return 'unverified';
 }
 function devicePrimarySubtitle(device) {
   const first = (device?.paths || [])[0];
@@ -603,25 +615,19 @@ onUnmounted(() => {
       <article v-for="device in devices" :key="device.id" class="connection-device" :class="{ 'device-expanded': Boolean(expandedDevices[device.id]) }">
         <div class="connection-device-summary-row">
           <button type="button" class="connection-device-toggle-head" :aria-expanded="Boolean(expandedDevices[device.id])" @click="toggleDeviceDetails(device.id)">
-            <span class="device-live-indicator" :class="{ on: isDeviceEnabled(device) }" aria-hidden="true"></span>
+            <span class="device-live-indicator" :class="[deviceLiveState(device), { on: isDeviceReachable(device) }]" aria-hidden="true"></span>
             <span class="connection-device-summary-text">
               <strong>{{ device.label }}</strong>
               <small>{{ devicePrimarySubtitle(device) }}</small>
             </span>
           </button>
           <div class="connection-device-summary-actions">
-            <button
-              type="button"
-              role="switch"
-              class="security-lock-switch node-toggle-switch"
-              :class="{ on: isDeviceEnabled(device) }"
-              :aria-checked="isDeviceEnabled(device)"
-              :aria-label="device.label"
+            <SettingsSwitch
+              :checked="isDeviceEnabled(device)"
+              :label="device.label"
               :disabled="Boolean(togglingDevice[device.id]) || connectionBusy"
-              @click.stop="toggleDeviceEnabled(device)"
-            >
-              <span class="security-lock-switch-thumb" aria-hidden="true"></span>
-            </button>
+              @toggle="toggleDeviceEnabled(device)"
+            />
           </div>
         </div>
         <div class="connection-device-details">

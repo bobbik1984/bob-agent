@@ -805,15 +805,22 @@ export function useJarvisHome(ctx = {}) {
     await refreshSiteSessions();
   }
 
+  let confirmedProactivity = null;
+  let proactivitySeq = 0;
+  let confirmedProactivitySeq = 0;
+
   async function refreshProactivity() {
     if (typeof ctx.kernelBridge?.proactivityGet === 'function') {
       try {
         const res = await ctx.kernelBridge.proactivityGet().catch(() => null);
         if (res && typeof res === 'object') {
-          proactivityState.value = {
+          const next = {
             ...proactivityState.value,
             ...res,
           };
+          proactivityState.value = next;
+          confirmedProactivity = { ...next };
+          confirmedProactivitySeq = proactivitySeq;
           return proactivityState.value;
         }
       } catch {}
@@ -822,6 +829,9 @@ export function useJarvisHome(ctx = {}) {
   }
 
   async function saveProactivity(levelOrObj, quietHoursStart, quietHoursEnd) {
+    if (!confirmedProactivity) {
+      confirmedProactivity = { ...proactivityState.value };
+    }
     let level = proactivityState.value.level;
     let qStart = proactivityState.value.quietHoursStart || '22:00';
     let qEnd = proactivityState.value.quietHoursEnd || '08:00';
@@ -836,20 +846,43 @@ export function useJarvisHome(ctx = {}) {
       if (quietHoursEnd !== undefined) qEnd = quietHoursEnd;
     }
 
-    proactivityState.value = {
+    const nextState = {
       level,
       quietHoursStart: qStart,
       quietHoursEnd: qEnd,
     };
+    const seq = ++proactivitySeq;
+    proactivityState.value = nextState;
 
-    if (typeof ctx.kernelBridge?.proactivitySet === 'function') {
-      await ctx.kernelBridge.proactivitySet({
-        level,
-        quietHoursStart: qStart,
-        quietHoursEnd: qEnd,
-      }).catch(() => null);
+    if (typeof ctx.kernelBridge?.proactivitySet !== 'function') {
+      if (seq === proactivitySeq) {
+        proactivityState.value = { ...confirmedProactivity };
+      }
+      return { ok: false, state: proactivityState.value };
     }
-    return proactivityState.value;
+
+    try {
+      const res = await ctx.kernelBridge.proactivitySet(nextState);
+      if (res === false || res?.ok === false) {
+        if (seq === proactivitySeq) {
+          proactivityState.value = { ...confirmedProactivity };
+        }
+        return { ok: false, state: proactivityState.value };
+      }
+      if (seq >= confirmedProactivitySeq) {
+        confirmedProactivity = { ...nextState };
+        confirmedProactivitySeq = seq;
+      }
+      if (seq === proactivitySeq) {
+        proactivityState.value = { ...confirmedProactivity };
+      }
+      return { ok: true, state: proactivityState.value };
+    } catch {
+      if (seq === proactivitySeq) {
+        proactivityState.value = { ...confirmedProactivity };
+      }
+      return { ok: false, state: proactivityState.value };
+    }
   }
 
   async function saveRoutine(cardId) {

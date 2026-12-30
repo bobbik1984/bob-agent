@@ -1957,5 +1957,15 @@
   "ticketUploadAndRecognizeDesc": "自动识别登机牌、火车票、电影票并提取核验码",
   "ticketManualCreateDesc": "手动填写班次、时刻、座位与取票码",
   "ticketArchiveExpand": "展开",
-  "ticketArchiveCollapse": "收起"
+  "ticketArchiveCollapse": "收起",
+  "tabPrivacy": "隐私",
+  "settingsGroupWorkAuto": "工作与自动化",
+  "settingsMenuAssistantAuto": "助理与自动化",
+  "settingsMenuAppearanceLang": "外观与语言",
+  "spendCapSaveError": "保存失败，请重试",
+  "proactivitySaveError": "保存失败，已恢复原设置",
+  "workspaceMemoryManageLink": "前往「资料 → 长期记忆」管理",
+  "aboutRowMeta": "诊断与内核",
+  "privacyBoundaryHeading": "个人信息边界说明",
+  "privacyPolicyExplainerNote": "以上边界由内核存储与检索隔离规则保障；当前为架构策略说明，非实时审计探针。"
 }

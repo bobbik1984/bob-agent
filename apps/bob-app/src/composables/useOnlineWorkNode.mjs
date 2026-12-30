@@ -369,14 +369,20 @@ async function handleWorkCreateConversation(projectId) {
     .catch(() => null);
   if (snap) {
     applyCatalogPreferences(snap);
-    locallyAccepted.clear();
-    sessionId.value = cid;
-    draft.value = '';
-    controller.loadDraft('', 0);
-    activeDrawer.value = 'chat';
-    settingsOpen.value = false;
-    navigationOpen.value = false;
-    await reload();
+    if (typeof ctx.activateLocalConversation === 'function') {
+      await ctx.activateLocalConversation(cid, { draftText: '' });
+    } else {
+      ctx.remoteConversation && (ctx.remoteConversation.value = null);
+      try { localStorage.removeItem('bob-active-remote'); } catch {}
+      locallyAccepted.clear();
+      sessionId.value = cid;
+      draft.value = '';
+      controller.loadDraft('', 0);
+      activeDrawer.value = 'chat';
+      settingsOpen.value = false;
+      navigationOpen.value = false;
+      await reload();
+    }
   }
 }
 
@@ -388,7 +394,13 @@ async function handleWorkOpenConversation(convId) {
 }
 
 async function handleWorkOpenSettingsTab(tab) {
-  previousNonSettingsDrawer.value = activeDrawer.value === 'settings' ? 'chat' : activeDrawer.value;
+  if (typeof ctx.openSettings === 'function') {
+    await ctx.openSettings({ tab });
+    return;
+  }
+  if (activeDrawer.value !== 'settings' && !settingsOpen.value) {
+    previousNonSettingsDrawer.value = activeDrawer.value;
+  }
   activeDrawer.value = 'settings';
   navigationOpen.value = false;
   settingsOpen.value = true;

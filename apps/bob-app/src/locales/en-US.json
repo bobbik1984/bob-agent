@@ -1957,5 +1957,15 @@
   "ticketUploadAndRecognizeDesc": "Scan boarding passes, train or movie tickets & extract QR",
   "ticketManualCreateDesc": "Enter number, time, seat & booking code manually",
   "ticketArchiveExpand": "Show",
-  "ticketArchiveCollapse": "Hide"
+  "ticketArchiveCollapse": "Hide",
+  "tabPrivacy": "Privacy",
+  "settingsGroupWorkAuto": "Work & Automation",
+  "settingsMenuAssistantAuto": "Assistant & Automation",
+  "settingsMenuAppearanceLang": "Appearance & Language",
+  "spendCapSaveError": "Save failed, please retry",
+  "proactivitySaveError": "Save failed; restored previous level",
+  "workspaceMemoryManageLink": "Manage in Library → Memories",
+  "aboutRowMeta": "Diagnostics",
+  "privacyBoundaryHeading": "Personal Information Boundaries",
+  "privacyPolicyExplainerNote": "Enforced by kernel storage and recall isolation rules; policy overview rather than a live audit probe."
 }

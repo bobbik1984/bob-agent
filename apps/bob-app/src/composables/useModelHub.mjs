@@ -896,14 +896,14 @@ function onProviderKindChange() {
 }
 
 async function openProviderSettings() {
+  if (typeof ctx.openSettings === 'function') {
+    await ctx.openSettings({ tab: 'model', view: 'provider' });
+    return;
+  }
   settingsView.value = 'provider';
   settingsTab.value = 'model';
   settingsOpen.value = true;
   await loadModelHub();
-  if (available && sessionId.value && kernelBridge.routeGet) {
-    const r = await kernelBridge.routeGet(sessionId.value).catch(() => null);
-    if (r) executionRoute.value = r;
-  }
 }
 
 async function saveProviderSettings(clearKey = false) {
@@ -920,9 +920,6 @@ async function saveProviderSettings(clearKey = false) {
       enabled: providerForm.value.enabled,
     });
     syncProviderForm(saved);
-    if (sessionId.value && kernelBridge.routeSet) {
-      await kernelBridge.routeSet(sessionId.value, executionRoute.value).catch(() => {});
-    }
     await reload();
   } finally {
     providerBusy.value = false;
@@ -943,7 +940,7 @@ async function testProviderConnection() {
 }
 
 async function changeExecutionRoute() {
-  if (!available || !sessionId.value || !kernelBridge.routeSet) return;
+  if (!available || ctx.remoteConversation?.value || !sessionId.value || !kernelBridge.routeSet) return;
   await kernelBridge.routeSet(sessionId.value, executionRoute.value).catch(() => {});
   await reload();
 }

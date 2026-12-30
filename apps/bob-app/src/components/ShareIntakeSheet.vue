@@ -43,7 +43,8 @@ const controller = createShareIntakeController({
   onUseOnce: async ({ text, batch, summaryLabel, itemCount, ephemeralPaths }) => {
     const clean = String(text || '').trim();
     if (!clean) return;
-    shell?.switchPrimaryDrawer?.('chat');
+    if (typeof shell?.navigateToChat === 'function') shell.navigateToChat();
+    else shell?.switchPrimaryDrawer?.('chat');
     // P0-5: NEVER write `once` shared content into persistent SQLite composer drafts.
     shell?.setEphemeralShareContext?.({
       batchId: batch?.batch_id,
