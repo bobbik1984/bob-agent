@@ -1,23 +1,25 @@
 /* System colors are semantic OS tokens; components consume variables only. */
 :root {
   color-scheme: light dark;
-  /* 3-Tier Surface Elevation: positive elevation in dark mode (obsidian -> charcoal card -> pill) */
-  --bg-root: light-dark(oklch(0.955 0.004 260), oklch(0.115 0.004 260));
-  --bg-primary: light-dark(oklch(0.998 0 0), oklch(0.195 0.006 260));
-  --bg-secondary: light-dark(oklch(0.968 0.003 260), oklch(0.160 0.005 260));
-  --bg-tertiary: light-dark(oklch(0.935 0.005 260), oklch(0.255 0.008 260));
-  --bg-pill-active: light-dark(oklch(0.998 0 0), oklch(0.255 0.008 260));
+  /* 3-Tier Surface Elevation (Scheme A: Crisp Cool Light Canvas + Linear/M3 Slate Dark) */
+  --bg-root: light-dark(oklch(0.942 0.006 260), oklch(0.155 0.008 260));
+  --bg-primary: light-dark(oklch(1 0 0), oklch(0.262 0.012 260));
+  --bg-secondary: light-dark(oklch(0.968 0.004 260), oklch(0.215 0.010 260));
+  --bg-tertiary: light-dark(oklch(0.905 0.008 260), oklch(0.328 0.015 260));
+  --bg-track: light-dark(oklch(0.905 0.008 260), oklch(0.205 0.009 260));
+  --bg-nav: light-dark(oklch(0.985 0.002 260), oklch(0.185 0.009 260));
+  --bg-pill-active: light-dark(oklch(1 0 0), oklch(0.328 0.015 260));
   --text-primary: CanvasText;
   --text-body: color-mix(in srgb, CanvasText 88%, var(--bg-primary));
-  --text-secondary: GrayText;
-  --bg-subtle: light-dark(oklch(0.978 0.002 260), oklch(0.145 0.005 260));
-  --line: light-dark(oklch(0.875 0.005 260), oklch(0.295 0.008 260));
-  --card-top-highlight: light-dark(oklch(1 0 0 / 0.8), oklch(1 0 0 / 0.075));
+  --text-secondary: light-dark(oklch(0.48 0.012 260), oklch(0.72 0.010 260));
+  --bg-subtle: light-dark(oklch(0.978 0.003 260), oklch(0.195 0.009 260));
+  --line: light-dark(oklch(0.865 0.008 260), oklch(0.380 0.012 260));
+  --card-top-highlight: light-dark(oklch(1 0 0 / 0.9), oklch(1 0 0 / 0.14));
   --border-color: var(--line);
-  --brand-accent-light: oklch(0.48 0.17 250);
-  --brand-accent-dark: oklch(0.76 0.12 250);
+  --brand-accent-light: oklch(0.50 0.18 250);
+  --brand-accent-dark: oklch(0.76 0.13 248);
   --accent-primary: light-dark(var(--brand-accent-light), var(--brand-accent-dark));
-  --accent-soft: color-mix(in srgb, var(--accent-primary) 13%, var(--bg-primary));
+  --accent-soft: color-mix(in srgb, var(--accent-primary) 14%, var(--bg-primary));
   --text-on-accent: Canvas;
   --color-success: oklch(0.68 0.17 150);
   --color-warning: oklch(0.75 0.16 75);
@@ -59,9 +61,9 @@
   --warning-soft: color-mix(in srgb, var(--color-warning) 18%, Canvas);
   --error-soft: color-mix(in srgb, var(--color-error) 13%, Canvas);
   --brand-logo: #2776BB;
-  --shadow: 0 0 0 1px var(--line), inset 0 1px 0 var(--card-top-highlight), 0 2px 6px light-dark(oklch(0 0 0 / 0.045), oklch(0 0 0 / 0.36));
-  --shadow-sm: 0 1px 2px light-dark(oklch(0 0 0 / 0.06), oklch(0 0 0 / 0.32));
-  --shadow-lg: 0 10px 28px light-dark(oklch(0 0 0 / 0.14), oklch(0 0 0 / 0.56));
+  --shadow: 0 0 0 1px var(--line), inset 0 1px 0 var(--card-top-highlight), 0 4px 14px light-dark(oklch(0.2 0.02 260 / 0.065), oklch(0 0 0 / 0.42));
+  --shadow-sm: 0 1px 3px light-dark(oklch(0.2 0.02 260 / 0.07), oklch(0 0 0 / 0.36));
+  --shadow-lg: 0 10px 28px light-dark(oklch(0.2 0.02 260 / 0.13), oklch(0 0 0 / 0.56));
 
   /* Refined half-radius scale (halved from concept 14-16px to crisp 7-8px) */
   --radius-xs: 2px;
@@ -442,7 +444,7 @@ body,
   align-items: center;
   gap: 0.55rem;
   border-bottom: 1px solid var(--line);
-  background: var(--bg-primary);
+  background: var(--bg-nav, var(--bg-primary));
 }
 
 .page-name {
@@ -1627,7 +1629,7 @@ textarea {
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   border-top: 1px solid var(--line);
-  background: var(--bg-primary);
+  background: var(--bg-nav, var(--bg-primary));
   z-index: 11;
 }
 .bottom-nav-item {
@@ -6054,6 +6056,7 @@ svg {
   border-radius: 1rem;
   border: 1px solid var(--border-color);
   background: var(--bg-primary);
+  box-shadow: var(--shadow);
   overflow: hidden;
 }
 .inset-group-row {
@@ -6238,7 +6241,7 @@ svg {
     flex-wrap: nowrap;
     padding: 0.2rem;
     border-radius: 0.75rem;
-    background: var(--bg-secondary);
+    background: var(--bg-track, var(--bg-secondary));
     border: 1px solid var(--line);
   }
   .mobile-view-fab {
@@ -6376,7 +6379,7 @@ svg {
   display: inline-flex;
   padding: 0.16rem;
   border-radius: 0.65rem;
-  background: var(--bg-secondary);
+  background: var(--bg-track, var(--bg-secondary));
   border: 1px solid var(--line);
 }
 .mobile-seg-btn {
@@ -6438,7 +6441,8 @@ svg {
 .directory-mobile-cards .directory-group {
   border-radius: 1rem;
   border: 1px solid var(--border-color);
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
+  box-shadow: var(--shadow);
   overflow: hidden;
   margin: 0;
 }
@@ -6500,6 +6504,7 @@ svg {
   border-radius: 1rem;
   border: 1px solid var(--border-color);
   background: var(--bg-primary);
+  box-shadow: var(--shadow);
   overflow: hidden;
 }
 .connection-devices-list .connection-device {
@@ -6591,6 +6596,7 @@ svg {
     border-radius: 1rem;
     border: 1px solid var(--border-color);
     background: var(--bg-primary);
+    box-shadow: var(--shadow);
     overflow: hidden;
   }
   .mobile-model-inset-drawer .model-pool-chip-wrap {
@@ -6620,6 +6626,7 @@ svg {
     border-radius: 1rem;
     border: 1px solid var(--border-color);
     background: var(--bg-primary);
+    box-shadow: var(--shadow);
   }
   .schedule-view .todo-compact-row {
     min-height: 3.25rem;
@@ -6647,6 +6654,7 @@ svg {
     border-radius: 1rem;
     border: 1px solid var(--border-color);
     background: var(--bg-primary);
+    box-shadow: var(--shadow);
     overflow: hidden;
   }
   .knowledge-view .captures-list .memory-item-card.hub-card {

@@ -1350,7 +1350,7 @@ onUnmounted(() => {
 }
 .layout-switch-group {
   display: inline-flex;
-  background: var(--bg-secondary);
+  background: var(--bg-track, var(--bg-secondary));
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   padding: 2px;
@@ -1751,6 +1751,22 @@ onUnmounted(() => {
   background: var(--bg-secondary);
   color: var(--text-tertiary);
 }
+.boarding-pass-card.flight:not(.expired) {
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--accent-primary) 11%, transparent) 0%, transparent 52%);
+}
+.boarding-pass-card.train:not(.expired) {
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--color-success) 11%, transparent) 0%, transparent 52%);
+}
+.boarding-pass-card.movie:not(.expired) {
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--orb-core-magenta) 11%, transparent) 0%, transparent 52%);
+}
+.boarding-pass-card.exhibition:not(.expired),
+.boarding-pass-card.concert:not(.expired) {
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--color-warning) 11%, transparent) 0%, transparent 52%);
+}
+.boarding-pass-card:not(.expired) .pass-upper {
+  background: transparent;
+}
 .pass-upper {
   display: flex;
   flex-direction: column;
@@ -1955,7 +1971,7 @@ onUnmounted(() => {
 .pass-track-pill {
   padding: 2px 8px;
   border-radius: var(--radius-pill);
-  background: var(--bg-secondary);
+  background: var(--bg-track, var(--bg-secondary));
   color: var(--text-secondary);
   font-size: var(--text-2xs);
   font-weight: 600;
