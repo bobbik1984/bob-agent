@@ -6258,3 +6258,372 @@ svg {
     border: 0;
   }
 }
+
+/* ==================== Deep Mobile Visual Overhaul (1:1 Mock Alignment) ==================== */
+
+/* 1. Empty Chat Inline Execution Target Capsule */
+.empty-exec-capsule {
+  width: min(360px, 100%);
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.68rem 0.9rem;
+  margin: 0.25rem 0;
+  border-radius: 1rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.empty-exec-capsule:hover {
+  border-color: var(--accent-primary);
+}
+.empty-exec-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--color-success, var(--accent-primary));
+  flex-shrink: 0;
+}
+.empty-exec-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.empty-exec-text strong {
+  font-size: var(--text-xs, 0.8rem);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.empty-exec-text small {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.empty-exec-switch {
+  font-size: var(--text-xs, 0.76rem);
+  font-weight: 600;
+  color: var(--accent-primary);
+  flex-shrink: 0;
+}
+
+/* 2. Mobile Navigation Drawer — Clean Topbar, Inset Grouped Project Cards & Floating FAB */
+.navigation-drawer.mobile-card-drawer {
+  position: relative;
+  gap: 0.65rem;
+}
+.mobile-drawer-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.25rem;
+}
+.mobile-drawer-title-group h2 {
+  margin: 0;
+  font-size: var(--text-base, 1rem);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.mobile-drawer-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.mobile-segmented-pill {
+  display: inline-flex;
+  padding: 0.16rem;
+  border-radius: 0.65rem;
+  background: var(--bg-secondary);
+  border: 1px solid var(--line);
+}
+.mobile-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-xs, 0.78rem);
+  font-weight: 500;
+  padding: 0.26rem 0.65rem;
+  border-radius: 0.5rem;
+  cursor: pointer;
+}
+.mobile-seg-btn.active {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.mobile-drawer-icon-btn {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 0.65rem;
+  border: 1px solid var(--line);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.mobile-drawer-icon-btn.active {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  background: var(--accent-soft);
+}
+.mobile-card-drawer .sidebar-primary-agent-row {
+  border-radius: 1rem;
+  padding: 0.75rem 0.85rem;
+  background: color-mix(in srgb, var(--accent-primary) 10%, var(--bg-secondary));
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 28%, var(--border-color));
+}
+.mobile-pinned-badge {
+  margin-left: auto;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  color: var(--accent-primary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.directory-mobile-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding-bottom: 4.5rem;
+}
+.directory-mobile-cards .directory-group {
+  border-radius: 1rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  margin: 0;
+}
+.directory-mobile-cards .directory-group > summary {
+  padding: 0.75rem 0.85rem;
+  border-radius: 0;
+  background: transparent;
+}
+.directory-mobile-cards .directory-heading {
+  gap: 0.55rem;
+}
+.directory-mobile-cards .directory-heading-name {
+  font-size: var(--text-sm, 0.9rem);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.directory-mobile-cards .directory-children {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg-primary);
+}
+.directory-mobile-cards .directory-compact-row {
+  min-height: 3.1rem;
+  padding: 0.65rem 0.85rem;
+  margin: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+}
+.directory-mobile-cards .directory-compact-row:last-child {
+  border-bottom: 0;
+}
+.directory-mobile-cards .dir-row-title {
+  font-size: var(--text-sm, 0.86rem);
+  font-weight: 500;
+}
+.mobile-drawer-floating-fab {
+  position: absolute;
+  right: 1rem;
+  bottom: calc(4.1rem + env(safe-area-inset-bottom, 0px));
+  z-index: 25;
+  width: 3.15rem;
+  height: 3.15rem;
+  border-radius: 1rem;
+  border: 0;
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+  box-shadow: var(--shadow-lg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* 3. Compute Nodes Inset Grouped List with Big Switches (HomeConnection.vue) */
+.connection-devices-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 1rem;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+.connection-devices-list .connection-device {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+.connection-devices-list .connection-device:last-child {
+  border-bottom: 0;
+}
+.connection-device-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+}
+.connection-device-toggle-head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.device-live-indicator {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--text-tertiary);
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+.device-live-indicator.on {
+  background: var(--color-success, var(--accent-primary));
+  opacity: 1;
+}
+.connection-device-summary-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+.connection-device-summary-text strong {
+  font-size: var(--text-sm, 0.9rem);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connection-device-summary-text small {
+  font-size: var(--text-xs, 0.76rem);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.connection-device-summary-actions {
+  flex-shrink: 0;
+}
+.connection-device-details {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.75rem 0.9rem 0.9rem;
+  border-top: 1px solid var(--line);
+  background: var(--bg-secondary);
+}
+
+/* 4. Mobile Inset Grouped Polish for Nodes, Models, Today & Knowledge */
+@media (max-width: 760px) {
+  .connection-devices-list .connection-device:not(.device-expanded) .connection-device-details {
+    display: none;
+  }
+
+  .mobile-model-inset-drawer .model-pool-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    border-radius: 1rem;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    overflow: hidden;
+  }
+  .mobile-model-inset-drawer .model-pool-chip-wrap {
+    gap: 0;
+    border-bottom: 1px solid var(--line);
+    align-items: center;
+    padding-right: 0.45rem;
+  }
+  .mobile-model-inset-drawer .model-pool-chip-wrap:last-child {
+    border-bottom: 0;
+  }
+  .mobile-model-inset-drawer .model-pool-chip {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    padding: 0.72rem 0.85rem;
+    min-height: 3.3rem;
+  }
+  .mobile-model-inset-drawer .chip-star-btn {
+    border: 0;
+    background: transparent;
+    width: 2.3rem;
+    height: 2.3rem;
+  }
+
+  .schedule-view .todo-group-list {
+    border-radius: 1rem;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+  }
+  .schedule-view .todo-compact-row {
+    min-height: 3.25rem;
+    padding: 0.72rem 0.9rem;
+  }
+
+  .knowledge-view .knowledge-note-list.hub-card {
+    border-radius: 1rem;
+    padding: 0;
+    overflow: hidden;
+  }
+  .knowledge-view .knowledge-note-item {
+    min-height: 3.4rem;
+    padding: 0.75rem 0.9rem;
+    border-radius: 0;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    margin: 0;
+  }
+  .knowledge-view .knowledge-note-item:last-child {
+    border-bottom: 0;
+  }
+  .knowledge-view .captures-list {
+    gap: 0;
+    border-radius: 1rem;
+    border: 1px solid var(--border-color);
+    background: var(--bg-primary);
+    overflow: hidden;
+  }
+  .knowledge-view .captures-list .memory-item-card.hub-card {
+    border: 0;
+    border-radius: 0;
+    border-bottom: 1px solid var(--line);
+    margin: 0;
+    padding: 0.78rem 0.9rem;
+  }
+  .knowledge-view .captures-list .memory-item-card.hub-card:last-child {
+    border-bottom: 0;
+  }
+}

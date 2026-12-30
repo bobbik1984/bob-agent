@@ -432,6 +432,19 @@ watch(queuedMessages, list => {
           <h1>{{ t('startTitle') }}</h1>
           <p>{{ t('assistantStartHint') }}</p>
           <button
+            v-if="isMainJarvisSession"
+            type="button"
+            class="empty-exec-capsule"
+            @click="startCreateConversation?.(null)"
+          >
+            <span class="empty-exec-dot" aria-hidden="true"></span>
+            <span class="empty-exec-text">
+              <strong>{{ t('defaultAssistant') }} · {{ activeMainRole?.model_name || activeMainRole?.model_id }}</strong>
+              <small>{{ t('emptyExecCapsuleSub') }}</small>
+            </span>
+            <span class="empty-exec-switch">{{ t('emptyExecCapsuleSwitch') }}</span>
+          </button>
+          <button
             v-if="isMainJarvisSession && todayTodoSummary.totalPending > 0"
             type="button"
             class="ux1-today-summary-pill"

@@ -164,8 +164,53 @@ const error = ref('');
 const syncSuccess = ref(false);
 const connections = ref([]), connectionForm = ref(false), deleting = ref(null);
 const connectionError = ref(''), connectionBusy = ref(false);
+const togglingDevice = ref({});
+const expandedDevices = ref({});
 const devices = computed(()=>deviceGroups(connections.value));
 const testing=ref({});
+function isDeviceEnabled(device) {
+  return (device?.paths || []).some(p => p && p.enabled !== false);
+}
+function devicePrimarySubtitle(device) {
+  const first = (device?.paths || [])[0];
+  if (!first) return '';
+  const stateText = t(healthKey(first));
+  const rawUrl = String(first.url || first.baseUrl || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  return rawUrl ? `${stateText} · ${rawUrl}` : stateText;
+}
+function toggleDeviceDetails(deviceId) {
+  expandedDevices.value = { ...expandedDevices.value, [deviceId]: !expandedDevices.value[deviceId] };
+}
+async function toggleDeviceEnabled(device) {
+  const paths = device?.paths || [];
+  if (!paths.length || togglingDevice.value[device.id] || connectionBusy.value) return;
+  const nextEnabled = !isDeviceEnabled(device);
+  togglingDevice.value = { ...togglingDevice.value, [device.id]: true };
+  connectionError.value = '';
+  try {
+    let lastSnap = null;
+    for (const node of paths) {
+      if (!node?.id) continue;
+      const snap = await kernelBridge.remoteNodeSave({
+        id: node.id,
+        label: node.name || node.label || device.label || '',
+        baseUrl: node.url || node.baseUrl || '',
+        deviceId: node.deviceId || device.id,
+        token: null,
+        enabled: nextEnabled,
+      });
+      if (snap) lastSnap = snap;
+    }
+    if (lastSnap) {
+      connections.value = lastSnap.remoteNodes || [];
+      emit('changed');
+    }
+  } catch {
+    connectionError.value = 'connectionSaveFailed';
+  } finally {
+    togglingDevice.value = { ...togglingDevice.value, [device.id]: false };
+  }
+}
 async function testConnection(node){testing.value={...testing.value,[node.id]:true};try{await checkPath(node,kernelBridge);}catch{}finally{testing.value={...testing.value,[node.id]:false};}}
 function healthKey(node){return {readable:'connectionReadable',failed:'connectionReadFailed',checking:'connectionChecking',unverified:'connectionSavedUnverified'}[pathState(node)];}
 const connectionDraft = ref({id:null,label:'',baseUrl:'',token:''});
@@ -554,25 +599,52 @@ onUnmounted(() => {
       <NodeConnect v-if="addNode" @close="addNode=false" @connected="loadConnections();emit('changed')" />
       <p v-if="connectionError" role="alert">{{ t(connectionError) }}</p>
       <p v-if="!connections.length && !connectionForm" class="view-card-desc">{{ t('connectionEmpty') }}</p>
-      <article v-for="device in devices" :key="device.id" class="connection-device">
-        <div class="hub-card-header">
-          <h4>{{ device.label }}</h4>
-          <button
-            v-if="device.paths?.[0]?.id"
-            type="button"
-            class="mini-ghost-btn"
-            @click="openNodeStorage(device.paths[0].id, device.label)"
-          >
-            {{ t('storageManagerOpenBtn') }}
+      <div v-if="devices.length" class="connection-devices-list">
+      <article v-for="device in devices" :key="device.id" class="connection-device" :class="{ 'device-expanded': Boolean(expandedDevices[device.id]) }">
+        <div class="connection-device-summary-row">
+          <button type="button" class="connection-device-toggle-head" :aria-expanded="Boolean(expandedDevices[device.id])" @click="toggleDeviceDetails(device.id)">
+            <span class="device-live-indicator" :class="{ on: isDeviceEnabled(device) }" aria-hidden="true"></span>
+            <span class="connection-device-summary-text">
+              <strong>{{ device.label }}</strong>
+              <small>{{ devicePrimarySubtitle(device) }}</small>
+            </span>
           </button>
+          <div class="connection-device-summary-actions">
+            <button
+              type="button"
+              role="switch"
+              class="security-lock-switch node-toggle-switch"
+              :class="{ on: isDeviceEnabled(device) }"
+              :aria-checked="isDeviceEnabled(device)"
+              :aria-label="device.label"
+              :disabled="Boolean(togglingDevice[device.id]) || connectionBusy"
+              @click.stop="toggleDeviceEnabled(device)"
+            >
+              <span class="security-lock-switch-thumb" aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
-        <NodeToolSettings :paths="device.paths" />
-        <button type="button" @click="editConnection(null,device.id)">{{ t('connectionAddPath') }}</button>
-        <div v-for="node in device.paths" :key="node.id" class="connection-list-row">
-          <div><p>{{ node.url || node.baseUrl }}</p><small>{{ t(healthKey(node)) }}</small></div>
-          <div><button type="button" :disabled="testing[node.id]" @click="testConnection(node)">{{t('connectionTest')}}</button><button type="button" @click="editConnection(node)">{{ t('connectionEdit') }}</button><button type="button" @click="deleting=node">{{ t('connectionDeletePath') }}</button></div>
+        <div class="connection-device-details">
+          <div class="hub-card-header">
+            <h4>{{ device.label }}</h4>
+            <button
+              v-if="device.paths?.[0]?.id"
+              type="button"
+              class="mini-ghost-btn"
+              @click="openNodeStorage(device.paths[0].id, device.label)"
+            >
+              {{ t('storageManagerOpenBtn') }}
+            </button>
+          </div>
+          <NodeToolSettings :paths="device.paths" />
+          <button type="button" @click="editConnection(null,device.id)">{{ t('connectionAddPath') }}</button>
+          <div v-for="node in device.paths" :key="node.id" class="connection-list-row">
+            <div><p>{{ node.url || node.baseUrl }}</p><small>{{ t(healthKey(node)) }}</small></div>
+            <div><button type="button" :disabled="testing[node.id]" @click="testConnection(node)">{{t('connectionTest')}}</button><button type="button" @click="editConnection(node)">{{ t('connectionEdit') }}</button><button type="button" @click="deleting=node">{{ t('connectionDeletePath') }}</button></div>
+          </div>
         </div>
       </article>
+      </div>
       <form v-if="connectionForm" class="connection-form" @submit.prevent="saveConnection">
         <label>{{ t('connectionName') }}<input v-model="connectionDraft.label" :disabled="connectionBusy" /></label>
         <label>{{ t('connectionDevice') }}<select v-model="connectionDraft.deviceId" :disabled="connectionBusy"><option :value="connectionDraft.id || ''">{{t('connectionSeparateDevice')}}</option><option v-for="device in devices" :key="device.id" :value="device.id">{{device.label}} · {{device.paths[0].baseUrl || device.paths[0].url}}</option></select></label>

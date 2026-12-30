@@ -79,6 +79,7 @@ function loadSidebarWidth() {
 }
 const sidebarWidth = ref(loadSidebarWidth());
 const sidebarResizing = ref(false);
+const mobileToolsOpen = ref(false);
 let resizeMoveHandler = null;
 let resizeUpHandler = null;
 
@@ -136,16 +137,51 @@ const activeConnectionId = computed(() => remoteConversation?.value?.node?.id ||
       :aria-label="t('closeNavigation')"
       @click="navigationOpen = false"
     ></button>
-    <nav class="navigation-drawer" :class="{ 'desktop-docked-drawer': docked }" :aria-label="t('conversations')">
-      <div v-if="!docked" class="settings-heading">
-        <h2>{{ t('conversations') }}</h2>
-        <button
-          type="button"
-          :aria-label="t('closeNavigation')"
-          @click="navigationOpen = false"
-        >
-          ×
-        </button>
+    <nav class="navigation-drawer" :class="{ 'desktop-docked-drawer': docked, 'mobile-card-drawer': !docked }" :aria-label="t('conversations')">
+      <div v-if="!docked" class="mobile-drawer-topbar">
+        <div class="mobile-drawer-title-group">
+          <h2>{{ t('conversations') }}</h2>
+        </div>
+        <div class="mobile-drawer-topbar-right">
+          <div class="mobile-segmented-pill" role="group">
+            <button
+              type="button"
+              class="mobile-seg-btn"
+              :class="{ active: effectiveSidebarMode === 'project' }"
+              @click="switchSidebarMode('project')"
+            >{{ t('modeProjectShort') }}</button>
+            <button
+              type="button"
+              class="mobile-seg-btn"
+              :class="{ active: effectiveSidebarMode === 'recent' }"
+              @click="switchSidebarMode('recent')"
+            >{{ t('modeRecentShort') }}</button>
+          </div>
+          <button
+            type="button"
+            class="mobile-drawer-icon-btn"
+            :class="{ active: mobileToolsOpen || Boolean(sidebarSearch) }"
+            :aria-expanded="mobileToolsOpen"
+            :aria-label="t('sidebarSearch')"
+            :title="t('sidebarSearch')"
+            @click="mobileToolsOpen = !mobileToolsOpen"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="mobile-drawer-icon-btn"
+            :aria-label="t('closeNavigation')"
+            @click="navigationOpen = false"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <button
@@ -167,9 +203,10 @@ const activeConnectionId = computed(() => remoteConversation?.value?.node?.id ||
           <strong>{{ t('defaultAssistant') }}</strong>
           <small>{{ t('defaultAssistantDesc') }}</small>
         </span>
+        <span v-if="!docked" class="mobile-pinned-badge">{{ t('sidebarPinnedBadge') }}</span>
       </button>
 
-          <div class="sidebar-mode-switch" role="group">
+          <div v-if="docked || mobileToolsOpen" class="sidebar-mode-switch" role="group">
       <button
         type="button"
         class="sidebar-mode-btn"
@@ -241,7 +278,7 @@ const activeConnectionId = computed(() => remoteConversation?.value?.node?.id ||
       <span>{{ t('smartGroupActionBtn') }}</span>
     </button>
 
-    <div class="sidebar-search-row">
+    <div v-if="docked || mobileToolsOpen || sidebarSearch" class="sidebar-search-row">
       <input
         v-model="sidebarSearch"
         type="search"
@@ -277,23 +314,24 @@ const activeConnectionId = computed(() => remoteConversation?.value?.node?.id ||
       </button>
     </div>
 
-      <ConversationDirectory @open-project-detail="openProjectDetail" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :active-tasks="jarvisHome?.activeWorkerTasks?.value || []" :active-session-id="activeSessionId" :active-connection-id="activeConnectionId" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" @select-remote="selectRemoteConversation" />
+      <ConversationDirectory :compact-mobile="!docked" :tools-open="mobileToolsOpen" @open-project-detail="openProjectDetail" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :active-tasks="jarvisHome?.activeWorkerTasks?.value || []" :active-session-id="activeSessionId" :active-connection-id="activeConnectionId" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" @select-remote="selectRemoteConversation" />
+      <button
+        v-if="!docked"
+        type="button"
+        class="mobile-drawer-floating-fab"
+        :title="t('newConversation')"
+        :aria-label="t('newConversation')"
+        @click="navigationOpen = false; startCreateConversation(null)"
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        </svg>
+      </button>
       <div v-if="!docked" class="sidebar-drawer-foot">
         <button type="button" class="sidebar-drawer-settings-btn" @click="navigationOpen = false; switchPrimaryDrawer('settings')">
           <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
           <span>{{ t('navSettings') }}</span>
-        </button>
-        <button
-          type="button"
-          class="sidebar-drawer-new-fab"
-          :title="t('newConversation')"
-          :aria-label="t('newConversation')"
-          @click="navigationOpen = false; startCreateConversation(null)"
-        >
-          <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-          <span>{{ t('newConversation') }}</span>
         </button>
       </div>
     </nav>

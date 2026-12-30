@@ -128,6 +128,9 @@ const showMobileSectionBack = computed(
 function openMobileSettingsSection(tabId) {
   mobileSettingsRootOpen.value = false;
   switchSettingsTab(tabId);
+  if (tabId === 'model' && !editingRole?.value) {
+    toggleRoleEditor('main');
+  }
 }
 const mobileSettingsSectionTitleKey = computed(() => ({
   model: 'tabModel',
@@ -147,6 +150,11 @@ const activeProactivityLabelKey = computed(() => {
   return match.labelKey;
 });
 const starredModelsCount = computed(() => (starredModelKeys?.value || []).length);
+const appBuildVersion = (() => {
+  const ver = typeof __BOB_APP_VERSION__ !== 'undefined' ? __BOB_APP_VERSION__ : '1.0.2';
+  const sha = typeof __BOB_GIT_SHA__ !== 'undefined' ? __BOB_GIT_SHA__ : '';
+  return sha ? `${ver} (${sha})` : ver;
+})();
 
 const proactivityLevels = [
   { value: 0.0, labelKey: 'proactivitySilent', descKey: 'proactivitySilentDesc' },
@@ -551,7 +559,7 @@ async function handleSendTestApprovalNotification() {
             </div>
 
             <!-- Interactive Role Model Pool Selector -->
-            <div v-if="editingRole" class="role-selector-drawer">
+            <div v-if="editingRole" class="role-selector-drawer" :class="{ 'mobile-model-inset-drawer': isCompactViewport }">
               <div class="role-selector-toolbar">
                 <label class="role-selector-field">
                   <span>{{ t('selectProviderLabel') }}</span>
@@ -1550,7 +1558,7 @@ async function handleSendTestApprovalNotification() {
         <!-- Low-Profile About & System Diagnostics Footer (demoted from primary top tabs, always at bottom) -->
         <details v-show="settingsView === 'home'" class="about-footer-details">
           <summary class="about-footer-summary">
-            <span>{{ t('aboutFooterTitle') }} · {{ t('versionValue') }}</span>
+            <span>{{ t('aboutFooterTitle') }} · {{ t('versionValue', { version: appBuildVersion }) }}</span>
           </summary>
           <div class="about-footer-body">
             <p class="view-card-desc">{{ t('aboutKernelArchDesc') }}</p>

@@ -18,6 +18,8 @@ const props = defineProps({
   creationRevision: Number,
   deleteLocal: Function,
   renameLocal: Function,
+  compactMobile: { type: Boolean, default: false },
+  toolsOpen: { type: Boolean, default: false },
 });
 const emit = defineEmits(['select-local', 'select-remote', 'create-in-project', 'open-project-detail']);
 const { t } = useI18n();
@@ -193,8 +195,8 @@ const rowTooltip = s => {
 </script>
 
 <template>
- <section class="directory" :aria-label="t('conversations')">
-  <div class="directory-status">
+ <section class="directory" :class="{ 'directory-mobile-cards': compactMobile }" :aria-label="t('conversations')">
+  <div v-if="!compactMobile || toolsOpen || activeFilterCount > 0 || loading" class="directory-status">
    <div class="directory-filter-bar">
     <button type="button" class="directory-mini-btn" :class="{active:filterOpen||activeFilterCount>0}" :aria-expanded="filterOpen" @click="filterOpen=!filterOpen">
      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4"/></svg>

@@ -194,7 +194,7 @@
   "backToMainAgent": "主对话",
   "backToMainAgentTitle": "返回主对话",
   "aboutVersion": "版本与内核",
-  "versionValue": "Bob 1.0.1 · Local-First SQLite Kernel",
+  "versionValue": "Bob {version} · Local-First SQLite Kernel",
   "directModelProvider": "直连模型 (BYOK)",
   "directModelSubpageDesc": "无需配对电脑或配置服务器，填入模型 API Key 即可在本机直接对话",
   "openProviderSubpage": "配置模型 Key",
@@ -1948,5 +1948,8 @@
   "close": "关闭",
   "enabled": "已开启",
   "modeRecentGroupTitle": "最近会话",
-  "mediaLightboxLoadError": "无法直接预览此图片，请点击「查看原图」打开"
+  "mediaLightboxLoadError": "无法直接预览此图片，请点击「查看原图」打开",
+  "sidebarPinnedBadge": "置顶",
+  "emptyExecCapsuleSub": "直接打字即开聊 · 点此切节点或建项目会话",
+  "emptyExecCapsuleSwitch": "切换"
 }
