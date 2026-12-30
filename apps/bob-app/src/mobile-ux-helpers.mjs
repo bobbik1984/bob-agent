@@ -243,3 +243,27 @@ export function filterKnowledgeNotesByFacet(notes, facet = 'all') {
     return rx.test(haystack);
   });
 }
+
+/**
+ * Determine whether a touch gesture on the calendar grid is a deliberate
+ * horizontal swipe to step forward (+1) or backward (-1) in dates.
+ * Returns 1 (swipe left -> next period), -1 (swipe right -> previous period), or 0.
+ */
+export function resolveCalendarSwipeStep({
+  dx = 0,
+  dy = 0,
+  durationMs = 400,
+  minDistance = 48,
+  flickDistance = 30,
+  flickMaxMs = 260,
+  axisRatio = 1.35,
+} = {}) {
+  const absX = Math.abs(Number(dx) || 0);
+  const absY = Math.abs(Number(dy) || 0);
+  const dt = Math.max(0, Number(durationMs) || 0);
+  if (absX < flickDistance) return 0;
+  if (absX < absY * axisRatio) return 0;
+  const triggered = absX >= minDistance || (absX >= flickDistance && dt <= flickMaxMs);
+  if (!triggered) return 0;
+  return dx < 0 ? 1 : -1;
+}

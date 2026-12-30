@@ -9,7 +9,7 @@ import {
 } from '../todo-archive.mjs';
 import { calendarEntries, entryDay } from '../todo-calendar.mjs';
 import { calendarPatch, timedDayLayout } from '../calendar-gesture.mjs';
-import { computeQuickSchedulePatch } from '../mobile-ux-helpers.mjs';
+import { computeQuickSchedulePatch, resolveCalendarSwipeStep } from '../mobile-ux-helpers.mjs';
 import TicketWalletPanel from '../components/TicketWalletPanel.vue';
 
 const props = defineProps({
@@ -312,6 +312,73 @@ const currentTimeTopPercent = computed(() => (nowMinutes.value / (24 * 60)) * 10
 
 const gesture = ref(null), calendarSaving=ref(false), calendarError=ref('');
 let pointerDrag=null, suppressClickUntil=0;
+const calendarSwipeOffset = ref(0);
+let calendarTouchState = null;
+
+function onCalendarTouchStart(event) {
+  if (pointerDrag || gesture.value || calendarSaving.value) return;
+  if (!event.touches || event.touches.length !== 1) return;
+  const target = event.target;
+  if (
+    target?.closest?.('.calendar-event-block, .todo-calendar-marker, .calendar-resize-handle, button, input, select, textarea')
+  ) {
+    return;
+  }
+  const touch = event.touches[0];
+  calendarTouchState = {
+    startX: touch.clientX,
+    startY: touch.clientY,
+    lastX: touch.clientX,
+    lastY: touch.clientY,
+    startTime: Date.now(),
+    lockedAxis: null,
+  };
+  calendarSwipeOffset.value = 0;
+}
+
+function onCalendarTouchMove(event) {
+  const st = calendarTouchState;
+  if (!st || pointerDrag || gesture.value || !event.touches || event.touches.length !== 1) return;
+  const touch = event.touches[0];
+  st.lastX = touch.clientX;
+  st.lastY = touch.clientY;
+  const dx = st.lastX - st.startX;
+  const dy = st.lastY - st.startY;
+  if (!st.lockedAxis) {
+    if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+    st.lockedAxis = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'x' : 'y';
+  }
+  if (st.lockedAxis === 'x') {
+    calendarSwipeOffset.value = Math.max(-44, Math.min(44, Math.round(dx * 0.35)));
+  }
+}
+
+function onCalendarTouchEnd() {
+  const st = calendarTouchState;
+  calendarTouchState = null;
+  calendarSwipeOffset.value = 0;
+  if (!st || pointerDrag || gesture.value || st.lockedAxis !== 'x') return;
+  const step = resolveCalendarSwipeStep({
+    dx: st.lastX - st.startX,
+    dy: st.lastY - st.startY,
+    durationMs: Date.now() - st.startTime,
+  });
+  if (step !== 0) {
+    weekOffset.value += step;
+    suppressClickUntil = Date.now() + 300;
+  }
+}
+
+function onCalendarTouchCancel() {
+  calendarTouchState = null;
+  calendarSwipeOffset.value = 0;
+}
+
+const calendarSwipeStyle = computed(() =>
+  calendarSwipeOffset.value
+    ? { transform: `translateX(${calendarSwipeOffset.value}px)`, transition: 'none' }
+    : { transform: 'translateX(0px)', transition: 'transform 160ms ease-out' },
+);
 const entries = computed(() => timelineItems.value.flatMap(item=>{
   const patch=gesture.value?.patch;
   if(patch?.id===item.id)item={...item,start_at:patch.startAt,end_at:patch.endAt,timing:patch.timing};
@@ -381,6 +448,7 @@ function closeEditor() {
   editor.value?.close(); showCreateForm.value = false; returnFocus?.focus?.();
 }
 function handleSlotClick(dayObj, hour) {
+  if (Date.now() <= suppressClickUntil || calendarSaving.value) return;
   openEditor(null, `${dayObj.dateStr}T${String(hour).padStart(2,'0')}:00`);
 }
 
@@ -866,10 +934,18 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
           <p v-if="calendarError" role="alert">{{ calendarError }}</p>
           <p v-if="calendarSaving" class="calendar-saving-status" role="status">{{ t('calendarSaving') }}</p>
           <!-- 7-Day 24-Hour Week Calendar Grid (Inherited from legacy WeekTimeline.vue) -->
-          <div v-if="timelineViewMode === 'grid'" class="week-calendar-grid-wrapper" :style="{ '--calendar-days': dayCount }">
+          <div
+            v-if="timelineViewMode === 'grid'"
+            class="week-calendar-grid-wrapper"
+            :style="{ '--calendar-days': dayCount }"
+            @touchstart.passive="onCalendarTouchStart"
+            @touchmove.passive="onCalendarTouchMove"
+            @touchend.passive="onCalendarTouchEnd"
+            @touchcancel.passive="onCalendarTouchCancel"
+          >
             <div class="week-grid-header">
               <div class="time-col-corner"></div>
-              <div class="week-grid-header-days">
+              <div class="week-grid-header-days" :style="calendarSwipeStyle">
                 <div
                   v-for="day in weekDays"
                   :key="day.dateStr"
@@ -897,7 +973,7 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
                 </div>
               </div>
 
-              <div class="days-columns-grid">
+              <div class="days-columns-grid" :style="calendarSwipeStyle">
                 <div
                   v-for="day in weekDays"
                   :key="day.dateStr"

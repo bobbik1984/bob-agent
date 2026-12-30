@@ -2711,6 +2711,7 @@ textarea {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  touch-action: pan-y;
 }
 .schedule-view.is-timeline-subtab .week-calendar-list-wrapper {
   overflow-y: auto;

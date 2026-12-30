@@ -10,6 +10,7 @@ import {
   formatElapsedTimer,
   isImageMediaReference,
   loadStarredModels,
+  resolveCalendarSwipeStep,
   sanitizeShareableMediaUrl,
   saveStarredModels,
   shouldCollapseUserMessage,
@@ -184,6 +185,24 @@ test('P2-06 & P2-07: recent mode forces descending recency even under saved sort
   assert.deepEqual(recentGroup.items.map(i => i.id), ['c2', 'c1']);
   assert.ok(testGroup);
   assert.deepEqual(testGroup.items.map(i => i.id), ['c3']);
+});
+
+test('resolveCalendarSwipeStep steps dates on deliberate horizontal swipe and ignores vertical scroll', () => {
+  assert.equal(resolveCalendarSwipeStep({ dx: -64, dy: 8, durationMs: 220 }), 1);
+  assert.equal(resolveCalendarSwipeStep({ dx: 64, dy: -10, durationMs: 240 }), -1);
+  assert.equal(resolveCalendarSwipeStep({ dx: -34, dy: 5, durationMs: 150 }), 1);
+  assert.equal(resolveCalendarSwipeStep({ dx: 34, dy: 4, durationMs: 420 }), 0);
+  assert.equal(resolveCalendarSwipeStep({ dx: -52, dy: 60, durationMs: 180 }), 0);
+  assert.equal(resolveCalendarSwipeStep({ dx: 12, dy: 2, durationMs: 100 }), 0);
+
+  const schedSrc = readFileSync(new URL('../src/views/ScheduleView.vue', import.meta.url), 'utf8');
+  assert.ok(schedSrc.includes('@touchstart.passive="onCalendarTouchStart"'), 'Calendar grid must support touch swipe');
+  assert.ok(schedSrc.includes('Date.now() <= suppressClickUntil'), 'handleSlotClick must ignore tap immediately after swipe');
+
+  const chatSrc = readFileSync(new URL('../src/components/PrimaryChatPane.vue', import.meta.url), 'utf8');
+  const chatTemplate = chatSrc.slice(chatSrc.indexOf('<template>'), chatSrc.lastIndexOf('</template>'));
+  assert.equal(chatTemplate.includes('empty-exec-capsule'), false, 'Empty chat must not show misleading Switch/Create capsule');
+  assert.equal(chatTemplate.includes('ux1-starter-chips'), false, 'Empty chat must stay calm without starter chip clutter');
 });
 
 test('Touched Vue SFCs compile cleanly, resolve every literal t() key in ZH/EN, and enforce zero hardcoded colors', () => {

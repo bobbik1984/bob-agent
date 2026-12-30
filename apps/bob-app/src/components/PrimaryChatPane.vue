@@ -431,41 +431,6 @@ watch(queuedMessages, list => {
           />
           <h1>{{ t('startTitle') }}</h1>
           <p>{{ t('assistantStartHint') }}</p>
-          <button
-            v-if="isMainJarvisSession"
-            type="button"
-            class="empty-exec-capsule"
-            @click="startCreateConversation?.(null)"
-          >
-            <span class="empty-exec-dot" aria-hidden="true"></span>
-            <span class="empty-exec-text">
-              <strong>{{ t('defaultAssistant') }} · {{ activeMainRole?.model_name || activeMainRole?.model_id }}</strong>
-              <small>{{ t('emptyExecCapsuleSub') }}</small>
-            </span>
-            <span class="empty-exec-switch">{{ t('emptyExecCapsuleSwitch') }}</span>
-          </button>
-          <button
-            v-if="isMainJarvisSession && todayTodoSummary.totalPending > 0"
-            type="button"
-            class="ux1-today-summary-pill"
-            @click="switchPrimaryDrawer?.('schedule')"
-          >
-            {{ t('ux1TodayTodosSummary', { total: todayTodoSummary.totalPending, due: todayTodoSummary.dueToday }) }}
-          </button>
-          <div v-if="isMainJarvisSession" class="ux1-starter-chips">
-            <button type="button" class="ux1-starter-chip" @click="prefillQuickTodo">
-              {{ t('ux1ChipQuickTodo') }}
-            </button>
-            <button type="button" class="ux1-starter-chip" @click="sendStarterPrompt(t('ux1ChipReviewTodayPrompt'))">
-              {{ t('ux1ChipReviewToday') }}
-            </button>
-            <button type="button" class="ux1-starter-chip" @click="switchPrimaryDrawer?.('inbox')">
-              {{ t('ux1ChipTriageInbox') }}
-            </button>
-            <button type="button" class="ux1-starter-chip" @click="startCreateConversation?.(null)">
-              {{ t('ux1ChipNewProjectSession') }}
-            </button>
-          </div>
           <JarvisWidgetGrid v-if="jarvisHome?.widgetSheetOpen?.value" />
         </div>
         <article
