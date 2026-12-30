@@ -1951,5 +1951,11 @@
   "mediaLightboxLoadError": "无法直接预览此图片，请点击「查看原图」打开",
   "sidebarPinnedBadge": "置顶",
   "emptyExecCapsuleSub": "直接打字即开聊 · 点此切节点或建项目会话",
-  "emptyExecCapsuleSwitch": "切换"
+  "emptyExecCapsuleSwitch": "切换",
+  "ticketFabAddAria": "添加或识别票据",
+  "ticketSheetTitle": "添加票据",
+  "ticketUploadAndRecognizeDesc": "自动识别登机牌、火车票、电影票并提取核验码",
+  "ticketManualCreateDesc": "手动填写班次、时刻、座位与取票码",
+  "ticketArchiveExpand": "展开",
+  "ticketArchiveCollapse": "收起"
 }

@@ -197,6 +197,7 @@ test('Touched Vue SFCs compile cleanly, resolve every literal t() key in ZH/EN, 
     '../src/views/SettingsView.vue',
     '../src/views/ScheduleView.vue',
     '../src/views/KnowledgeView.vue',
+    '../src/components/TicketWalletPanel.vue',
   ];
 
   const zh = JSON.parse(readFileSync(new URL('../src/locales/zh-CN.json', import.meta.url), 'utf8'));
@@ -224,7 +225,26 @@ test('Touched Vue SFCs compile cleanly, resolve every literal t() key in ZH/EN, 
   const lightboxSrc = readFileSync(new URL('../src/components/MediaLightboxModal.vue', import.meta.url), 'utf8');
   assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(lightboxSrc), false, 'MediaLightboxModal must use CSS variables only');
 
+  const ticketSrc = readFileSync(new URL('../src/components/TicketWalletPanel.vue', import.meta.url), 'utf8');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(ticketSrc), false, 'TicketWalletPanel must use CSS variables only');
+  assert.ok(ticketSrc.includes('archiveExpanded'), 'TicketWalletPanel must collapse expired archive tickets cleanly');
+  assert.ok(ticketSrc.includes('fabSheetOpen'), 'TicketWalletPanel must provide mobile thumb-zone FAB bottom sheet');
+  assert.ok(
+    ticketSrc.indexOf('ref="fileInputRef"') < ticketSrc.indexOf('class="ticket-wallet-toolbar'),
+    'TicketWalletPanel must mount fileInputRef outside hidden mobile toolbar',
+  );
+
+  const knowledgeSrc = readFileSync(new URL('../src/views/KnowledgeView.vue', import.meta.url), 'utf8');
+  assert.ok(
+    knowledgeSrc.includes("activeSubtab === 'notes' && (inboxUnsortedCount > 0 || triageBannerOpen)"),
+    'KnowledgeView must scope triage banner to notes subtab only',
+  );
+
   const cssSrc = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+  for (const token of ['--bg-root', '--bg-primary', '--bg-secondary', '--bg-tertiary']) {
+    assert.match(cssSrc, new RegExp(`${token}:\\s*light-dark\\(`), `${token} must use light-dark() for 3-tier dark elevation`);
+  }
+  assert.ok(cssSrc.includes('grid-template-columns: minmax(0, 1fr);'), 'view-content-body must prevent horizontal grid blowout');
   const addedCss = cssSrc.slice(cssSrc.indexOf('Mobile & Cross-Platform UX Polish'));
   assert.ok(addedCss.length > 100);
   assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(addedCss), false, 'Added CSS must use CSS variables only');

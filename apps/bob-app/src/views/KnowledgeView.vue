@@ -224,6 +224,11 @@ function submitDecision() {
           </svg>
           <span>{{ t('knowledgeTabNotes') }}</span>
           <span class="subtab-count">{{ regularNotes.length }}</span>
+          <span
+            v-if="inboxUnsortedCount > 0 && activeSubtab !== 'notes'"
+            class="subtab-unread-dot"
+            aria-hidden="true"
+          ></span>
         </button>
         <button
           type="button"
@@ -295,7 +300,7 @@ function submitDecision() {
     </header>
 
     <div class="view-content-body">
-      <div v-if="inboxUnsortedCount > 0 || triageBannerOpen" class="library-triage-banner">
+      <div v-if="activeSubtab === 'notes' && (inboxUnsortedCount > 0 || triageBannerOpen)" class="library-triage-banner">
         <button
           type="button"
           class="library-triage-head"

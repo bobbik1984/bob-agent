@@ -29,6 +29,8 @@ const activeModalId = ref(null);
 const copiedField = ref('');
 const desktopLayout = ref('grid');
 const modalQrCanvas = ref(null);
+const archiveExpanded = ref(false);
+const fabSheetOpen = ref(false);
 let copyTimer = null;
 
 const categoryOptions = computed(() => [
@@ -608,6 +610,20 @@ function submitTicketForm() {
   showManualForm.value = false;
 }
 
+function triggerFileRecognize() {
+  fabSheetOpen.value = false;
+  fileInputRef.value?.click();
+}
+
+function triggerManualCreate() {
+  fabSheetOpen.value = false;
+  if (showManualForm.value) {
+    showManualForm.value = false;
+  } else {
+    openCreateForm();
+  }
+}
+
 function handleFileSelect(event) {
   const file = event.target?.files?.[0];
   if (event.target) event.target.value = '';
@@ -617,6 +633,10 @@ function handleFileSelect(event) {
 
 function handleKeydown(event) {
   if (event.key !== 'Escape') return;
+  if (fabSheetOpen.value) {
+    fabSheetOpen.value = false;
+    return;
+  }
   if (activeModalId.value) {
     closePassModal();
   }
@@ -634,20 +654,26 @@ onUnmounted(() => {
 
 <template>
   <div class="ticket-wallet-panel">
+    <input
+      ref="fileInputRef"
+      type="file"
+      class="capture-file-input"
+      accept="image/png,image/jpeg,image/webp"
+      @change="handleFileSelect"
+    />
+
+    <div v-if="recognizing" class="ticket-recognizing-banner" role="status" aria-live="polite">
+      <span class="ticket-recognizing-dot" aria-hidden="true"></span>
+      <span>{{ t('ticketRecognizingBtn') }}</span>
+    </div>
+
     <div class="ticket-wallet-toolbar hub-card">
-      <input
-        ref="fileInputRef"
-        type="file"
-        class="capture-file-input"
-        accept="image/png,image/jpeg,image/webp"
-        @change="handleFileSelect"
-      />
       <div class="toolbar-primary-actions">
         <button
           type="button"
           class="primary-action-btn"
           :disabled="busy || recognizing"
-          @click="fileInputRef?.click()"
+          @click="triggerFileRecognize()"
         >
           <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 6h4l2-3h4l2 3h4v15H4z" />
@@ -659,7 +685,7 @@ onUnmounted(() => {
           type="button"
           class="mini-ghost-btn"
           :disabled="busy || recognizing"
-          @click="showManualForm ? (showManualForm = false) : openCreateForm()"
+          @click="triggerManualCreate()"
         >
           + {{ t('ticketManualCreateBtn') }}
         </button>
@@ -787,12 +813,72 @@ onUnmounted(() => {
         :key="group.key"
         class="ticket-group-section"
       >
-        <header class="ticket-group-header">
+        <button
+          v-if="group.expired"
+          type="button"
+          class="ticket-archive-toggle"
+          :aria-expanded="archiveExpanded"
+          @click="archiveExpanded = !archiveExpanded"
+        >
+          <span class="ticket-archive-toggle-left">
+            <strong>{{ group.label }}</strong>
+            <span class="subtab-count">{{ group.list.length }}</span>
+          </span>
+          <span class="ticket-archive-toggle-right">
+            <span>{{ t(archiveExpanded ? 'ticketArchiveCollapse' : 'ticketArchiveExpand') }}</span>
+            <svg
+              class="ticket-archive-chevron"
+              :class="{ expanded: archiveExpanded }"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </span>
+        </button>
+        <header v-else class="ticket-group-header">
           <strong>{{ group.label }}</strong>
           <span class="subtab-count">{{ group.list.length }}</span>
         </header>
 
+        <div v-if="group.expired && archiveExpanded" class="ticket-archive-list">
+          <button
+            v-for="item in group.list"
+            :key="item.id"
+            type="button"
+            class="ticket-archive-row"
+            @click="openPassModal(item)"
+          >
+            <span class="ticket-archive-icon" aria-hidden="true">
+              <svg v-if="normalizeCategory(item.category) === 'flight'" viewBox="0 0 24 24" class="pass-svg-fill">
+                <path d="M12 2c.55 0 1 .45 1 1v7l7.5 4v2L13 14v5l2 1.5V22l-3-1-3 1v-1.5l2-1.5v-5l-7.5 2v-2L11 10V3c0-.55.45-1 1-1Z" />
+              </svg>
+              <svg v-else-if="normalizeCategory(item.category) === 'train'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                <rect x="5" y="3" width="14" height="16" rx="3" />
+                <path d="M5 10h14M8 22l2-3m6 0 2 3M9 6h1m4 0h1" />
+              </svg>
+              <svg v-else-if="normalizeCategory(item.category) === 'movie'" viewBox="0 0 24 24" class="pass-svg-stroke">
+                <rect x="3" y="5" width="18" height="15" rx="2" />
+                <path d="M3 10h18M8 5l3 5m3-5 3 5" />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" class="pass-svg-stroke">
+                <path d="M4 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3a2 2 0 0 0 0 4v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3a2 2 0 0 0 0-4V7z" />
+              </svg>
+            </span>
+            <span class="ticket-archive-main">
+              <strong class="ticket-archive-title">{{ item.title }}</strong>
+              <small class="ticket-archive-sub">
+                {{ [formatDateOnly(item.startAtMs, item.meta.start_time), item.meta.number, item.meta.seat ? `${t('ticketSeatLabel')} ${item.meta.seat}` : ''].filter(Boolean).join(' · ') }}
+              </small>
+            </span>
+            <svg class="ticket-archive-arrow" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 6 6 6-6 6" />
+            </svg>
+          </button>
+        </div>
+
         <div
+          v-else-if="!group.expired"
           class="ticket-cards-grid"
           :class="{ 'is-stack-mode': desktopLayout === 'stack' }"
         >
@@ -912,6 +998,76 @@ onUnmounted(() => {
         </div>
       </section>
     </div>
+
+    <!-- Mobile Thumb-Zone FAB & Action Bottom Sheet -->
+    <button
+      type="button"
+      class="mobile-view-fab ticket-mobile-fab"
+      :disabled="busy || recognizing"
+      :aria-label="t('ticketFabAddAria')"
+      :title="t('ticketFabAddAria')"
+      @click="fabSheetOpen = true"
+    >
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+        <path d="M12 5v14M5 12h14" />
+      </svg>
+    </button>
+
+    <Teleport to="body">
+      <div
+        v-if="fabSheetOpen"
+        class="ticket-action-sheet-backdrop"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="t('ticketSheetTitle')"
+        @click.self="fabSheetOpen = false"
+      >
+        <div class="ticket-action-sheet">
+          <div class="ticket-sheet-handle" aria-hidden="true"></div>
+          <div class="ticket-sheet-head">
+            <strong>{{ t('ticketSheetTitle') }}</strong>
+            <button type="button" class="ticket-sheet-close" @click="fabSheetOpen = false">
+              {{ t('close') }}
+            </button>
+          </div>
+          <div class="ticket-sheet-actions">
+            <button
+              type="button"
+              class="ticket-sheet-row primary"
+              :disabled="busy || recognizing"
+              @click="triggerFileRecognize()"
+            >
+              <span class="ticket-sheet-icon accent" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 6h4l2-3h4l2 3h4v15H4z" />
+                  <circle cx="12" cy="13" r="4" />
+                </svg>
+              </span>
+              <span class="ticket-sheet-copy">
+                <strong>{{ t(recognizing ? 'ticketRecognizingBtn' : 'ticketUploadAndRecognizeBtn') }}</strong>
+                <small>{{ t('ticketUploadAndRecognizeDesc') }}</small>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="ticket-sheet-row"
+              :disabled="busy || recognizing"
+              @click="triggerManualCreate()"
+            >
+              <span class="ticket-sheet-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </span>
+              <span class="ticket-sheet-copy">
+                <strong>{{ t('ticketManualCreateBtn') }}</strong>
+                <small>{{ t('ticketManualCreateDesc') }}</small>
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- Boarding Pass Detail Modal -->
     <Teleport to="body">
@@ -1155,6 +1311,28 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.ticket-recognizing-banner {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 30%, var(--line));
+  color: var(--accent-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+.ticket-recognizing-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent-primary);
+  flex: none;
 }
 .ticket-wallet-toolbar {
   display: flex;
@@ -1190,9 +1368,9 @@ onUnmounted(() => {
   transition: background 0.15s ease, color 0.15s ease;
 }
 .layout-switch-btn.active {
-  background: var(--bg-primary);
+  background: var(--bg-pill-active, var(--bg-primary));
   color: var(--text-primary);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-sm);
 }
 .ticket-manual-form {
   display: flex;
@@ -1213,26 +1391,163 @@ onUnmounted(() => {
 .ticket-groups-container {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
+  min-width: 0;
+  max-width: 100%;
 }
 .ticket-group-section {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 .ticket-group-header {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: var(--text-sm);
+  font-size: var(--text-xs);
+  font-weight: 600;
   color: var(--text-secondary);
+  padding: 0 2px;
+}
+
+/* ── Collapsible Archive Toggle & Inset Grouped List ── */
+.ticket-archive-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+  box-shadow: var(--shadow);
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.ticket-archive-toggle:hover {
+  border-color: color-mix(in srgb, var(--text-primary) 18%, var(--line));
+}
+.ticket-archive-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}
+.ticket-archive-toggle-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--text-secondary);
+  flex: none;
+}
+.ticket-archive-chevron {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.18s ease;
+}
+.ticket-archive-chevron.expanded {
+  transform: rotate(180deg);
+}
+.ticket-archive-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--bg-primary);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
+}
+.ticket-archive-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  min-width: 0;
+}
+.ticket-archive-row:last-child {
+  border-bottom: 0;
+}
+.ticket-archive-row:hover {
+  background: var(--bg-subtle);
+}
+.ticket-archive-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-tertiary);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.ticket-archive-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.ticket-archive-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ticket-archive-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ticket-archive-sub {
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ticket-archive-arrow {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--text-tertiary);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
 }
 
 /* ── Desktop Grid & Optional Apple Wallet Stack ── */
 .ticket-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 .ticket-cards-grid.is-stack-mode {
   display: flex;
@@ -1248,23 +1563,146 @@ onUnmounted(() => {
   z-index: 40 !important;
 }
 
-/* Mobile automatically adopts the 82px-step Apple Wallet stacked deck */
-@media (max-width: 680px) {
+/* Mobile Action Sheet */
+.ticket-action-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 96;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg-root) 62%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+.ticket-action-sheet {
+  width: min(460px, 100%);
+  border-radius: 1.25rem 1.25rem 0 0;
+  border-top: 1px solid var(--line);
+  background: var(--bg-primary);
+  box-shadow: var(--shadow-lg);
+  padding: 0.65rem 1rem calc(1.1rem + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.ticket-sheet-handle {
+  width: 2.5rem;
+  height: 0.25rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text-secondary) 35%, transparent);
+  margin: 0 auto;
+}
+.ticket-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.ticket-sheet-head strong {
+  font-size: var(--text-md);
+  color: var(--text-primary);
+}
+.ticket-sheet-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  padding: 0.25rem 0.45rem;
+  cursor: pointer;
+}
+.ticket-sheet-actions {
+  display: flex;
+  flex-direction: column;
+  border-radius: 0.9rem;
+  border: 1px solid var(--line);
+  background: var(--bg-secondary);
+  overflow: hidden;
+}
+.ticket-sheet-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.85rem 0.95rem;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.ticket-sheet-row:last-child {
+  border-bottom: 0;
+}
+.ticket-sheet-icon {
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: 0.7rem;
+  background: var(--bg-primary);
+  border: 1px solid var(--line);
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.ticket-sheet-icon.accent {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent-primary) 30%, var(--line));
+  color: var(--accent-primary);
+}
+.ticket-sheet-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.ticket-sheet-copy strong {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ticket-sheet-copy small {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+/* Mobile uses spacious non-overlapping Wallet hero cards + thumb-zone FAB */
+@media (max-width: 760px) {
+  .ticket-wallet-toolbar {
+    display: none;
+  }
+  .ticket-recognizing-banner {
+    display: flex;
+  }
   .layout-switch-group {
     display: none;
   }
-  .ticket-cards-grid {
+  .ticket-cards-grid,
+  .ticket-cards-grid.is-stack-mode {
     display: flex;
     flex-direction: column;
-    gap: 0;
+    gap: 14px;
+    max-width: 100%;
   }
-  .ticket-cards-grid > .boarding-pass-card:not(:first-child) {
-    margin-top: -138px;
+  .ticket-cards-grid > .boarding-pass-card:not(:first-child),
+  .ticket-cards-grid.is-stack-mode > .boarding-pass-card:not(:first-child) {
+    margin-top: 0;
   }
-  .ticket-cards-grid > .boarding-pass-card:active,
-  .ticket-cards-grid > .boarding-pass-card:hover {
-    transform: translateY(-4px);
-    z-index: 40 !important;
+  .pass-clock {
+    font-size: 1.32rem;
+  }
+  .pass-track {
+    min-width: 24px;
+  }
+  .pass-track-pill {
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
@@ -1272,6 +1710,9 @@ onUnmounted(() => {
 .boarding-pass-card {
   position: relative;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -1314,6 +1755,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   background: var(--bg-primary);
+  min-width: 0;
 }
 .pass-head {
   padding: 12px 15px 10px;
@@ -1321,6 +1763,7 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 4px;
   min-height: 70px;
+  min-width: 0;
   border-bottom: 1px solid var(--line);
 }
 .pass-head-row1 {
@@ -1328,6 +1771,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 .pass-id-group {
   display: flex;
@@ -1451,6 +1895,7 @@ onUnmounted(() => {
 }
 .pass-body {
   padding: 14px 16px 13px;
+  min-width: 0;
 }
 .pass-stations-row {
   display: flex;
@@ -1458,6 +1903,7 @@ onUnmounted(() => {
   gap: 12px;
   font-size: var(--text-xs);
   color: var(--text-secondary);
+  min-width: 0;
 }
 .pass-station-name {
   min-width: 0;
@@ -1542,6 +1988,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 .pass-meta-strip {
   display: flex;
@@ -1550,6 +1997,7 @@ onUnmounted(() => {
   gap: 6px 10px;
   font-size: var(--text-xs);
   color: var(--text-secondary);
+  flex: 1;
   min-width: 0;
 }
 .pass-meta-strip strong {

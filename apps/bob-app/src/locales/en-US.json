@@ -1951,5 +1951,11 @@
   "mediaLightboxLoadError": "Unable to preview this image; open the original file instead",
   "sidebarPinnedBadge": "Pinned",
   "emptyExecCapsuleSub": "Type to chat now · Tap to switch node or start project",
-  "emptyExecCapsuleSwitch": "Switch"
+  "emptyExecCapsuleSwitch": "Switch",
+  "ticketFabAddAria": "Add or scan ticket",
+  "ticketSheetTitle": "Add Ticket",
+  "ticketUploadAndRecognizeDesc": "Scan boarding passes, train or movie tickets & extract QR",
+  "ticketManualCreateDesc": "Enter number, time, seat & booking code manually",
+  "ticketArchiveExpand": "Show",
+  "ticketArchiveCollapse": "Hide"
 }
