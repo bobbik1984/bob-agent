@@ -404,4 +404,11 @@ test('Touched Vue SFCs compile cleanly, resolve every literal t() key in ZH/EN, 
   assert.ok(addedCss.length > 100);
   assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(addedCss), false, 'Added CSS must use CSS variables only');
   assert.ok(addedCss.includes('.schedule-view .schedule-editor[open]'), 'Bottom sheet CSS must be scoped to .schedule-view');
+  const mobileDrawerBlock = addedCss.slice(
+    addedCss.indexOf('.navigation-drawer.mobile-card-drawer {'),
+    addedCss.indexOf('.mobile-drawer-topbar {'),
+  );
+  assert.equal(mobileDrawerBlock.includes('position: relative'), false, 'Mobile drawer must not override position:absolute and break vertical scrolling');
+  assert.ok(mobileDrawerBlock.includes('position: absolute;'), 'Mobile drawer must stay bounded to overlay viewport height');
+  assert.ok(mobileDrawerBlock.includes('overflow-y: auto;'), 'Mobile drawer must remain vertically scrollable on touch screens');
 });
