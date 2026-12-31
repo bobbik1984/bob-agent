@@ -179,6 +179,7 @@ let nativeSetupPollStartedAt = 0;
 const creationConnectionId = ref('');
 const creationDeviceId = ref('');
 const creationWorkspace = ref('');
+const creationWorkspaceManual = ref(false);
 const creationWorkspaces = ref([]);
 const creationNodeSessionsCache = ref({});
 const creationLoading = ref(false);
@@ -1869,6 +1870,7 @@ function beginCreateItem(kind, projectId) {
   creationNodeSessionsCache.value = {};
   creationWorkspaces.value = [];
   creationWorkspace.value = '';
+  creationWorkspaceManual.value = false;
   const prefs = kind === 'conversation' ? loadSavedCreatePrefs() : null;
   const savedDevice = String(prefs?.deviceId || '');
   const savedConn = parseNodeConnectionId(savedDevice);
@@ -1962,6 +1964,7 @@ function syncCreationWorkspaceForProject() {
   ) {
     return;
   }
+  creationWorkspaceManual.value = false;
   creationWorkspace.value = chooseBestWorkspaceForSelection(creationWorkspaces.value);
 }
 
@@ -1982,6 +1985,7 @@ async function selectCreationDevice(deviceId, forceRefresh = false, options = {}
   if (!preservePrefill) {
     creationWorkspace.value = '';
     creationWorkspaces.value = [];
+    creationWorkspaceManual.value = false;
   }
   nativeSetupReply.value = '';
   if (deviceId === 'none' || deviceId === 'local') {
@@ -2069,7 +2073,9 @@ function selectCreationTool(toolId) {
   }
   const workspaces = workspacesForNodeTool(rows, toolId);
   creationWorkspaces.value = workspaces;
-  creationWorkspace.value = chooseBestWorkspaceForSelection(workspaces);
+  if (!creationWorkspaceManual.value || !creationWorkspace.value.trim()) {
+    creationWorkspace.value = chooseBestWorkspaceForSelection(workspaces);
+  }
 
 }
 
@@ -3256,6 +3262,7 @@ const statusKeys = {
     creationConnectionId,
     creationDeviceId,
     creationWorkspace,
+    creationWorkspaceManual,
     creationWorkspaces,
     creationLoading,
     creationNodeLoading,

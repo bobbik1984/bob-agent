@@ -90,6 +90,7 @@ function mountCreateModalState(bridge, projects = [], remoteNodes = null) {
       creationConnectionId,
       creationMode,
       creationWorkspace,
+      creationWorkspaceManual,
       creationWorkspaces,
       creationAvailableTools,
       creationError,
@@ -241,7 +242,13 @@ test('New conversation in an existing project never steals an unrelated project 
   actions.selectCreationTool('codex');
   assert.equal(actions.creationWorkspace.value, 'urban-commons');
 
-  // Switching project dropdown to bob-agent-next matches its exact folder by basename
+  // If the user explicitly overrides the workspace, switching tools must preserve their manual choice
+  actions.creationWorkspace.value = '/home/ubuntu/custom-dir';
+  actions.creationWorkspaceManual.value = true;
+  actions.selectCreationTool('dsh');
+  assert.equal(actions.creationWorkspace.value, '/home/ubuntu/custom-dir');
+
+  // Switching project dropdown resets manual flag and matches bob-agent-next by basename
   actions.creatingForProjectId.value = 'proj-bob';
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(actions.creationWorkspace.value, '/home/ubuntu/code/bob-agent-next');

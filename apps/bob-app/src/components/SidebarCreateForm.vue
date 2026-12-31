@@ -17,6 +17,7 @@ const {
   creationDeviceId,
   creationConnectionId,
   creationWorkspace,
+  creationWorkspaceManual,
   creationNodes,
   creationWorkspaces,
   creationAvailableTools,
@@ -77,10 +78,12 @@ function setWorkspacePickMode(mode) {
   workspacePickMode.value = mode;
   if (mode === 'auto') {
     manualAutoSlugEdited.value = false;
+    creationWorkspaceManual.value = false;
     creationWorkspace.value = buildAutoSlug(newItemTitle.value);
   } else {
+    creationWorkspaceManual.value = true;
     if (!isAbsoluteWorkspacePath(creationWorkspace.value)) {
-      creationWorkspace.value = recentWorkspaceChips.value[0] || '';
+      creationWorkspace.value = '';
     }
   }
 }
@@ -422,7 +425,7 @@ function submitLabelKey() {
                   class="modal-control"
                   :disabled="creationBusy || Boolean(remoteCreation)"
                   :placeholder="buildAutoSlug(newItemTitle)"
-                  @input="manualAutoSlugEdited = true"
+                  @input="manualAutoSlugEdited = true; creationWorkspaceManual = true"
                 />
                 <small class="field-hint field-hint-accent">
                   {{ t('createWsAutoFolderHint', { name: creationWorkspace.trim() || buildAutoSlug(newItemTitle) }) }}
@@ -439,7 +442,7 @@ function submitLabelKey() {
                     class="workspace-chip"
                     :class="{ active: creationWorkspace.trim() === ws }"
                     :title="ws"
-                    @click="creationWorkspace = ws"
+                    @click="creationWorkspace = ws; creationWorkspaceManual = true"
                   >
                     {{ ws.split(/[\\/]/).filter(Boolean).pop() || ws }}
                   </button>
@@ -450,6 +453,7 @@ function submitLabelKey() {
                   class="modal-control"
                   :disabled="creationBusy || Boolean(remoteCreation)"
                   :placeholder="t('createWorkspacePath')"
+                  @input="creationWorkspaceManual = true"
                 />
                 <datalist id="bob-create-workspaces"><option v-for="workspace in creationWorkspaces" :key="workspace" :value="workspace" /></datalist>
                 <small v-if="showsShortNameHint" class="field-hint field-hint-accent">
