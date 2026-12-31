@@ -586,8 +586,10 @@ body,
 textarea {
   display: block;
   width: 100%;
-  max-height: 7rem;
-  resize: vertical;
+  min-height: 2.6rem;
+  max-height: min(34dvh, 15rem);
+  field-sizing: content;
+  resize: none;
   border: 0;
   outline: none;
   background: var(--bg-primary);
@@ -595,6 +597,7 @@ textarea {
   padding: 0.15rem;
   font-size: var(--text-base);
   line-height: 1.45;
+  overflow-y: auto;
 }
 .layout-mobile-portrait textarea {
   font-size: var(--text-sm);
@@ -3470,7 +3473,7 @@ textarea {
 
 /* Utility capture panel: one focus surface, never an inner brand/focus frame. */
 .quicknote-card { max-height: calc(100dvh - 48px); overflow-y: auto; }
-.quicknote-input { resize: vertical; min-height: 48px; width: 100%; background: transparent; color: var(--text-primary); font: inherit; border: 0; box-shadow: none; }
+.quicknote-input { resize: none; field-sizing: content; min-height: 48px; max-height: min(30dvh, 12rem); width: 100%; background: transparent; color: var(--text-primary); font: inherit; border: 0; box-shadow: none; }
 .quicknote-input:focus, .quicknote-input:focus-visible { outline: none; box-shadow: none; }
 .quicknote-input-row:focus-within { border-bottom-color: var(--text-secondary); }
 .capture-file-input { display: none; }
