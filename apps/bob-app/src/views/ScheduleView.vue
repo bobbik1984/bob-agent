@@ -88,7 +88,12 @@ const weekOffset = ref(0);
 const compactCalendar = ref(globalThis.matchMedia?.('(max-width: 640px)').matches ?? false);
 const dayCount = computed(() => compactCalendar.value ? 3 : 7);
 let calendarMedia;
-function calendarViewportChanged(e) { cancelGesture(); compactCalendar.value=e.matches; weekOffset.value=0; }
+function calendarViewportChanged(e) {
+  cancelGesture();
+  resetCalendarSwipeState();
+  compactCalendar.value = e.matches;
+  weekOffset.value = 0;
+}
 const selectedProjectFilter = ref('__all__');
 
 const scheduleKindOptions = computed(() => [
@@ -266,8 +271,10 @@ const activeMonday = computed(() => {
 
 const dayLabelKeys = ['dayMon', 'dayTue', 'dayWed', 'dayThu', 'dayFri', 'daySat', 'daySun'];
 
-const weekDays = computed(() => {
-  const mon = activeMonday.value;
+function buildDaysForOffset(offsetValue) {
+  const mon = compactCalendar.value ? new Date() : new Date(baseAnchorMonday.value);
+  mon.setHours(0, 0, 0, 0);
+  mon.setDate(mon.getDate() + offsetValue * dayCount.value);
   const todayStr = new Date().toDateString();
   const days = [];
   for (let i = 0; i < dayCount.value; i += 1) {
@@ -278,17 +285,25 @@ const weekDays = computed(() => {
     const dd = String(d.getDate()).padStart(2, '0');
     days.push({
       index: i,
-      labelKey: dayLabelKeys[(d.getDay()+6)%7],
+      labelKey: dayLabelKeys[(d.getDay() + 6) % 7],
       dateNum: d.getDate(),
       monthNum: d.getMonth() + 1,
       dateStr: `${yyyy}-${mm}-${dd}`,
       isToday: d.toDateString() === todayStr,
       startMs: d.getTime(),
-      endMs: new Date(d.getFullYear(), d.getMonth(), d.getDate()+1).getTime(),
+      endMs: new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime(),
     });
   }
   return days;
-});
+}
+
+const weekDays = computed(() => buildDaysForOffset(weekOffset.value));
+
+const calendarPanes = computed(() => [
+  { rel: -1, role: 'prev', key: `p-${weekOffset.value - 1}`, days: buildDaysForOffset(weekOffset.value - 1) },
+  { rel: 0, role: 'current', key: `p-${weekOffset.value}`, days: weekDays.value },
+  { rel: 1, role: 'next', key: `p-${weekOffset.value + 1}`, days: buildDaysForOffset(weekOffset.value + 1) },
+]);
 
 const weekRangeLabel = computed(() => {
   const days = weekDays.value;
@@ -312,12 +327,45 @@ const currentTimeTopPercent = computed(() => (nowMinutes.value / (24 * 60)) * 10
 
 const gesture = ref(null), calendarSaving=ref(false), calendarError=ref('');
 let pointerDrag=null, suppressClickUntil=0;
-const calendarSwipeOffset = ref(0);
+const calendarViewportRef = ref(null);
+const calendarSwipeDragPx = ref(0);
+const calendarSwipeTargetStep = ref(0); // -1 (prev), 0 (center), 1 (next)
+const calendarSwipeAnimating = ref(false);
+let calendarSwipeTimer = null;
 let calendarTouchState = null;
 
+function resetCalendarSwipeState() {
+  if (calendarSwipeTimer) {
+    clearTimeout(calendarSwipeTimer);
+    calendarSwipeTimer = null;
+  }
+  calendarTouchState = null;
+  calendarSwipeAnimating.value = false;
+  calendarSwipeTargetStep.value = 0;
+  calendarSwipeDragPx.value = 0;
+}
+
+function stepCalendarPeriod(delta) {
+  resetCalendarSwipeState();
+  weekOffset.value += delta;
+}
+
+function jumpCalendarToday() {
+  resetCalendarSwipeState();
+  weekOffset.value = 0;
+  nextTick(() => scrollToCurrentTime(true));
+}
+
+const isCalendarSwiping = computed(
+  () => calendarSwipeDragPx.value !== 0 || calendarSwipeAnimating.value,
+);
+
 function onCalendarTouchStart(event) {
-  if (pointerDrag || gesture.value || calendarSaving.value) return;
-  if (!event.touches || event.touches.length !== 1) return;
+  if (pointerDrag || gesture.value || calendarSaving.value || calendarSwipeAnimating.value) return;
+  if (!event.touches || event.touches.length !== 1) {
+    if (calendarTouchState) onCalendarTouchCancel();
+    return;
+  }
   const target = event.target;
   if (
     target?.closest?.('.calendar-event-block, .todo-calendar-marker, .calendar-resize-handle, button, input, select, textarea')
@@ -325,60 +373,127 @@ function onCalendarTouchStart(event) {
     return;
   }
   const touch = event.touches[0];
+  const vpWidth = calendarViewportRef.value?.clientWidth || 300;
   calendarTouchState = {
+    touchId: touch.identifier,
     startX: touch.clientX,
     startY: touch.clientY,
     lastX: touch.clientX,
     lastY: touch.clientY,
     startTime: Date.now(),
+    viewportWidth: vpWidth,
     lockedAxis: null,
   };
-  calendarSwipeOffset.value = 0;
+  calendarSwipeTargetStep.value = 0;
+  calendarSwipeDragPx.value = 0;
 }
 
 function onCalendarTouchMove(event) {
   const st = calendarTouchState;
-  if (!st || pointerDrag || gesture.value || !event.touches || event.touches.length !== 1) return;
-  const touch = event.touches[0];
+  if (!st || pointerDrag || gesture.value) return;
+  if (!event.touches || event.touches.length !== 1) {
+    onCalendarTouchCancel();
+    return;
+  }
+  const touch = Array.from(event.touches).find(item => item.identifier === st.touchId);
+  if (!touch) {
+    onCalendarTouchCancel();
+    return;
+  }
   st.lastX = touch.clientX;
   st.lastY = touch.clientY;
   const dx = st.lastX - st.startX;
   const dy = st.lastY - st.startY;
   if (!st.lockedAxis) {
-    if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
-    st.lockedAxis = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'x' : 'y';
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    st.lockedAxis = Math.abs(dx) >= Math.abs(dy) * 1.15 ? 'x' : 'y';
   }
   if (st.lockedAxis === 'x') {
-    calendarSwipeOffset.value = Math.max(-44, Math.min(44, Math.round(dx * 0.35)));
+    if (event.cancelable) event.preventDefault();
+    const limit = Math.max(120, st.viewportWidth);
+    calendarSwipeDragPx.value = Math.max(-limit, Math.min(limit, dx));
   }
 }
 
-function onCalendarTouchEnd() {
+function onCalendarTouchEnd(event) {
   const st = calendarTouchState;
+  if (!st) return;
+  const changed = event?.changedTouches ? Array.from(event.changedTouches) : [];
+  if (changed.length && !changed.some(item => item.identifier === st.touchId)) {
+    return;
+  }
   calendarTouchState = null;
-  calendarSwipeOffset.value = 0;
-  if (!st || pointerDrag || gesture.value || st.lockedAxis !== 'x') return;
+  if (pointerDrag || gesture.value || st.lockedAxis !== 'x') {
+    calendarSwipeDragPx.value = 0;
+    return;
+  }
+  if (event?.touches && event.touches.length > 0) {
+    onCalendarTouchCancel();
+    return;
+  }
   const step = resolveCalendarSwipeStep({
     dx: st.lastX - st.startX,
     dy: st.lastY - st.startY,
     durationMs: Date.now() - st.startTime,
+    viewportWidth: st.viewportWidth,
+    axisRatio: 1.15,
   });
-  if (step !== 0) {
-    weekOffset.value += step;
-    suppressClickUntil = Date.now() + 300;
-  }
+  suppressClickUntil = Date.now() + 320;
+  calendarSwipeAnimating.value = true;
+  calendarSwipeDragPx.value = 0;
+  calendarSwipeTargetStep.value = step;
+  if (calendarSwipeTimer) clearTimeout(calendarSwipeTimer);
+  calendarSwipeTimer = setTimeout(() => {
+    calendarSwipeTimer = null;
+    calendarSwipeAnimating.value = false;
+    calendarSwipeTargetStep.value = 0;
+    calendarSwipeDragPx.value = 0;
+    if (step !== 0) {
+      weekOffset.value += step;
+    }
+  }, 225);
 }
 
 function onCalendarTouchCancel() {
-  calendarTouchState = null;
-  calendarSwipeOffset.value = 0;
+  if (calendarTouchState?.lockedAxis === 'x') {
+    calendarTouchState = null;
+    calendarSwipeAnimating.value = true;
+    calendarSwipeDragPx.value = 0;
+    calendarSwipeTargetStep.value = 0;
+    if (calendarSwipeTimer) clearTimeout(calendarSwipeTimer);
+    calendarSwipeTimer = setTimeout(() => {
+      calendarSwipeTimer = null;
+      calendarSwipeAnimating.value = false;
+    }, 220);
+  } else {
+    calendarTouchState = null;
+    calendarSwipeDragPx.value = 0;
+  }
 }
 
-const calendarSwipeStyle = computed(() =>
-  calendarSwipeOffset.value
-    ? { transform: `translateX(${calendarSwipeOffset.value}px)`, transition: 'none' }
-    : { transform: 'translateX(0px)', transition: 'transform 160ms ease-out' },
-);
+const calendarSwipeTrackStyle = computed(() => {
+  if (calendarSwipeAnimating.value) {
+    const pct = calendarSwipeTargetStep.value === 1
+      ? '-66.666667%'
+      : calendarSwipeTargetStep.value === -1
+        ? '0%'
+        : '-33.333333%';
+    return {
+      transform: `translate3d(${pct}, 0, 0)`,
+      transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+    };
+  }
+  if (calendarSwipeDragPx.value !== 0) {
+    return {
+      transform: `translate3d(calc(-33.333333% + ${calendarSwipeDragPx.value}px), 0, 0)`,
+      transition: 'none',
+    };
+  }
+  return {
+    transform: 'translate3d(-33.333333%, 0, 0)',
+    transition: 'none',
+  };
+});
 const entries = computed(() => timelineItems.value.flatMap(item=>{
   const patch=gesture.value?.patch;
   if(patch?.id===item.id)item={...item,start_at:patch.startAt,end_at:patch.endAt,timing:patch.timing};
@@ -393,7 +508,7 @@ function eventClick(ev){if(Date.now()>suppressClickUntil && !calendarSaving.valu
 function startGesture(e,ev,mode='move'){
   if(e.button!==0 || calendarSaving.value || props.busy)return;
   calendarError.value='';
-  const columns=[...gridBodyRef.value.querySelectorAll('.day-column')];
+  const columns=[...gridBodyRef.value.querySelectorAll('.days-columns-grid[data-pane="current"] .day-column')];
   const column=columns.find(c=>c.dataset.date===entryDay(ev)) || e.currentTarget.closest('.day-column');
   const originIndex=columns.indexOf(column);
   pointerDrag={ev,mode,x:e.clientX,y:e.clientY,originIndex,columns,scroll:gridBodyRef.value.scrollTop,moved:false,pointer:e.pointerId};
@@ -686,7 +801,7 @@ function scrollToCurrentTime(smooth = false) {
     }
   }
 
-  const slotEl = container.querySelector('.hour-slot-cell');
+  const slotEl = container.querySelector('.days-columns-grid[data-pane="current"] .hour-slot-cell');
   const slotHeight = slotEl ? slotEl.offsetHeight : 49.6;
   const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
   const scrollY = Math.min(maxScroll, Math.max(0, targetHour * slotHeight));
@@ -714,10 +829,11 @@ onMounted(() => {
 onUnmounted(() => {
   calendarMedia?.removeEventListener('change',calendarViewportChanged);
   if (nowTimer) clearInterval(nowTimer);
+  if (calendarSwipeTimer) clearTimeout(calendarSwipeTimer);
   window.removeEventListener('pointermove',moveGesture);window.removeEventListener('pointerup',finishGesture);window.removeEventListener('pointercancel',cancelGesture);window.removeEventListener('keydown',gestureKey);
 });
 
-watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
+watch([activeSubtab, timelineViewMode, compactCalendar], () => {
   if (activeSubtab.value === 'timeline' && timelineViewMode.value === 'grid') {
     setTimeout(() => scrollToCurrentTime(false), 60);
   }
@@ -921,9 +1037,9 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
           <div class="week-calendar-toolbar">
             <strong class="week-range-label" :title="weekRangeLabel"><span class="week-range-full">{{ weekRangeLabel }}</span><span class="week-range-short">{{ weekRangeLabel.slice(5).replaceAll('/', '.') }}</span></strong>
             <div class="week-nav-btns">
-              <button type="button" class="calendar-icon-btn" :title="t(compactCalendar ? 'calendarPrevThreeDays' : 'calendarPrevWeek')" :aria-label="t(compactCalendar ? 'calendarPrevThreeDays' : 'calendarPrevWeek')" @click="weekOffset -= 1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg></button>
-              <button type="button" class="calendar-icon-btn" :class="{ active: weekOffset === 0 }" :title="t(compactCalendar ? 'calendarToday' : 'calendarThisWeek')" :aria-label="t(compactCalendar ? 'calendarToday' : 'calendarThisWeek')" @click="weekOffset = 0"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg></button>
-              <button type="button" class="calendar-icon-btn" :title="t(compactCalendar ? 'calendarNextThreeDays' : 'calendarNextWeek')" :aria-label="t(compactCalendar ? 'calendarNextThreeDays' : 'calendarNextWeek')" @click="weekOffset += 1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6" /></svg></button>
+              <button type="button" class="calendar-icon-btn" :title="t(compactCalendar ? 'calendarPrevThreeDays' : 'calendarPrevWeek')" :aria-label="t(compactCalendar ? 'calendarPrevThreeDays' : 'calendarPrevWeek')" @click="stepCalendarPeriod(-1)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg></button>
+              <button type="button" class="calendar-icon-btn" :class="{ active: weekOffset === 0 }" :title="t(compactCalendar ? 'calendarToday' : 'calendarThisWeek')" :aria-label="t(compactCalendar ? 'calendarToday' : 'calendarThisWeek')" @click="jumpCalendarToday()"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/></svg></button>
+              <button type="button" class="calendar-icon-btn" :title="t(compactCalendar ? 'calendarNextThreeDays' : 'calendarNextWeek')" :aria-label="t(compactCalendar ? 'calendarNextThreeDays' : 'calendarNextWeek')" @click="stepCalendarPeriod(1)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6" /></svg></button>
             </div>
             <div class="week-calendar-mode-btns">
               <button type="button" class="calendar-icon-btn" :class="{ active: timelineViewMode === 'grid' }" :aria-pressed="timelineViewMode === 'grid'" :title="t(compactCalendar ? 'calendarThreeDayGrid' : 'calendarViewGrid')" :aria-label="t(compactCalendar ? 'calendarThreeDayGrid' : 'calendarViewGrid')" @click="timelineViewMode = 'grid'"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 11h18m-12 0v10m6-10v10"/></svg></button>
@@ -933,37 +1049,69 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
 
           <p v-if="calendarError" role="alert">{{ calendarError }}</p>
           <p v-if="calendarSaving" class="calendar-saving-status" role="status">{{ t('calendarSaving') }}</p>
-          <!-- 7-Day 24-Hour Week Calendar Grid (Inherited from legacy WeekTimeline.vue) -->
+          <!-- Synchronized 3-Pane Calendar Grid (Date Header + All-Day Row + 24h Grid track finger 1:1) -->
           <div
             v-if="timelineViewMode === 'grid'"
             class="week-calendar-grid-wrapper"
             :style="{ '--calendar-days': dayCount }"
             @touchstart.passive="onCalendarTouchStart"
-            @touchmove.passive="onCalendarTouchMove"
+            @touchmove="onCalendarTouchMove"
             @touchend.passive="onCalendarTouchEnd"
             @touchcancel.passive="onCalendarTouchCancel"
           >
             <div class="week-grid-header">
               <div class="time-col-corner"></div>
-              <div class="week-grid-header-days" :style="calendarSwipeStyle">
-                <div
-                  v-for="day in weekDays"
-                  :key="day.dateStr"
-                  class="day-col-header"
-                  :class="{ today: day.isToday }"
-                >
-                  <span class="day-name">{{ t(day.labelKey) }}</span>
-                  <span class="day-num">{{ day.dateNum }}</span>
+              <div class="calendar-pane-viewport">
+                <div class="calendar-pane-track" :style="calendarSwipeTrackStyle">
+                  <div
+                    v-for="pane in calendarPanes"
+                    :key="`hdr-${pane.key}`"
+                    class="calendar-pane week-grid-header-days"
+                    :aria-hidden="pane.rel !== 0 ? 'true' : undefined"
+                  >
+                    <div
+                      v-for="day in pane.days"
+                      :key="day.dateStr"
+                      class="day-col-header"
+                      :class="{ today: day.isToday }"
+                    >
+                      <span class="day-name">{{ t(day.labelKey) }}</span>
+                      <span class="day-num">{{ day.dateNum }}</span>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
 
             <div class="todo-all-day-row">
-              <span>{{ t('todoAllDay') }}</span>
-              <div v-for="day in weekDays" :key="day.dateStr" class="todo-all-day-cell">
-                <button v-for="ev in allDayItems(day)" :key="ev.key" type="button" class="todo-calendar-marker" :class="{ done:isCompleted(ev) }" @pointerdown.stop="startGesture($event,ev)" @click="eventClick(ev)" :title="eventDescription(ev)" :aria-label="eventDescription(ev)">
-                  <strong>{{ ev.title }}</strong>
-                </button>
+              <span class="todo-all-day-label">{{ t('todoAllDay') }}</span>
+              <div class="calendar-pane-viewport">
+                <div class="calendar-pane-track" :style="calendarSwipeTrackStyle">
+                  <div
+                    v-for="pane in calendarPanes"
+                    :key="`all-${pane.key}`"
+                    class="calendar-pane todo-all-day-days"
+                    :class="{ 'is-idle-neighbor': pane.rel !== 0 && !isCalendarSwiping }"
+                    :aria-hidden="pane.rel !== 0 ? 'true' : undefined"
+                  >
+                    <div v-for="day in pane.days" :key="day.dateStr" class="todo-all-day-cell">
+                      <button
+                        v-for="ev in allDayItems(day)"
+                        :key="ev.key"
+                        type="button"
+                        class="todo-calendar-marker"
+                        :class="{ done: isCompleted(ev) }"
+                        :tabindex="pane.rel === 0 ? 0 : -1"
+                        @pointerdown.stop="pane.rel === 0 && startGesture($event, ev)"
+                        @click="pane.rel === 0 && eventClick(ev)"
+                        :title="eventDescription(ev)"
+                        :aria-label="eventDescription(ev)"
+                      >
+                        <strong>{{ ev.title }}</strong>
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="week-grid-body" ref="gridBodyRef">
@@ -973,40 +1121,77 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
                 </div>
               </div>
 
-              <div class="days-columns-grid" :style="calendarSwipeStyle">
-                <div
-                  v-for="day in weekDays"
-                  :key="day.dateStr"
-                  class="day-column" :data-date="day.dateStr"
-                  :class="{ today: day.isToday }"
-                >
+              <div class="calendar-pane-viewport" ref="calendarViewportRef">
+                <div class="calendar-pane-track" :style="calendarSwipeTrackStyle">
                   <div
-                    v-if="day.isToday"
-                    class="current-time-line"
-                    :style="{ top: `${currentTimeTopPercent}%` }"
+                    v-for="pane in calendarPanes"
+                    :key="`grid-${pane.key}`"
+                    class="calendar-pane days-columns-grid"
+                    :data-pane="pane.role"
+                    :aria-hidden="pane.rel !== 0 ? 'true' : undefined"
                   >
-                    <span class="current-time-dot"></span>
-                  </div>
-                  <div
-                    v-for="h in visibleHours"
-                    :key="h"
-                    class="hour-slot-cell"
-                    :title="t('calendarSlotAddTitle')"
-                    @click="handleSlotClick(day, h)"
-                  >
-                  </div>
-                  <div v-for="ev in timedItems(day)" :key="ev.key" class="calendar-event-block timed-event"
-                    :class="{done:isCompleted(ev),cancelled:ev.status==='cancelled',dragging:gesture?.patch?.id===ev.id}"
-                    :style="blockStyle(ev)" role="button" tabindex="0" :title="eventDescription(ev)" :aria-label="eventDescription(ev)"
-                    @pointerdown.stop="startGesture($event,ev)" @click.stop="eventClick(ev)"
-                    @keydown.enter.stop="eventClick(ev)" @keydown.space.prevent.stop="eventClick(ev)">
-                    <strong class="calendar-event-title">{{ ev.title }}</strong>
-                    <span v-if="(ev.boundary==='event'||ev.boundary==='range') && !ev.clipStart" class="calendar-resize-handle resize-start"
-                      role="button" tabindex="0" :aria-label="t('calendarResizeStart')" :title="t('calendarResizeStart')"
-                      @pointerdown.stop="startGesture($event,ev,'start')" @click.stop @keydown.enter.stop="openEditor(ev)"></span>
-                    <span v-if="(ev.boundary==='event'||ev.boundary==='range') && !ev.clipEnd" class="calendar-resize-handle resize-end"
-                      role="button" tabindex="0" :aria-label="t('calendarResizeEnd')" :title="t('calendarResizeEnd')"
-                      @pointerdown.stop="startGesture($event,ev,'end')" @click.stop @keydown.enter.stop="openEditor(ev)"></span>
+                    <div
+                      v-for="day in pane.days"
+                      :key="day.dateStr"
+                      class="day-column"
+                      :data-date="day.dateStr"
+                      :class="{ today: day.isToday }"
+                    >
+                      <div
+                        v-if="day.isToday"
+                        class="current-time-line"
+                        :style="{ top: `${currentTimeTopPercent}%` }"
+                      >
+                        <span class="current-time-dot"></span>
+                      </div>
+                      <div
+                        v-for="h in visibleHours"
+                        :key="h"
+                        class="hour-slot-cell"
+                        :title="pane.rel === 0 ? t('calendarSlotAddTitle') : undefined"
+                        @click="pane.rel === 0 && handleSlotClick(day, h)"
+                      >
+                      </div>
+                      <div
+                        v-for="ev in timedItems(day)"
+                        :key="ev.key"
+                        class="calendar-event-block timed-event"
+                        :class="{ done: isCompleted(ev), cancelled: ev.status === 'cancelled', dragging: pane.rel === 0 && gesture?.patch?.id === ev.id }"
+                        :style="blockStyle(ev)"
+                        role="button"
+                        :tabindex="pane.rel === 0 ? 0 : -1"
+                        :title="eventDescription(ev)"
+                        :aria-label="eventDescription(ev)"
+                        @pointerdown.stop="pane.rel === 0 && startGesture($event, ev)"
+                        @click.stop="pane.rel === 0 && eventClick(ev)"
+                        @keydown.enter.stop="pane.rel === 0 && eventClick(ev)"
+                        @keydown.space.prevent.stop="pane.rel === 0 && eventClick(ev)"
+                      >
+                        <strong class="calendar-event-title">{{ ev.title }}</strong>
+                        <span
+                          v-if="pane.rel === 0 && (ev.boundary === 'event' || ev.boundary === 'range') && !ev.clipStart"
+                          class="calendar-resize-handle resize-start"
+                          role="button"
+                          tabindex="0"
+                          :aria-label="t('calendarResizeStart')"
+                          :title="t('calendarResizeStart')"
+                          @pointerdown.stop="startGesture($event, ev, 'start')"
+                          @click.stop
+                          @keydown.enter.stop="openEditor(ev)"
+                        ></span>
+                        <span
+                          v-if="pane.rel === 0 && (ev.boundary === 'event' || ev.boundary === 'range') && !ev.clipEnd"
+                          class="calendar-resize-handle resize-end"
+                          role="button"
+                          tabindex="0"
+                          :aria-label="t('calendarResizeEnd')"
+                          :title="t('calendarResizeEnd')"
+                          @pointerdown.stop="startGesture($event, ev, 'end')"
+                          @click.stop
+                          @keydown.enter.stop="openEditor(ev)"
+                        ></span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1446,9 +1631,15 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
 .todo-completed-archive > .todo-year-group { margin-inline-start: 16px; }
 .todo-completed-archive summary:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
 
-.todo-all-day-row {display:grid;grid-template-columns:2.4rem repeat(var(--calendar-days),minmax(0,1fr));border-bottom:1px solid var(--line);flex-shrink:0;max-height:min(10rem,28dvh);overflow-y:auto;scrollbar-gutter:stable;}
-.todo-all-day-row > span {font-size:.7rem;color:var(--text-secondary);padding:4px;}
+.todo-all-day-row {display:flex;align-items:flex-start;border-bottom:1px solid var(--line);flex-shrink:0;max-height:min(10rem,28dvh);overflow-y:auto;scrollbar-gutter:stable;}
+.todo-all-day-row > .todo-all-day-label {width:2.4rem;flex-shrink:0;align-self:stretch;font-size:.7rem;color:var(--text-secondary);padding:4px;border-right:1px solid var(--line);box-sizing:border-box;}
+.todo-all-day-row .calendar-pane-track {align-items:flex-start;}
+.todo-all-day-days {display:grid;grid-template-columns:repeat(var(--calendar-days),minmax(0,1fr));}
+.todo-all-day-days.is-idle-neighbor {height:0;overflow:hidden;pointer-events:none;}
 .todo-all-day-cell {min-width:0;padding:3px;border-right:1px solid var(--line);}
+.calendar-pane-viewport {flex:1;min-width:0;overflow-x:clip;overflow-y:visible;position:relative;}
+.calendar-pane-track {display:flex;width:300%;will-change:transform;}
+.calendar-pane {flex:0 0 calc(100% / 3);width:calc(100% / 3);min-width:0;box-sizing:border-box;}
 .todo-calendar-marker {display:block;width:100%;text-align:left;overflow-wrap:anywhere;font-size:.75rem;padding:4px;margin-bottom:3px;background:var(--bg-secondary);color:var(--text-primary);border:1px solid var(--accent-primary);border-radius:var(--radius-btn);}
 .todo-calendar-marker small,.schedule-time-context {color:var(--text-secondary);}
 .todo-calendar-marker.done {opacity:.6;}
@@ -1469,6 +1660,5 @@ watch([activeSubtab, timelineViewMode, weekOffset, compactCalendar], () => {
 .week-grid-header::-webkit-scrollbar-thumb,.week-grid-body::-webkit-scrollbar-thumb,.todo-all-day-row::-webkit-scrollbar-thumb {background:var(--text-tertiary);border-radius:3px;}
 .week-grid-header-days,.days-columns-grid {grid-template-columns:repeat(var(--calendar-days),minmax(0,1fr));}
 .time-col-corner,.time-axis-col {width:2.4rem;box-sizing:border-box;}
-.todo-all-day-row > span {border-right:1px solid var(--line);box-sizing:border-box;}
 .todo-all-day-cell:last-child {border-right:0;}
 </style>

@@ -1,4 +1,10 @@
-import { nextTick, reactive, ref, watch } from 'vue';
+import { getCurrentInstance, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import {
+  clampPocketOrbPosition,
+  loadPocketOrbPosition,
+  resolvePocketOrbDock,
+  savePocketOrbPosition,
+} from '../mobile-ux-helpers.mjs';
 
 export function useQuickNote(ctx) {
   const {
@@ -41,26 +47,71 @@ watch([quickNoteText, quickNoteProject, quickNoteProjectTitle, quickNoteMediaId,
   quickNoteSaved.value = false;
   persistQuickNote();
 }, { flush: 'sync' });
+const initialOrb = loadPocketOrbPosition();
+let fabPreferredY = initialOrb.y;
 const fabPos = reactive({
   x: -1,
-  y: 120,
-  isRight: true,
+  y: initialOrb.y,
+  isRight: initialOrb.isRight,
 });
 const isDraggingFab = ref(false);
+let fabActivePointerId = null;
 let fabDragMoved = false;
 let fabStartX = 0;
 let fabStartY = 0;
 let fabInitialX = 0;
 let fabInitialY = 0;
+let fabOrbSize = 48;
+let suppressFabClickUntil = 0;
+
+function syncFabBounds() {
+  if (typeof window === 'undefined') return;
+  const clamped = clampPocketOrbPosition({
+    x: fabPos.x === -1 ? 14 : fabPos.x,
+    y: fabPreferredY,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    orbSize: fabOrbSize,
+  });
+  fabPos.y = clamped.y;
+  if (fabPos.x !== -1) fabPos.x = clamped.x;
+}
+
+function resetFabDragState() {
+  fabActivePointerId = null;
+  fabDragMoved = false;
+  isDraggingFab.value = false;
+  fabPos.x = -1;
+  syncFabBounds();
+}
+
+if (getCurrentInstance()) {
+  onMounted(() => {
+    syncFabBounds();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', syncFabBounds, { passive: true });
+    }
+  });
+  onUnmounted(() => {
+    resetFabDragState();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', syncFabBounds);
+    }
+  });
+}
 
 function onFabPointerDown(event) {
-  isDraggingFab.value = true;
+  if (event.pointerType === 'mouse' && event.button !== 0) return;
+  if (fabActivePointerId !== null) return;
+  fabActivePointerId = event.pointerId;
+  isDraggingFab.value = false;
   fabDragMoved = false;
   fabStartX = event.clientX;
   fabStartY = event.clientY;
   const rect = event.currentTarget.getBoundingClientRect();
   fabInitialX = rect.left;
   fabInitialY = rect.top;
+  fabOrbSize = Math.max(40, Math.round(rect.width || 48));
   try {
     event.currentTarget.setPointerCapture(event.pointerId);
   } catch {
@@ -69,36 +120,92 @@ function onFabPointerDown(event) {
 }
 
 function onFabPointerMove(event) {
-  if (!isDraggingFab.value) return;
+  if (fabActivePointerId === null || event.pointerId !== fabActivePointerId) return;
   const dx = event.clientX - fabStartX;
   const dy = event.clientY - fabStartY;
-  if (!fabDragMoved && (Math.abs(dx) > 15 || Math.abs(dy) > 15)) {
+  if (!fabDragMoved && Math.hypot(dx, dy) >= 10) {
     fabDragMoved = true;
+    isDraggingFab.value = true;
   }
   if (fabDragMoved) {
-    fabPos.x = fabInitialX + dx;
-    fabPos.y = Math.max(48, Math.min(window.innerHeight - 96, fabInitialY + dy));
+    const clamped = clampPocketOrbPosition({
+      x: fabInitialX + dx,
+      y: fabInitialY + dy,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      orbSize: fabOrbSize,
+    });
+    fabPos.x = clamped.x;
+    fabPos.y = clamped.y;
   }
 }
 
 function onFabPointerUp(event) {
-  if (!isDraggingFab.value) return;
+  if (fabActivePointerId === null || event.pointerId !== fabActivePointerId) return;
+  fabActivePointerId = null;
+  const wasDragged = fabDragMoved;
+  fabDragMoved = false;
   isDraggingFab.value = false;
   try {
     event.currentTarget.releasePointerCapture(event.pointerId);
   } catch {
     // ignore
   }
-  if (fabDragMoved) {
-    const midX = window.innerWidth / 2;
-    fabPos.isRight = fabPos.x + 22 >= midX;
+  if (wasDragged) {
+    const docked = resolvePocketOrbDock({
+      x: fabPos.x === -1 ? fabInitialX : fabPos.x,
+      y: fabPos.y,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      orbSize: fabOrbSize,
+    });
+    fabPreferredY = docked.y;
+    fabPos.isRight = docked.isRight;
+    fabPos.y = docked.y;
     fabPos.x = -1;
+    savePocketOrbPosition(docked);
+    suppressFabClickUntil = Date.now() + 360;
   } else {
+    suppressFabClickUntil = Date.now() + 360;
     void openQuickNoteOverlay();
   }
 }
 
+function onFabPointerCancel(event) {
+  if (fabActivePointerId === null) return;
+  if (event?.pointerId !== undefined && event.pointerId !== fabActivePointerId) return;
+  resetFabDragState();
+  try {
+    if (event?.pointerId !== undefined) {
+      event.currentTarget?.releasePointerCapture?.(event.pointerId);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function onFabClick() {
+  if (Date.now() <= suppressFabClickUntil || isDraggingFab.value || fabDragMoved) return;
+  void openQuickNoteOverlay();
+}
+
+let lastFocusedBeforeQuickNote = null;
+watch(quickNoteOpen, (open, prev) => {
+  if (prev && !open && lastFocusedBeforeQuickNote) {
+    const target = lastFocusedBeforeQuickNote;
+    lastFocusedBeforeQuickNote = null;
+    void nextTick(() => {
+      try {
+        if (target?.isConnected !== false) target?.focus?.();
+      } catch {}
+    });
+  }
+});
+
 async function openQuickNoteOverlay() {
+  if (!quickNoteOpen.value && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+    lastFocusedBeforeQuickNote = document.activeElement;
+  }
   quickNoteOpen.value = true;
   quickNoteSaved.value = false;
   await nextTick();
@@ -237,6 +344,9 @@ async function submitQuickNote() {
     onFabPointerDown,
     onFabPointerMove,
     onFabPointerUp,
+    onFabPointerCancel,
+    onFabClick,
+    resetFabDragState,
     openQuickNoteOverlay,
     loadCaptureVisionTarget,
     selectCaptureImage,

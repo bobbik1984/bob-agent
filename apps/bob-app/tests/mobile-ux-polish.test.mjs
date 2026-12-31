@@ -3,15 +3,20 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parse, compileScript, compileTemplate } from 'vue/compiler-sfc';
 import {
+  POCKET_ORB_STORAGE_KEY,
   STARRED_MODELS_STORAGE_KEY,
   appendComparePrompt,
+  clampPocketOrbPosition,
   computeQuickSchedulePatch,
   filterKnowledgeNotesByFacet,
   formatElapsedTimer,
   isImageMediaReference,
+  loadPocketOrbPosition,
   loadStarredModels,
   resolveCalendarSwipeStep,
+  resolvePocketOrbDock,
   sanitizeShareableMediaUrl,
+  savePocketOrbPosition,
   saveStarredModels,
   shouldCollapseUserMessage,
   shouldUsePhotoStack,
@@ -187,22 +192,140 @@ test('P2-06 & P2-07: recent mode forces descending recency even under saved sort
   assert.deepEqual(testGroup.items.map(i => i.id), ['c3']);
 });
 
-test('resolveCalendarSwipeStep steps dates on deliberate horizontal swipe and ignores vertical scroll', () => {
+test('resolveCalendarSwipeStep & 3-pane calendar carousel sync header, all-day row, and day grid 1:1', () => {
   assert.equal(resolveCalendarSwipeStep({ dx: -64, dy: 8, durationMs: 220 }), 1);
   assert.equal(resolveCalendarSwipeStep({ dx: 64, dy: -10, durationMs: 240 }), -1);
   assert.equal(resolveCalendarSwipeStep({ dx: -34, dy: 5, durationMs: 150 }), 1);
   assert.equal(resolveCalendarSwipeStep({ dx: 34, dy: 4, durationMs: 420 }), 0);
   assert.equal(resolveCalendarSwipeStep({ dx: -52, dy: 60, durationMs: 180 }), 0);
   assert.equal(resolveCalendarSwipeStep({ dx: 12, dy: 2, durationMs: 100 }), 0);
+  // 1:1 viewport-aware distance (24% threshold) & flick velocity (> 0.32 px/ms)
+  assert.equal(resolveCalendarSwipeStep({ dx: -80, dy: 6, durationMs: 500, viewportWidth: 320 }), 1);
+  assert.equal(resolveCalendarSwipeStep({ dx: -56, dy: 6, durationMs: 500, viewportWidth: 320 }), 0);
+  assert.equal(resolveCalendarSwipeStep({ dx: -40, dy: 4, durationMs: 100, viewportWidth: 320 }), 1);
 
   const schedSrc = readFileSync(new URL('../src/views/ScheduleView.vue', import.meta.url), 'utf8');
   assert.ok(schedSrc.includes('@touchstart.passive="onCalendarTouchStart"'), 'Calendar grid must support touch swipe');
   assert.ok(schedSrc.includes('Date.now() <= suppressClickUntil'), 'handleSlotClick must ignore tap immediately after swipe');
+  assert.ok(schedSrc.includes('const calendarPanes = computed('), 'Calendar must pre-render prev/current/next panes for 1:1 sliding');
+  assert.equal(
+    (schedSrc.match(/class="calendar-pane-track"/g) || []).length,
+    3,
+    'Header, all-day row, and 24h grid must all share the 3-pane synchronized track',
+  );
+  assert.ok(
+    schedSrc.includes('.days-columns-grid[data-pane="current"] .day-column'),
+    'Event pointer drag must scope column hit-testing to the active center pane',
+  );
+  assert.ok(
+    schedSrc.includes('translate3d(calc(-33.333333% + ${calendarSwipeDragPx.value}px), 0, 0)'),
+    'Horizontal drag must track finger 1:1 without damped rubber-band drift',
+  );
+  assert.ok(
+    schedSrc.includes('overflow-x:clip;overflow-y:visible;'),
+    'Calendar viewport must clip horizontally only so all-day scroll and late-night events remain visible',
+  );
+  assert.ok(
+    schedSrc.includes('is-idle-neighbor'),
+    'Resting all-day row height must follow the current pane rather than tall neighboring panes',
+  );
+  assert.ok(
+    schedSrc.includes('touchId: touch.identifier') && schedSrc.includes('changed.some(item => item.identifier === st.touchId)'),
+    'Multi-touch must cancel or track initiating touch identifier instead of prematurely committing swipe',
+  );
 
   const chatSrc = readFileSync(new URL('../src/components/PrimaryChatPane.vue', import.meta.url), 'utf8');
   const chatTemplate = chatSrc.slice(chatSrc.indexOf('<template>'), chatSrc.lastIndexOf('</template>'));
   assert.equal(chatTemplate.includes('empty-exec-capsule'), false, 'Empty chat must not show misleading Switch/Create capsule');
   assert.equal(chatTemplate.includes('ux1-starter-chips'), false, 'Empty chat must stay calm without starter chip clutter');
+});
+
+test('Bob Pocket Orb uses safe 14px margin, clean tap/drag/cancel handling, keyboard-safe Y, and unified bottom sheet', async () => {
+  const storage = makeMemoryStorage();
+  const initial = loadPocketOrbPosition({ storage, viewportHeight: 844 });
+  assert.equal(initial.isRight, true);
+  assert.ok(initial.y >= 120 && initial.y <= 844 - 128);
+
+  const clamped = clampPocketOrbPosition({ x: -20, y: 999, viewportWidth: 390, viewportHeight: 844 });
+  assert.equal(clamped.x, 14);
+  assert.equal(clamped.y, 844 - 48 - 128);
+
+  const dockLeft = resolvePocketOrbDock({ x: 60, y: 300, viewportWidth: 390, viewportHeight: 844 });
+  assert.deepEqual(dockLeft, { isRight: false, y: 300 });
+  const dockRight = resolvePocketOrbDock({ x: 260, y: 310, viewportWidth: 390, viewportHeight: 844 });
+  assert.deepEqual(dockRight, { isRight: true, y: 310 });
+
+  savePocketOrbPosition(dockLeft, storage);
+  assert.ok(storage.getItem(POCKET_ORB_STORAGE_KEY));
+  assert.deepEqual(loadPocketOrbPosition({ storage, viewportHeight: 844 }), { isRight: false, y: 300 });
+
+  // Verify live composable handles interrupted drag recovery + keyboard resize 844 -> 440 -> 844
+  const { useQuickNote } = await import('../src/composables/useQuickNote.mjs');
+  const prevWin = globalThis.window;
+  const mockWin = {
+    innerWidth: 390,
+    innerHeight: 844,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.window = mockWin;
+  try {
+    const qn = useQuickNote({
+      t: k => k,
+      available: false,
+      kernelBridge: {},
+      clientState: {},
+      saveClientState() {},
+      loadPersonalOps: async () => {},
+      reload: async () => {},
+    });
+    const fakeBtn = {
+      getBoundingClientRect: () => ({ left: 328, top: qn.fabPos.y, width: 48, height: 48 }),
+      setPointerCapture() {},
+      releasePointerCapture() {},
+    };
+    const origY = qn.fabPos.y;
+    // Start drag, then interrupt via lostpointercapture/resetFabDragState -> subsequent tap must still open!
+    qn.onFabPointerDown({ pointerId: 1, pointerType: 'touch', button: 0, clientX: 340, clientY: origY, currentTarget: fakeBtn });
+    qn.onFabPointerMove({ pointerId: 1, clientX: 300, clientY: origY - 30 });
+    assert.equal(qn.isDraggingFab.value, true);
+    qn.resetFabDragState();
+    assert.equal(qn.isDraggingFab.value, false);
+    assert.equal(qn.fabPos.x, -1);
+
+    // Simulate soft keyboard shrinking viewport 844 -> 440 -> 844: preferred Y must restore
+    mockWin.innerHeight = 440;
+    qn.resetFabDragState();
+    assert.ok(qn.fabPos.y <= 440 - 48 - 128);
+    mockWin.innerHeight = 844;
+    qn.resetFabDragState();
+    assert.equal(qn.fabPos.y, origY);
+
+    // Tap after recovery must open immediately
+    qn.onFabPointerDown({ pointerId: 2, pointerType: 'touch', button: 0, clientX: 340, clientY: origY, currentTarget: fakeBtn });
+    qn.onFabPointerUp({ pointerId: 2, clientX: 342, clientY: origY + 2, currentTarget: fakeBtn });
+    assert.equal(qn.quickNoteOpen.value, true);
+  } finally {
+    globalThis.window = prevWin;
+  }
+
+  const qnOverlay = readFileSync(new URL('../src/components/QuickNoteOverlay.vue', import.meta.url), 'utf8');
+  assert.ok(qnOverlay.includes('@pointercancel="onFabPointerCancel"'), 'pointercancel must not reuse pointerup open handler');
+  assert.ok(qnOverlay.includes('@lostpointercapture="onFabPointerCancel"'), 'lostpointercapture must clear stuck drag state');
+  assert.ok(qnOverlay.includes('@click="onFabClick"'), 'Pocket Orb must keep native click fallback for touch & keyboard');
+  assert.ok(qnOverlay.includes('is-compact-sheet'), 'Compact portrait tablets must use the bottom sheet style');
+  assert.ok(qnOverlay.includes('trapQuickNoteFocus'), 'QuickNote dialog must trap keyboard focus');
+  assert.ok(qnOverlay.includes('pocket-orb-svg'), 'Pocket Orb must render Bob mini orb identity');
+  assert.ok(qnOverlay.includes('pocketPilotTitle'), 'Unified bottom sheet must expose Android Pilot evolution row');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(qnOverlay), false, 'QuickNoteOverlay must use CSS variables only');
+
+  const cssSrc = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+  const fabBlock = cssSrc.slice(cssSrc.indexOf('.mobile-fab {'), cssSrc.indexOf('/* Unified Bob Pocket Overlay'));
+  assert.ok(fabBlock.includes('right: 14px;'), 'Pocket Orb right dock must clear Android edge-back dead zone');
+  assert.ok(fabBlock.includes('left: 14px;'), 'Pocket Orb left dock must clear Android edge-back dead zone');
+  assert.equal(fabBlock.includes('.mobile-fab.snap-right:hover'), false, 'Touch hover must never shift Pocket Orb away from finger');
+  assert.equal(fabBlock.includes('.mobile-fab.snap-left:hover'), false, 'Touch hover must never shift Pocket Orb away from finger');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(fabBlock), false, 'Pocket Orb CSS must use CSS variables only');
 });
 
 test('Touched Vue SFCs compile cleanly, resolve every literal t() key in ZH/EN, and enforce zero hardcoded colors', () => {
@@ -216,6 +339,7 @@ test('Touched Vue SFCs compile cleanly, resolve every literal t() key in ZH/EN, 
     '../src/views/SettingsView.vue',
     '../src/views/ScheduleView.vue',
     '../src/views/KnowledgeView.vue',
+    '../src/components/QuickNoteOverlay.vue',
     '../src/components/TicketWalletPanel.vue',
   ];
 

@@ -1967,5 +1967,12 @@
   "workspaceMemoryManageLink": "前往「资料 → 长期记忆」管理",
   "aboutRowMeta": "诊断与内核",
   "privacyBoundaryHeading": "个人信息边界说明",
-  "privacyPolicyExplainerNote": "以上边界由内核存储与检索隔离规则保障；当前为架构策略说明，非实时审计探针。"
+  "privacyPolicyExplainerNote": "以上边界由内核存储与检索隔离规则保障；当前为架构策略说明，非实时审计探针。",
+  "pocketSheetTitle": "Bob 随身入口",
+  "pocketSheetSubtitle": "速记 · 识图 · 快捷整理",
+  "pocketOrganizeDesc": "汇总分散对话、提取待办与资料",
+  "pocketPilotTitle": "手机屏幕执行",
+  "pocketPilotBadge": "Pilot 演进位",
+  "pocketPilotDesc": "未来将从此入口执行跨应用任务，并切为顶部可接管胶囊",
+  "pocketPilotPreviewHint": "Android Pilot 原生执行模块将在后续阶段接入；届时悬浮球会在执行任务时自动切换为顶部呼吸胶囊，随时可暂停或接管。"
 }

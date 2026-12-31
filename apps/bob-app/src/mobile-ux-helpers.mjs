@@ -253,17 +253,113 @@ export function resolveCalendarSwipeStep({
   dx = 0,
   dy = 0,
   durationMs = 400,
+  viewportWidth = 0,
   minDistance = 48,
   flickDistance = 30,
   flickMaxMs = 260,
+  flickVelocity = 0.32,
   axisRatio = 1.35,
 } = {}) {
   const absX = Math.abs(Number(dx) || 0);
   const absY = Math.abs(Number(dy) || 0);
   const dt = Math.max(0, Number(durationMs) || 0);
+  const vpW = Math.max(0, Number(viewportWidth) || 0);
   if (absX < flickDistance) return 0;
   if (absX < absY * axisRatio) return 0;
-  const triggered = absX >= minDistance || (absX >= flickDistance && dt <= flickMaxMs);
+  const distanceThreshold = vpW > 0 ? Math.max(minDistance, Math.round(vpW * 0.24)) : minDistance;
+  const velocityTriggered = vpW > 0 && absX >= flickDistance && absX / Math.max(1, dt) >= flickVelocity;
+  const triggered = absX >= distanceThreshold || (absX >= flickDistance && dt <= flickMaxMs) || velocityTriggered;
   if (!triggered) return 0;
   return dx < 0 ? 1 : -1;
+}
+
+export const POCKET_ORB_STORAGE_KEY = 'bob.pocketOrb.v1';
+
+/**
+ * Clamp the floating Pocket Orb coordinates inside the safe touch area
+ * (clearing Android system edge-back zones, topbar, and bottom navigation).
+ */
+export function clampPocketOrbPosition({
+  x = 0,
+  y = 0,
+  viewportWidth = 390,
+  viewportHeight = 844,
+  orbSize = 48,
+  margin = 14,
+  topMin = 68,
+  bottomReserve = 128,
+} = {}) {
+  const vw = Math.max(orbSize + margin * 2, Number(viewportWidth) || 390);
+  const vh = Math.max(topMin + bottomReserve + orbSize, Number(viewportHeight) || 844);
+  const minX = margin;
+  const maxX = Math.max(minX, vw - orbSize - margin);
+  const minY = topMin;
+  const maxY = Math.max(minY, vh - orbSize - bottomReserve);
+  return {
+    x: Math.round(Math.max(minX, Math.min(maxX, Number(x) || minX))),
+    y: Math.round(Math.max(minY, Math.min(maxY, Number(y) || minY))),
+  };
+}
+
+/**
+ * Resolve final left/right side docking and clamped Y coordinate after releasing the Pocket Orb.
+ */
+export function resolvePocketOrbDock({
+  x = 0,
+  y = 0,
+  viewportWidth = 390,
+  viewportHeight = 844,
+  orbSize = 48,
+  margin = 14,
+  topMin = 68,
+  bottomReserve = 128,
+} = {}) {
+  const clamped = clampPocketOrbPosition({
+    x,
+    y,
+    viewportWidth,
+    viewportHeight,
+    orbSize,
+    margin,
+    topMin,
+    bottomReserve,
+  });
+  const vw = Math.max(orbSize + margin * 2, Number(viewportWidth) || 390);
+  return {
+    isRight: clamped.x + orbSize / 2 >= vw / 2,
+    y: clamped.y,
+  };
+}
+
+export function loadPocketOrbPosition({
+  storage = globalThis?.localStorage,
+  viewportHeight = globalThis?.innerHeight || 844,
+} = {}) {
+  const defaultY = Math.round(Math.max(120, Math.min(viewportHeight - 176, viewportHeight * 0.66)));
+  try {
+    const raw = storage?.getItem?.(POCKET_ORB_STORAGE_KEY);
+    if (!raw) return { isRight: true, y: defaultY };
+    const parsed = JSON.parse(raw);
+    const isRight = parsed?.isRight !== false;
+    const rawY = Number(parsed?.y);
+    const clamped = clampPocketOrbPosition({
+      x: 14,
+      y: Number.isFinite(rawY) ? rawY : defaultY,
+      viewportHeight,
+    });
+    return { isRight, y: clamped.y };
+  } catch {
+    return { isRight: true, y: defaultY };
+  }
+}
+
+export function savePocketOrbPosition(pos, storage = globalThis?.localStorage) {
+  const clean = {
+    isRight: pos?.isRight !== false,
+    y: Math.round(Number(pos?.y) || 160),
+  };
+  try {
+    storage?.setItem?.(POCKET_ORB_STORAGE_KEY, JSON.stringify(clean));
+  } catch {}
+  return clean;
 }
