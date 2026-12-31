@@ -284,8 +284,8 @@ export function clampPocketOrbPosition({
   y = 0,
   viewportWidth = 390,
   viewportHeight = 844,
-  orbSize = 48,
-  margin = 14,
+  orbSize = 46,
+  margin = 16,
   topMin = 68,
   bottomReserve = 128,
 } = {}) {
@@ -309,8 +309,8 @@ export function resolvePocketOrbDock({
   y = 0,
   viewportWidth = 390,
   viewportHeight = 844,
-  orbSize = 48,
-  margin = 14,
+  orbSize = 46,
+  margin = 16,
   topMin = 68,
   bottomReserve = 128,
 } = {}) {

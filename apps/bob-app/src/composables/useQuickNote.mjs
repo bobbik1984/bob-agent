@@ -55,19 +55,110 @@ const fabPos = reactive({
   isRight: initialOrb.isRight,
 });
 const isDraggingFab = ref(false);
+const quickNoteVoiceListening = ref(false);
+const quickNoteVoiceNotice = ref('');
+let quickNoteSpeechRec = null;
 let fabActivePointerId = null;
 let fabDragMoved = false;
+let fabLongPressTriggered = false;
+let fabLongPressTimer = null;
+let fabWindowBound = false;
 let fabStartX = 0;
 let fabStartY = 0;
 let fabInitialX = 0;
 let fabInitialY = 0;
-let fabOrbSize = 48;
+let fabOrbSize = 46;
 let suppressFabClickUntil = 0;
+
+function stopQuickNoteVoice() {
+  if (quickNoteSpeechRec) {
+    try { quickNoteSpeechRec.stop(); } catch {}
+    quickNoteSpeechRec = null;
+  }
+  quickNoteVoiceListening.value = false;
+}
+
+function startQuickNoteVoice({ silentIfUnsupported = false } = {}) {
+  if (quickNoteVoiceListening.value) {
+    stopQuickNoteVoice();
+    return;
+  }
+  quickNoteVoiceNotice.value = '';
+  const SR = globalThis?.SpeechRecognition || globalThis?.webkitSpeechRecognition;
+  if (!SR) {
+    if (!silentIfUnsupported) quickNoteVoiceNotice.value = t('voiceInputUnsupported');
+    return;
+  }
+  try {
+    const rec = new SR();
+    rec.lang = ctx.locale?.value || (typeof document !== 'undefined' ? document.documentElement.lang : '') || 'zh-CN';
+    rec.interimResults = false;
+    rec.continuous = false;
+    rec.onresult = e => {
+      const spoken = Array.from(e.results || [])
+        .map(r => r?.[0]?.transcript || '')
+        .join('')
+        .trim();
+      if (spoken) {
+        quickNoteText.value = quickNoteText.value.trim()
+          ? `${quickNoteText.value.trim()} ${spoken}`
+          : spoken;
+      }
+    };
+    rec.onerror = e => {
+      quickNoteVoiceListening.value = false;
+      quickNoteSpeechRec = null;
+      if (e?.error && e.error !== 'no-speech' && e.error !== 'aborted') {
+        quickNoteVoiceNotice.value = t('voiceInputError');
+      }
+    };
+    rec.onend = () => {
+      quickNoteVoiceListening.value = false;
+      quickNoteSpeechRec = null;
+    };
+    quickNoteSpeechRec = rec;
+    quickNoteVoiceListening.value = true;
+    rec.start();
+  } catch {
+    quickNoteVoiceListening.value = false;
+    quickNoteSpeechRec = null;
+    if (!silentIfUnsupported) quickNoteVoiceNotice.value = t('voiceInputUnsupported');
+  }
+}
+
+function toggleQuickNoteVoice() {
+  startQuickNoteVoice({ silentIfUnsupported: false });
+}
+
+function clearFabLongPressTimer() {
+  if (fabLongPressTimer) {
+    clearTimeout(fabLongPressTimer);
+    fabLongPressTimer = null;
+  }
+}
+
+function unbindFabWindowListeners() {
+  if (!fabWindowBound || typeof window === 'undefined') return;
+  fabWindowBound = false;
+  window.removeEventListener('pointermove', onFabPointerMove);
+  window.removeEventListener('pointerup', onFabPointerUp);
+  window.removeEventListener('pointercancel', onFabPointerCancel);
+  window.removeEventListener('blur', resetFabDragState);
+}
+
+function bindFabWindowListeners() {
+  if (fabWindowBound || typeof window === 'undefined') return;
+  fabWindowBound = true;
+  window.addEventListener('pointermove', onFabPointerMove, { passive: true });
+  window.addEventListener('pointerup', onFabPointerUp);
+  window.addEventListener('pointercancel', onFabPointerCancel);
+  window.addEventListener('blur', resetFabDragState);
+}
 
 function syncFabBounds() {
   if (typeof window === 'undefined') return;
   const clamped = clampPocketOrbPosition({
-    x: fabPos.x === -1 ? 14 : fabPos.x,
+    x: fabPos.x === -1 ? 16 : fabPos.x,
     y: fabPreferredY,
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
@@ -78,8 +169,11 @@ function syncFabBounds() {
 }
 
 function resetFabDragState() {
+  clearFabLongPressTimer();
+  unbindFabWindowListeners();
   fabActivePointerId = null;
   fabDragMoved = false;
+  fabLongPressTriggered = false;
   isDraggingFab.value = false;
   fabPos.x = -1;
   syncFabBounds();
@@ -93,6 +187,7 @@ if (getCurrentInstance()) {
     }
   });
   onUnmounted(() => {
+    stopQuickNoteVoice();
     resetFabDragState();
     if (typeof window !== 'undefined') {
       window.removeEventListener('resize', syncFabBounds);
@@ -102,28 +197,36 @@ if (getCurrentInstance()) {
 
 function onFabPointerDown(event) {
   if (event.pointerType === 'mouse' && event.button !== 0) return;
-  if (fabActivePointerId !== null) return;
+  // Always start fresh — never let a stale pointer ID lock out future taps on WebView.
+  clearFabLongPressTimer();
+  unbindFabWindowListeners();
   fabActivePointerId = event.pointerId;
   isDraggingFab.value = false;
   fabDragMoved = false;
+  fabLongPressTriggered = false;
   fabStartX = event.clientX;
   fabStartY = event.clientY;
-  const rect = event.currentTarget.getBoundingClientRect();
+  const rect = event.currentTarget?.getBoundingClientRect?.() || { left: 16, top: fabPos.y, width: 46 };
   fabInitialX = rect.left;
   fabInitialY = rect.top;
-  fabOrbSize = Math.max(40, Math.round(rect.width || 48));
-  try {
-    event.currentTarget.setPointerCapture(event.pointerId);
-  } catch {
-    // ignore in synthetic pointer events
-  }
+  fabOrbSize = Math.max(40, Math.round(rect.width || 46));
+  bindFabWindowListeners();
+  fabLongPressTimer = setTimeout(() => {
+    fabLongPressTimer = null;
+    if (fabActivePointerId === null || fabDragMoved) return;
+    fabLongPressTriggered = true;
+    suppressFabClickUntil = Date.now() + 600;
+    try { globalThis?.navigator?.vibrate?.(18); } catch {}
+    void openQuickNoteOverlay({ startVoice: true });
+  }, 480);
 }
 
 function onFabPointerMove(event) {
   if (fabActivePointerId === null || event.pointerId !== fabActivePointerId) return;
   const dx = event.clientX - fabStartX;
   const dy = event.clientY - fabStartY;
-  if (!fabDragMoved && Math.hypot(dx, dy) >= 10) {
+  if (!fabDragMoved && Math.hypot(dx, dy) >= 12) {
+    clearFabLongPressTimer();
     fabDragMoved = true;
     isDraggingFab.value = true;
   }
@@ -142,15 +245,14 @@ function onFabPointerMove(event) {
 
 function onFabPointerUp(event) {
   if (fabActivePointerId === null || event.pointerId !== fabActivePointerId) return;
+  clearFabLongPressTimer();
+  unbindFabWindowListeners();
   fabActivePointerId = null;
   const wasDragged = fabDragMoved;
+  const wasLongPress = fabLongPressTriggered;
   fabDragMoved = false;
+  fabLongPressTriggered = false;
   isDraggingFab.value = false;
-  try {
-    event.currentTarget.releasePointerCapture(event.pointerId);
-  } catch {
-    // ignore
-  }
   if (wasDragged) {
     const docked = resolvePocketOrbDock({
       x: fabPos.x === -1 ? fabInitialX : fabPos.x,
@@ -164,24 +266,17 @@ function onFabPointerUp(event) {
     fabPos.y = docked.y;
     fabPos.x = -1;
     savePocketOrbPosition(docked);
-    suppressFabClickUntil = Date.now() + 360;
-  } else {
-    suppressFabClickUntil = Date.now() + 360;
-    void openQuickNoteOverlay();
+    suppressFabClickUntil = Date.now() + 450;
+  } else if (wasLongPress) {
+    suppressFabClickUntil = Date.now() + 450;
   }
+  // For normal taps (!wasDragged && !wasLongPress), native @click opens reliably without pointer-capture loss.
 }
 
 function onFabPointerCancel(event) {
   if (fabActivePointerId === null) return;
   if (event?.pointerId !== undefined && event.pointerId !== fabActivePointerId) return;
   resetFabDragState();
-  try {
-    if (event?.pointerId !== undefined) {
-      event.currentTarget?.releasePointerCapture?.(event.pointerId);
-    }
-  } catch {
-    // ignore
-  }
 }
 
 function onFabClick() {
@@ -191,25 +286,33 @@ function onFabClick() {
 
 let lastFocusedBeforeQuickNote = null;
 watch(quickNoteOpen, (open, prev) => {
-  if (prev && !open && lastFocusedBeforeQuickNote) {
-    const target = lastFocusedBeforeQuickNote;
-    lastFocusedBeforeQuickNote = null;
-    void nextTick(() => {
-      try {
-        if (target?.isConnected !== false) target?.focus?.();
-      } catch {}
-    });
+  if (prev && !open) {
+    stopQuickNoteVoice();
+    quickNoteVoiceNotice.value = '';
+    if (lastFocusedBeforeQuickNote) {
+      const target = lastFocusedBeforeQuickNote;
+      lastFocusedBeforeQuickNote = null;
+      void nextTick(() => {
+        try {
+          if (target?.isConnected !== false) target?.focus?.();
+        } catch {}
+      });
+    }
   }
 });
 
-async function openQuickNoteOverlay() {
+async function openQuickNoteOverlay({ startVoice = false } = {}) {
   if (!quickNoteOpen.value && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
     lastFocusedBeforeQuickNote = document.activeElement;
   }
   quickNoteOpen.value = true;
   quickNoteSaved.value = false;
+  quickNoteVoiceNotice.value = '';
   await nextTick();
   quickNoteInputRef.value?.focus();
+  if (startVoice) {
+    startQuickNoteVoice({ silentIfUnsupported: true });
+  }
   if (quickNoteMediaId.value && !quickNoteImage.value) {
     try {
       const image = await kernelBridge.captureMediaGet(quickNoteMediaId.value);
@@ -341,6 +444,10 @@ async function submitQuickNote() {
     persistQuickNote,
     fabPos,
     isDraggingFab,
+    quickNoteVoiceListening,
+    quickNoteVoiceNotice,
+    toggleQuickNoteVoice,
+    stopQuickNoteVoice,
     onFabPointerDown,
     onFabPointerMove,
     onFabPointerUp,

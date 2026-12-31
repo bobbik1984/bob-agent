@@ -1,9 +1,9 @@
 <script setup>
 import { inject, onUnmounted, ref, watch } from 'vue';
+import JarvisOrb from './JarvisOrb.vue';
 
 const {
   t,
-  catalog,
   layoutState,
   activeDrawer,
   settingsOpen,
@@ -11,10 +11,10 @@ const {
   projectDetailOpen,
   isDraggingFab,
   fabPos,
+  quickNoteVoiceListening,
+  quickNoteVoiceNotice,
+  toggleQuickNoteVoice,
   onFabPointerDown,
-  onFabPointerMove,
-  onFabPointerUp,
-  onFabPointerCancel,
   onFabClick,
   resetFabDragState,
   quickNoteOpen,
@@ -25,8 +25,6 @@ const {
   quickNoteSaved,
   quickNoteError,
   quickNoteMediaId,
-  quickNoteProject,
-  quickNoteProjectTitle,
   quickNoteFileRef,
   quickNoteCameraRef,
   selectCaptureImage,
@@ -40,16 +38,11 @@ const {
   quickNoteSuggestion,
   applyCaptureSuggestion,
   quickNoteImageError,
-  brandLogo,
-  organizeSessionsViaAgent,
+  captureQuickTodo,
+  switchPrimaryDrawer,
 } = inject('bobAppShell');
 
-const pilotPreviewOpen = ref(false);
 const quickNoteCardRef = ref(null);
-
-watch(quickNoteOpen, open => {
-  if (!open) pilotPreviewOpen.value = false;
-});
 
 watch(
   () => Boolean(
@@ -92,22 +85,32 @@ function trapQuickNoteFocus(event) {
   }
 }
 
-async function handleOrganizeCurrentInfo() {
+async function handleQuickTodoAction() {
+  const text = quickNoteText.value.trim();
+  if (text && typeof captureQuickTodo === 'function') {
+    const ok = await captureQuickTodo(text);
+    if (ok !== false) {
+      quickNoteText.value = '';
+      quickNoteSaved.value = true;
+    }
+    return;
+  }
   quickNoteOpen.value = false;
-  if (organizeSessionsViaAgent) {
-    await organizeSessionsViaAgent();
+  if (typeof switchPrimaryDrawer === 'function') {
+    await switchPrimaryDrawer('schedule');
   }
 }
 </script>
 
 <template>
-    <!-- Draggable Safe-Margin Bob Pocket Orb (compact unobstructed Chat only) -->
+    <!-- Draggable Safe-Margin Bob Floating Orb (compact unobstructed Chat only) -->
     <button
       v-if="layoutState?.isCompact && activeDrawer === 'chat' && !settingsOpen && !navigationOpen && !projectDetailOpen"
       type="button"
       class="mobile-fab pocket-orb-fab"
       :class="{
         dragging: isDraggingFab,
+        listening: quickNoteVoiceListening,
         'snap-right': fabPos.isRight && fabPos.x === -1,
         'snap-left': !fabPos.isRight && fabPos.x === -1,
       }"
@@ -119,26 +122,18 @@ async function handleOrganizeCurrentInfo() {
       :aria-label="t('quickNoteOpenAria')"
       :title="t('quickNoteOpenAria')"
       @pointerdown="onFabPointerDown"
-      @pointermove="onFabPointerMove"
-      @pointerup="onFabPointerUp"
-      @pointercancel="onFabPointerCancel"
-      @lostpointercapture="onFabPointerCancel"
       @click="onFabClick"
+      @contextmenu.prevent
     >
-      <span class="pocket-orb-ring" aria-hidden="true"></span>
-      <svg class="fab-svg pocket-orb-svg" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-        <circle cx="16" cy="16" r="2.7" fill="currentColor" />
-        <circle cx="16" cy="8.5" r="1.65" fill="currentColor" opacity="0.92" />
-        <circle cx="22.5" cy="12.2" r="1.5" fill="currentColor" opacity="0.78" />
-        <circle cx="22.5" cy="19.8" r="1.65" fill="currentColor" opacity="0.88" />
-        <circle cx="16" cy="23.5" r="1.5" fill="currentColor" opacity="0.74" />
-        <circle cx="9.5" cy="19.8" r="1.65" fill="currentColor" opacity="0.88" />
-        <circle cx="9.5" cy="12.2" r="1.5" fill="currentColor" opacity="0.78" />
-        <circle cx="16" cy="16" r="11.5" stroke="currentColor" stroke-opacity="0.24" stroke-width="1" />
-      </svg>
+      <JarvisOrb
+        size="compact"
+        :mood="quickNoteVoiceListening ? 'speaking' : 'idle'"
+        :interactive="false"
+        class="pocket-orb-visual"
+      />
     </button>
 
-    <!-- Unified Bob Pocket Bottom Sheet (compact) / Modal (desktop) -->
+    <!-- Direct Quick Action Bottom Sheet (compact) / Modal (desktop) -->
     <div
       v-if="quickNoteOpen"
       class="quicknote-overlay"
@@ -153,21 +148,13 @@ async function handleOrganizeCurrentInfo() {
         <div class="mobile-sheet-handle" aria-hidden="true"></div>
         <header class="pocket-sheet-header">
           <div class="pocket-sheet-brand">
-            <span class="pocket-sheet-orb-badge" aria-hidden="true">
-              <svg viewBox="0 0 32 32" width="18" height="18" fill="none">
-                <circle cx="16" cy="16" r="2.8" fill="currentColor" />
-                <circle cx="16" cy="8.5" r="1.65" fill="currentColor" opacity="0.92" />
-                <circle cx="22.5" cy="12.2" r="1.5" fill="currentColor" opacity="0.78" />
-                <circle cx="22.5" cy="19.8" r="1.65" fill="currentColor" opacity="0.88" />
-                <circle cx="16" cy="23.5" r="1.5" fill="currentColor" opacity="0.74" />
-                <circle cx="9.5" cy="19.8" r="1.65" fill="currentColor" opacity="0.88" />
-                <circle cx="9.5" cy="12.2" r="1.5" fill="currentColor" opacity="0.78" />
-              </svg>
-            </span>
-            <div class="pocket-sheet-titles">
-              <strong class="pocket-sheet-title">{{ t('pocketSheetTitle') }}</strong>
-              <span class="pocket-sheet-sub">{{ t('pocketSheetSubtitle') }}</span>
-            </div>
+            <JarvisOrb
+              size="compact"
+              :mood="quickNoteVoiceListening ? 'speaking' : 'idle'"
+              :interactive="false"
+              class="pocket-header-orb"
+            />
+            <strong class="pocket-sheet-title">{{ t('pocketSheetTitle') }}</strong>
           </div>
           <button
             type="button"
@@ -178,6 +165,69 @@ async function handleOrganizeCurrentInfo() {
             {{ t('close') }}
           </button>
         </header>
+
+        <input ref="quickNoteFileRef" class="capture-file-input" type="file" accept="image/png,image/jpeg,image/webp" @change="selectCaptureImage" />
+        <input ref="quickNoteCameraRef" class="capture-file-input" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" @change="selectCaptureImage" />
+
+        <!-- 4 Direct One-Tap Actions (zero clutter, zero explanatory copy) -->
+        <div class="pocket-quick-grid">
+          <button
+            type="button"
+            class="pocket-quick-tile"
+            :class="{ recording: quickNoteVoiceListening }"
+            :disabled="quickNoteBusy"
+            @click="toggleQuickNoteVoice"
+          >
+            <svg class="pocket-tile-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+            <span>{{ t(quickNoteVoiceListening ? 'voiceInputListening' : 'quickActionVoice') }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="pocket-quick-tile"
+            :disabled="quickNoteBusy || quickNoteImageBusy || quickNoteRecognizing"
+            @click="quickNoteCameraRef?.click()"
+          >
+            <svg class="pocket-tile-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 6h4l2-3h4l2 3h4v15H4z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+            <span>{{ t('captureCamera') }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="pocket-quick-tile"
+            :disabled="quickNoteBusy || quickNoteImageBusy || quickNoteRecognizing"
+            @click="quickNoteFileRef?.click()"
+          >
+            <svg class="pocket-tile-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <path d="m3 17 6-6 4 4 3-3 5 5" />
+              <circle cx="16" cy="7" r="1" />
+            </svg>
+            <span>{{ t('captureChooseImage') }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="pocket-quick-tile"
+            :disabled="quickNoteBusy"
+            @click="handleQuickTodoAction"
+          >
+            <svg class="pocket-tile-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+            <span>{{ t(quickNoteText.trim() ? 'quickActionSaveTodo' : 'quickActionOpenTodo') }}</span>
+          </button>
+        </div>
+
+        <p v-if="quickNoteVoiceNotice" class="pocket-inline-status" role="status">{{ quickNoteVoiceNotice }}</p>
 
         <div class="pocket-composer-bay">
           <form class="quicknote-input-row" @submit.prevent="submitQuickNote">
@@ -191,14 +241,6 @@ async function handleOrganizeCurrentInfo() {
           <p v-if="quickNoteError" class="pocket-inline-error" role="alert">{{ t('quickNoteSaveError') }}</p>
 
           <div class="quicknote-actions-row">
-            <input ref="quickNoteFileRef" class="capture-file-input" type="file" accept="image/png,image/jpeg,image/webp" @change="selectCaptureImage" />
-            <input ref="quickNoteCameraRef" class="capture-file-input" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" @change="selectCaptureImage" />
-            <button class="quicknote-action-pill" type="button" :disabled="quickNoteBusy || quickNoteImageBusy || quickNoteRecognizing" @click="quickNoteCameraRef?.click()">
-              <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h4l2-3h4l2 3h4v15H4z"/><circle cx="12" cy="13" r="4"/></svg>{{ t('captureCamera') }}
-            </button>
-            <button class="quicknote-action-pill" type="button" :disabled="quickNoteBusy || quickNoteImageBusy || quickNoteRecognizing" @click="quickNoteFileRef?.click()">
-              <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="m3 17 6-6 4 4 3-3 5 5"/><circle cx="16" cy="7" r="1"/></svg>{{ t('captureChooseImage') }}
-            </button>
             <span v-if="quickNoteImageBusy" class="pocket-inline-status" role="status">{{ t('saving') }}</span>
             <span class="pocket-actions-spacer"></span>
             <button class="btn primary tiny" type="button" :disabled="quickNoteBusy || (!quickNoteText.trim() && !quickNoteMediaId)" @click="submitQuickNote">
@@ -226,41 +268,6 @@ async function handleOrganizeCurrentInfo() {
           <button type="button" :disabled="quickNoteBusy" @click="applyCaptureSuggestion">{{ t('captureUseSuggestion') }}</button>
         </div>
         <p v-if="quickNoteImageError" class="pocket-inline-error" role="alert">{{ t(quickNoteImageError) }}</p>
-
-        <div class="pocket-action-group">
-          <button
-            type="button"
-            class="pocket-action-row bob-organize-header-btn"
-            :title="t('organizeCurrentInfoTooltip')"
-            @click="handleOrganizeCurrentInfo"
-          >
-            <div class="pocket-action-copy">
-              <span class="pocket-action-label">{{ t('organizeCurrentInfoBtn') }}</span>
-              <span class="pocket-action-desc">{{ t('pocketOrganizeDesc') }}</span>
-            </div>
-            <svg class="pocket-row-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-          </button>
-
-          <button
-            v-if="layoutState?.isCompact"
-            type="button"
-            class="pocket-action-row pocket-pilot-row"
-            :aria-expanded="pilotPreviewOpen"
-            @click="pilotPreviewOpen = !pilotPreviewOpen"
-          >
-            <div class="pocket-action-copy">
-              <span class="pocket-action-label-line">
-                <span class="pocket-action-label">{{ t('pocketPilotTitle') }}</span>
-                <span class="pocket-pilot-badge">{{ t('pocketPilotBadge') }}</span>
-              </span>
-              <span class="pocket-action-desc">{{ t('pocketPilotDesc') }}</span>
-            </div>
-            <svg class="pocket-row-chevron" :class="{ rotated: pilotPreviewOpen }" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
-          </button>
-          <p v-if="layoutState?.isCompact && pilotPreviewOpen" class="pocket-pilot-hint" role="status">
-            {{ t('pocketPilotPreviewHint') }}
-          </p>
-        </div>
       </div>
     </div>
 </template>

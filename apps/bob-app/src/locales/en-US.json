@@ -1968,11 +1968,14 @@
   "aboutRowMeta": "Diagnostics",
   "privacyBoundaryHeading": "Personal Information Boundaries",
   "privacyPolicyExplainerNote": "Enforced by kernel storage and recall isolation rules; policy overview rather than a live audit probe.",
-  "pocketSheetTitle": "Bob Pocket",
+  "pocketSheetTitle": "Quick Actions",
   "pocketSheetSubtitle": "Quick capture · Vision · Organize",
   "pocketOrganizeDesc": "Summarize scattered chats into tasks & notes",
   "pocketPilotTitle": "Phone Screen Control",
   "pocketPilotBadge": "Android Pilot",
   "pocketPilotDesc": "Future entry for cross-app actions with a pausable top capsule",
-  "pocketPilotPreviewHint": "Android Pilot native control is planned for the next phase; the orb will morph into a top live capsule with instant pause & takeover."
+  "pocketPilotPreviewHint": "Android Pilot native control is planned for the next phase; the orb will morph into a top live capsule with instant pause & takeover.",
+  "quickActionVoice": "Voice",
+  "quickActionSaveTodo": "Save To-Do",
+  "quickActionOpenTodo": "To-Do"
 }
