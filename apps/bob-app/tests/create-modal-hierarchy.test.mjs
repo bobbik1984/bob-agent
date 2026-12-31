@@ -32,7 +32,23 @@ function mountCreateModalState(bridge, projects = [], remoteNodes = null) {
     isAbsoluteWorkspacePath,
     mapCreationErrorKey,
     splitParentAndSlug,
-    ref: value => ({ value }),
+    ref: value => {
+      let current = value;
+      const listeners = new Set();
+      return {
+        get value() { return current; },
+        set value(next) {
+          if (Object.is(current, next)) return;
+          const prev = current;
+          current = next;
+          for (const fn of listeners) fn(next, prev);
+        },
+        _watch(fn) { listeners.add(fn); },
+      };
+    },
+    watch: (source, cb) => {
+      if (source && typeof source._watch === 'function') source._watch(cb);
+    },
     computed: get => ({ get value() { return get(); } }),
     ctx: {
       modelHub: {
@@ -203,6 +219,37 @@ test('zh-CN.json and en-US.json keep 100% key parity for all creation, quota, an
     assert.ok(zhJson[required], `missing zh-CN key: ${required}`);
     assert.ok(enJson[required], `missing en-US key: ${required}`);
   }
+});
+
+test('New conversation in an existing project never steals an unrelated project workspace', async () => {
+  const actions = mountCreateModalState(
+    {
+      dshInventory: async () => ({
+        tools: ['codex', 'dsh'].map(id => ({ id, installed: true, can_create: true })),
+        workspaces: [{ path: '/home/ubuntu/code/bob-agent-next' }],
+      }),
+    },
+    [
+      { id: 'proj-urban', title: 'urban-commons' },
+      { id: 'proj-bob', title: 'bob-agent-next' },
+    ],
+  );
+
+  // Project without a matching folder on VPS3 must default to its own slug, NEVER bob-agent-next!
+  actions.startCreateConversation('proj-urban');
+  await actions.selectCreationDevice('vps2');
+  actions.selectCreationTool('codex');
+  assert.equal(actions.creationWorkspace.value, 'urban-commons');
+
+  // Switching project dropdown to bob-agent-next matches its exact folder by basename
+  actions.creatingForProjectId.value = 'proj-bob';
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(actions.creationWorkspace.value, '/home/ubuntu/code/bob-agent-next');
+
+  // Unlinked conversation (no project) leaves workspace empty instead of guessing an unrelated repo
+  actions.creatingForProjectId.value = null;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(actions.creationWorkspace.value, '');
 });
 
 test('installed tool with zero history and zero workspace grants remains selectable', async()=>{

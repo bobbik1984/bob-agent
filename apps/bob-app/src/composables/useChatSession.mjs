@@ -1923,17 +1923,50 @@ function suggestProjectSlug(title) {
   return ascii ? `proj-${ascii}-${stamp}` : `project-${stamp}`;
 }
 
+function workspaceBasename(rawPath) {
+  const clean = String(rawPath || '').trim().replace(/[\\/]+$/, '');
+  if (!clean) return '';
+  return (clean.split(/[\\/]/).filter(Boolean).pop() || '').toLowerCase();
+}
+
 function chooseBestWorkspaceForSelection(workspaces) {
   if (creatingKind.value === 'project') {
     return suggestProjectSlug(newItemTitle.value);
   }
-  if (!Array.isArray(workspaces) || !workspaces.length) return '';
+  const list = Array.isArray(workspaces) ? workspaces : [];
   if (typeof catalog !== 'undefined' && creatingForProjectId.value) {
     const project = (catalog.value?.projects || []).find(item => item.id === creatingForProjectId.value);
-    const hint = project?.workspace || '';
-    if (hint && workspaces.includes(hint)) return hint;
+    const hint = String(project?.workspace || '').trim();
+    if (hint && list.includes(hint)) return hint;
+    const title = String(project?.title || '').trim();
+    const slug = title ? suggestProjectSlug(title) : '';
+    const candidates = new Set([slug.toLowerCase(), title.toLowerCase()].filter(Boolean));
+    if (candidates.size > 0) {
+      const basenameMatch = list.find(ws => candidates.has(workspaceBasename(ws)));
+      if (basenameMatch) return basenameMatch;
+    }
+    // Never silently steal an unrelated project's workspace (e.g. list[0]).
+    // Fall back to this project's own slug so the node bootstraps its dedicated folder, or empty if untitled.
+    return slug;
   }
-  return workspaces[0];
+  return '';
+}
+
+function syncCreationWorkspaceForProject() {
+  if (
+    creatingKind.value !== 'conversation' ||
+    creationModeKind.value === 'fork' ||
+    creationBusy.value ||
+    remoteCreation.value ||
+    !Object.hasOwn(remoteHarnesses, creationMode.value)
+  ) {
+    return;
+  }
+  creationWorkspace.value = chooseBestWorkspaceForSelection(creationWorkspaces.value);
+}
+
+if (typeof watch === 'function') {
+  watch(creatingForProjectId, syncCreationWorkspaceForProject);
 }
 
 async function selectCreationDevice(deviceId, forceRefresh = false, options = {}) {

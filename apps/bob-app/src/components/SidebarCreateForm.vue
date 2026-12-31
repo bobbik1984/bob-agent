@@ -477,7 +477,7 @@ function submitLabelKey() {
                 </label>
               </div>
 
-              <label v-if="creationMode !== 'dsh' && creationWorkspace" class="field-label">
+              <label v-if="creationMode !== 'dsh'" class="field-label">
                 <span>{{ t('createFirstMessage') }}</span>
                 <textarea
                   v-model="firstSessionMessage"
