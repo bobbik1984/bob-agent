@@ -1215,25 +1215,60 @@ fn forwarded_rpc_timeout_secs(command: &str, args: &Value) -> u64 {
     } else {35}
 }
 
-fn forwarded_preview_error(body: &Value) -> &'static str {
+fn forwarded_rpc_error(body: &Value) -> &'static str {
     match body["error"].as_str().unwrap_or("") {
-        "TOOL_DISABLED"=>"TOOL_DISABLED",
-        "DSH_DOCUMENT_RENDERER_UNAVAILABLE"=>"DSH_DOCUMENT_RENDERER_UNAVAILABLE",
-        "DSH_DOCUMENT_SANDBOX_UNAVAILABLE"=>"DSH_DOCUMENT_SANDBOX_UNAVAILABLE",
-        "DSH_DOCUMENT_RENDER_TIMEOUT"=>"DSH_DOCUMENT_RENDER_TIMEOUT",
-        "DSH_DOCUMENT_RENDER_FAILED"=>"DSH_DOCUMENT_RENDER_FAILED",
-        "DSH_DOCUMENT_PAGE_LIMIT"=>"DSH_DOCUMENT_PAGE_LIMIT",
-        "DSH_FILE_TOO_LARGE"=>"DSH_FILE_TOO_LARGE",
-        "DSH_FILE_TIMEOUT"=>"DSH_FILE_TIMEOUT",
-        "DSH_FILE_CHANGED"=>"DSH_FILE_CHANGED",
-        "DSH_FILE_NOT_REFERENCED"=>"DSH_FILE_NOT_REFERENCED",
-        "DSH_FILE_OUTSIDE_WORKSPACE"=>"DSH_FILE_OUTSIDE_WORKSPACE",
-        "DSH_FILE_PATH_REJECTED"=>"DSH_FILE_PATH_REJECTED",
-        "DSH_FILE_NOT_FOUND"=>"DSH_FILE_NOT_FOUND",
-        "DSH_FILE_CONTEXT_AMBIGUOUS"=>"DSH_FILE_CONTEXT_AMBIGUOUS",
-        "DSH_FILE_UNAVAILABLE"=>"DSH_FILE_UNAVAILABLE",
-        "DSH_FILE_TYPE_UNSUPPORTED"=>"DSH_FILE_TYPE_UNSUPPORTED",
-        _=>"DSH_UNAVAILABLE",
+        "TOOL_DISABLED" => "TOOL_DISABLED",
+        "NODE_AUTH_REQUIRED" => "NODE_AUTH_REQUIRED",
+        "NODE_SCOPE_DENIED" => "NODE_SCOPE_DENIED",
+        "NODE_NOT_PAIRED_BOB_NODE" => "NODE_NOT_PAIRED_BOB_NODE",
+        "SESSION_SETUP_COMMAND_DENIED" => "SESSION_SETUP_COMMAND_DENIED",
+        "HOST_PATH_EMPTY" => "HOST_PATH_EMPTY",
+        "HOST_DIR_NOT_FOUND" => "HOST_DIR_NOT_FOUND",
+        "HOST_PATH_FORBIDDEN" => "HOST_PATH_FORBIDDEN",
+        "HOST_WORKSPACE_DENIED" => "HOST_WORKSPACE_DENIED",
+        "BOOTSTRAP_SLUG_REQUIRED" => "BOOTSTRAP_SLUG_REQUIRED",
+        "BOOTSTRAP_SLUG_INVALID" => "BOOTSTRAP_SLUG_INVALID",
+        "BOOTSTRAP_GIT_URL_INVALID" => "BOOTSTRAP_GIT_URL_INVALID",
+        "BOOTSTRAP_GIT_URL_UNSUPPORTED" => "BOOTSTRAP_GIT_URL_UNSUPPORTED",
+        "BOOTSTRAP_BRANCH_INVALID" => "BOOTSTRAP_BRANCH_INVALID",
+        "BOOTSTRAP_HOME_UNRESOLVED" => "BOOTSTRAP_HOME_UNRESOLVED",
+        "BOOTSTRAP_PARENT_NOT_ABSOLUTE" => "BOOTSTRAP_PARENT_NOT_ABSOLUTE",
+        "BOOTSTRAP_PARENT_FORBIDDEN" => "BOOTSTRAP_PARENT_FORBIDDEN",
+        "BOOTSTRAP_PARENT_UNAUTHORIZED" => "BOOTSTRAP_PARENT_UNAUTHORIZED",
+        "BOOTSTRAP_TARGET_NOT_DIR" => "BOOTSTRAP_TARGET_NOT_DIR",
+        "BOOTSTRAP_MKDIR_FAILED" => "BOOTSTRAP_MKDIR_FAILED",
+        "BOOTSTRAP_GIT_EXEC_FAILED" => "BOOTSTRAP_GIT_EXEC_FAILED",
+        "BOOTSTRAP_GIT_CLONE_FAILED" => "BOOTSTRAP_GIT_CLONE_FAILED",
+        "BOOTSTRAP_GIT_INIT_FAILED" => "BOOTSTRAP_GIT_INIT_FAILED",
+        "BOOTSTRAP_GRANT_FAILED" => "BOOTSTRAP_GRANT_FAILED",
+        "HARNESS_EXECUTABLE_MISSING" => "HARNESS_EXECUTABLE_MISSING",
+        "HARNESS_SESSION_BUSY" => "HARNESS_SESSION_BUSY",
+        "HARNESS_WORKSPACE_MISSING" => "HARNESS_WORKSPACE_MISSING",
+        "HARNESS_SETUP_INVALID" => "HARNESS_SETUP_INVALID",
+        "HARNESS_REQUEST_CONFLICT" => "HARNESS_REQUEST_CONFLICT",
+        "HARNESS_WORKSPACE_MISMATCH" => "HARNESS_WORKSPACE_MISMATCH",
+        "HARNESS_LOCAL_NODE_REQUIRED" => "HARNESS_LOCAL_NODE_REQUIRED",
+        "HARNESS_AUTH_REQUIRED" => "HARNESS_AUTH_REQUIRED",
+        "HARNESS_UNAVAILABLE" => "HARNESS_UNAVAILABLE",
+        "DSH_CONNECTION_REQUIRED" => "DSH_CONNECTION_REQUIRED",
+        "DSH_TEXT_REQUIRED" => "DSH_TEXT_REQUIRED",
+        "DSH_SESSION_REQUIRED" => "DSH_SESSION_REQUIRED",
+        "DSH_DOCUMENT_RENDERER_UNAVAILABLE" => "DSH_DOCUMENT_RENDERER_UNAVAILABLE",
+        "DSH_DOCUMENT_SANDBOX_UNAVAILABLE" => "DSH_DOCUMENT_SANDBOX_UNAVAILABLE",
+        "DSH_DOCUMENT_RENDER_TIMEOUT" => "DSH_DOCUMENT_RENDER_TIMEOUT",
+        "DSH_DOCUMENT_RENDER_FAILED" => "DSH_DOCUMENT_RENDER_FAILED",
+        "DSH_DOCUMENT_PAGE_LIMIT" => "DSH_DOCUMENT_PAGE_LIMIT",
+        "DSH_FILE_TOO_LARGE" => "DSH_FILE_TOO_LARGE",
+        "DSH_FILE_TIMEOUT" => "DSH_FILE_TIMEOUT",
+        "DSH_FILE_CHANGED" => "DSH_FILE_CHANGED",
+        "DSH_FILE_NOT_REFERENCED" => "DSH_FILE_NOT_REFERENCED",
+        "DSH_FILE_OUTSIDE_WORKSPACE" => "DSH_FILE_OUTSIDE_WORKSPACE",
+        "DSH_FILE_PATH_REJECTED" => "DSH_FILE_PATH_REJECTED",
+        "DSH_FILE_NOT_FOUND" => "DSH_FILE_NOT_FOUND",
+        "DSH_FILE_CONTEXT_AMBIGUOUS" => "DSH_FILE_CONTEXT_AMBIGUOUS",
+        "DSH_FILE_UNAVAILABLE" => "DSH_FILE_UNAVAILABLE",
+        "DSH_FILE_TYPE_UNSUPPORTED" => "DSH_FILE_TYPE_UNSUPPORTED",
+        _ => "DSH_UNAVAILABLE",
     }
 }
 
@@ -1267,13 +1302,28 @@ pub fn forward_dsh_rpc_to_endpoint_with_target(
         req = req.header("Authorization", format!("Bearer {tok}"));
     }
     let resp = req.send().map_err(|e|if command=="app_dsh_preview" && e.is_timeout() {"DSH_FILE_TIMEOUT"} else {"DSH_UNAVAILABLE"})?;
-    let success=resp.status().is_success();
-    if !success && command!="app_dsh_preview" {return Err("DSH_UNAVAILABLE");}
-    let body: Value = resp.json().map_err(|_| if success {"DSH_PROTOCOL"} else {"DSH_UNAVAILABLE"})?;
-    if !success {return Err(forwarded_preview_error(&body));}
+    let status = resp.status();
+    let success = status.is_success();
+    let body: Value = resp.json().map_err(|_| {
+        if success {
+            "DSH_PROTOCOL"
+        } else if status.as_u16() == 401 {
+            "NODE_AUTH_REQUIRED"
+        } else {
+            "DSH_UNAVAILABLE"
+        }
+    })?;
+    if !success {
+        let mapped = forwarded_rpc_error(&body);
+        return Err(if mapped == "DSH_UNAVAILABLE" && status.as_u16() == 401 {
+            "NODE_AUTH_REQUIRED"
+        } else {
+            mapped
+        });
+    }
     let mut result = if let Some(ok) = body.get("ok").and_then(Value::as_bool) {
         if !ok {
-            return Err(if command=="app_dsh_preview" || body["error"]=="TOOL_DISABLED" {forwarded_preview_error(&body)} else {"DSH_UNAVAILABLE"});
+            return Err(forwarded_rpc_error(&body));
         }
         body.get("result").cloned().unwrap_or(Value::Null)
     } else {
@@ -1776,6 +1826,43 @@ mod tests {
         assert!(forwarded_rpc_timeout_secs("app_dsh_preview",&json!({"path":"slides.pptx"}))>110+20+20+30+20);
         assert_eq!(forwarded_rpc_timeout_secs("app_dsh_preview",&json!({"path":"photo.png"})),35);
         assert_eq!(forwarded_rpc_timeout_secs("app_dsh_history",&json!({"path":"report.pdf"})),35);
+    }
+
+    #[test]
+    fn forwarded_rpc_preserves_canonical_bootstrap_auth_and_harness_errors_only() {
+        use std::io::{Read, Write};
+        for (status, code, expected) in [
+            ("401 Unauthorized", "NODE_AUTH_REQUIRED", "NODE_AUTH_REQUIRED"),
+            ("400 Bad Request", "BOOTSTRAP_PARENT_UNAUTHORIZED", "BOOTSTRAP_PARENT_UNAUTHORIZED"),
+            ("400 Bad Request", "HOST_DIR_NOT_FOUND", "HOST_DIR_NOT_FOUND"),
+            ("400 Bad Request", "HARNESS_EXECUTABLE_MISSING", "HARNESS_EXECUTABLE_MISSING"),
+            ("400 Bad Request", "secret internal trace", "DSH_UNAVAILABLE"),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let worker = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).unwrap();
+                let body = json!({"ok": false, "error": code}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            });
+            let got = forward_dsh_rpc_to_endpoint_with_target(
+                &endpoint,
+                None,
+                "vps3",
+                "local",
+                "app_node_bootstrap_workspace",
+                &json!({"slug": "urban-commons"}),
+            );
+            assert_eq!(got, Err(expected));
+            worker.join().unwrap();
+        }
     }
 
     #[test]

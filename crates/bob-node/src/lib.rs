@@ -3452,7 +3452,12 @@ fn execute_unlocked_harness_rpc_inner(
             bob_runtime::tool_inventory::snapshot(data_dir,args["refresh"].as_bool().unwrap_or(false))
         },
         "app_dsh_workspace_grant" => bob_runtime::tool_inventory::authorize(data_dir,args),
-        "app_node_bootstrap_workspace" => bob_runtime::orchestrator::bootstrap_workspace_local(data_dir, args),
+        "app_node_bootstrap_workspace" => {
+            if args["connectionId"] != "local" {
+                return Err("NODE_NOT_PAIRED_BOB_NODE");
+            }
+            bob_runtime::orchestrator::bootstrap_workspace_local(data_dir, args)
+        }
         "app_context_list" | "app_context_read" | "app_context_refresh" | "app_context_tasks" => {
             context_capsule::rpc(data_dir, command, args)
         }
@@ -4370,7 +4375,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path.starts_with("/api/session-archive/media/") || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
                     "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|"app_cancel"|
                     "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_catalog_sync_settings_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
-                    "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
+                    "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_node_bootstrap_workspace"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
                     "app_harness_discover"|"app_harness_check_auth"|"app_harness_verify_capabilities"|
                     "app_jarvis_chat"|"app_jarvis_approve"|"app_jarvis_reject"|"app_jarvis_approvals_list"|"app_jarvis_budget_get"|"app_jarvis_budget_set"|"app_jarvis_worker_tasks"|"app_jarvis_worker_cancel"|"app_chief_orders_list"|"app_chief_order_complete"|"app_model_presets_list"|
                     "app_features_list"|"app_feature_keep"|"app_feature_rollback"|"app_feature_toggle"|"app_feature_call"|"app_feature_storage_save"|"app_feature_report_error"|
@@ -6921,6 +6926,54 @@ mod tests {
         assert_eq!(res_d["ok"], json!(true));
         assert!(res_d["result"]["registry"]["providers"].is_array());
         assert!(res_d["result"]["quotaCheckpoint"].is_object());
+
+        srv.shutdown();
+    }
+
+    #[test]
+    fn device_scope_allows_local_workspace_bootstrap_and_denies_remote_hop() {
+        let dir = tempfile::tempdir().unwrap();
+        let ts = now_millis();
+        node_access::initialize(dir.path(), "owner-secret-password-123").unwrap();
+        let owner = node_access::issue_owner_token(dir.path(), "owner-test", ts).unwrap();
+        let owner_auth = format!("Bearer {}", owner["access_token"].as_str().unwrap());
+        let inv = node_access::route(dir.path(), "POST", "invitations", Some(&owner_auth), &json!({}), ts).unwrap();
+        let ex = node_access::route(dir.path(), "POST", "exchange", None, &json!({
+            "pairing_id": inv["pairing_id"],
+            "code": inv["user_code"],
+            "device_name": "paired-vps2"
+        }), ts).unwrap();
+        assert_eq!(ex["scope"], json!("device"));
+        let dev_token = ex["access_token"].as_str().unwrap().to_owned();
+        let srv = spawn_node_server(BobNodeConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            data_dir: dir.path().to_path_buf(),
+            static_dir: None,
+            legacy_db_path: None,
+        })
+        .unwrap();
+
+        // Device-scoped peer calling local bootstrap must pass HTTP auth (not 401 NODE_AUTH_REQUIRED).
+        let (st_invalid, res_invalid) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_node_bootstrap_workspace",
+            Some(&dev_token),
+            Some(&json!({ "connectionId": "local", "slug": "../bad" }).to_string()),
+        );
+        assert_eq!(st_invalid, 400);
+        assert_eq!(res_invalid["error"], json!("BOOTSTRAP_SLUG_INVALID"));
+
+        // Device-scoped peer must still be blocked from hopping to another connectionId.
+        let (st_hop, res_hop) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_node_bootstrap_workspace",
+            Some(&dev_token),
+            Some(&json!({ "connectionId": "other-node", "slug": "urban-commons" }).to_string()),
+        );
+        assert_eq!(st_hop, 403);
+        assert_eq!(res_hop["error"], json!("NODE_SCOPE_DENIED"));
 
         srv.shutdown();
     }
