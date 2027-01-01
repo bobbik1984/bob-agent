@@ -538,7 +538,7 @@ fn handle_preview_http_conn(
     nonce: &str,
     _conn_guard: ActiveConnGuard,
 ) {
-    let req_deadline = Instant::now() + Duration::from_secs(90);
+    let req_deadline = Instant::now() + Duration::from_secs(240);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let mut buf = [0u8; 8192];
@@ -632,11 +632,11 @@ fn handle_preview_http_conn(
     let mime = guess_static_mime(&canon);
     if method == "GET" && accepts_gzip && file_len > 4096 && is_compressible_mime(mime) {
         if let Ok(raw_bytes) = std::fs::read(&canon) {
-            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
             if enc.write_all(&raw_bytes).is_ok() {
                 if let Ok(gz_bytes) = enc.finish() {
                     let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nCache-Control: private, max-age=120\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nCache-Control: private, max-age=600\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
                         gz_bytes.len()
                     );
                     if stream.write_all(header.as_bytes()).is_ok() {
@@ -652,7 +652,7 @@ fn handle_preview_http_conn(
         }
     }
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {file_len}\r\nCache-Control: private, max-age=120\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {file_len}\r\nCache-Control: private, max-age=600\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     );
     if stream.write_all(header.as_bytes()).is_err() || method == "HEAD" {
         return;
@@ -879,8 +879,8 @@ pub fn rpc_webgl_worker(args: &Value) -> Result<Value, &'static str> {
     let timeout_secs = args
         .get("timeout_secs")
         .and_then(Value::as_u64)
-        .unwrap_or(150)
-        .clamp(30, 180);
+        .unwrap_or(240)
+        .clamp(30, 300);
     let mut cmd = Command::new(python_bin);
     cmd.arg("-X")
         .arg("utf8")

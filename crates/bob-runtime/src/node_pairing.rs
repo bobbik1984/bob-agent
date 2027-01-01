@@ -1209,7 +1209,7 @@ fn forwarded_rpc_timeout_secs(command: &str, args: &Value) -> u64 {
     } else if command == "app_session_archive_compact" {
         180
     } else if matches!(command, "app_node_offload_webgl_worker" | "app_offload_run") {
-        240
+        320
     } else if matches!(
         command,
         "app_node_project_status"
