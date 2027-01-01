@@ -1092,7 +1092,10 @@ class MinimalWsClient:
             if rem <= 0:
                 raise RuntimeError("CDP_CALL_TIMEOUT")
             self.sock.settimeout(min(5.0, rem))
-            chunk = self.sock.recv(65536)
+            try:
+                chunk = self.sock.recv(65536)
+            except (socket.timeout, TimeoutError):
+                continue
             if not chunk:
                 raise RuntimeError("CDP_WS_EOF")
             self._buf.extend(chunk)
@@ -1121,18 +1124,19 @@ class MinimalWsClient:
         total = 0
         while True:
             b1, b2 = self._read_exact(2, deadline)
+            frame_deadline = max(deadline, time.monotonic() + 10.0)
             fin = (b1 & 0x80) != 0
             opcode = b1 & 0x0F
             masked = (b2 & 0x80) != 0
             length = b2 & 0x7F
             if length == 126:
-                length = struct.unpack("!H", self._read_exact(2, deadline))[0]
+                length = struct.unpack("!H", self._read_exact(2, frame_deadline))[0]
             elif length == 127:
-                length = struct.unpack("!Q", self._read_exact(8, deadline))[0]
+                length = struct.unpack("!Q", self._read_exact(8, frame_deadline))[0]
             if length > MAX_WS_MESSAGE_BYTES or total + length > MAX_WS_MESSAGE_BYTES:
                 raise RuntimeError("CDP_WS_MESSAGE_TOO_LARGE")
-            mask_key = self._read_exact(4, deadline) if masked else None
-            data = self._read_exact(length, deadline) if length else b""
+            mask_key = self._read_exact(4, frame_deadline) if masked else None
+            data = self._read_exact(length, frame_deadline) if length else b""
             if mask_key:
                 data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
             if opcode == 0x8:
@@ -1444,7 +1448,7 @@ def run_job(spec):
                 rs_res = ws.call(
                     "Runtime.evaluate",
                     {"expression": "document.readyState", "returnByValue": True},
-                    timeout=10.0,
+                    timeout=30.0,
                 )
                 ready_state = str((rs_res.get("result") or {}).get("value") or "")
                 if ready_state == "complete":
