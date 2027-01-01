@@ -49,10 +49,10 @@ pub(crate) fn migrate(tx: &Transaction<'_>, now: i64) -> Result<()> {
 impl LocalApp {
     pub fn project_session_links(&self) -> Result<Value> {
         let mut stmt = self.store.db.prepare(
-            "SELECT l.connection_id,l.harness,l.native_session_id,l.project_id,l.owner_instance,l.version,p.title
+            "SELECT l.connection_id,l.harness,l.native_session_id,l.project_id,l.owner_instance,l.version,p.title,l.updated_at
              FROM project_session_links l
              LEFT JOIN projects p ON p.id=l.project_id
-             ORDER BY l.connection_id,l.harness,l.native_session_id",
+             ORDER BY l.updated_at DESC, l.connection_id, l.harness, l.native_session_id",
         )?;
         let rows = stmt
             .query_map([], |r| {
@@ -63,7 +63,8 @@ impl LocalApp {
                     "project_id": r.get::<_, Option<String>>(3)?,
                     "owner_instance": r.get::<_, String>(4)?,
                     "version": r.get::<_, i64>(5)?,
-                    "project_title": r.get::<_, Option<String>>(6)?
+                    "project_title": r.get::<_, Option<String>>(6)?,
+                    "updated_at": r.get::<_, i64>(7)?
                 }))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;

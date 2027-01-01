@@ -140,47 +140,110 @@ fn route_node_rpc(
 
 /// Real cross-node bootstrap execution (local or forwarded via paired node RPC).
 pub fn execute_node_bootstrap_workspace(data_dir: &Path, args: &Value) -> Result<Value, String> {
-    let conn_id = args
+    let raw_conn = args
         .get("connection_id")
         .or_else(|| args.get("connectionId"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("local");
+    let conn_id = bob_runtime::offload::resolve_connection_alias(data_dir, raw_conn);
     let mut forward = args.clone();
     if let Some(obj) = forward.as_object_mut() {
         obj.insert("connectionId".to_string(), json!(conn_id));
     }
-    route_node_rpc(data_dir, conn_id, "app_node_bootstrap_workspace", &forward)
+    route_node_rpc(data_dir, &conn_id, "app_node_bootstrap_workspace", &forward)
 }
 
 /// Real cross-node session dispatch + OrchestrationStore registration.
 pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result<Value, String> {
-    let conn_id = args
+    let proj_query = args
+        .get("project")
+        .or_else(|| args.get("project_id"))
+        .or_else(|| args.get("projectId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let resolved_route = proj_query.and_then(|q| crate::offload::resolve_project_route(data_dir, q));
+
+    let raw_conn = args
         .get("connection_id")
         .or_else(|| args.get("connectionId"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "CONNECTION_ID_REQUIRED".to_string())?;
+        .filter(|s| !s.is_empty());
+    let conn_id_owned = if let Some(rc) = raw_conn {
+        bob_runtime::offload::resolve_connection_alias(data_dir, rc)
+    } else if let Some(cid) = resolved_route
+        .as_ref()
+        .and_then(|r| r.primary_connection_id.as_deref())
+    {
+        bob_runtime::offload::resolve_connection_alias(data_dir, cid)
+    } else {
+        return Err("CONNECTION_ID_REQUIRED".to_string());
+    };
+    let conn_id = conn_id_owned.as_str();
     let prompt = args
         .get("prompt")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "PROMPT_REQUIRED".to_string())?;
-    let existing_session = args
+    let explicit_session = args
         .get("session_id")
         .or_else(|| args.get("sessionId"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let harness = args
+    let explicit_workspace = args
+        .get("workspace")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let explicit_harness = args
         .get("harness")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty());
+    let harness = explicit_harness
+        .or_else(|| {
+            resolved_route
+                .as_ref()
+                .and_then(|r| r.latest_harness.as_deref())
+                .filter(|h| bob_runtime::harness_registry::is_dispatchable_tool(h))
+        })
         .unwrap_or("codex");
+    let workspace_owned = explicit_workspace
+        .map(ToString::to_string)
+        .or_else(|| {
+            resolved_route
+                .as_ref()
+                .and_then(|r| r.workspace_path.clone())
+        })
+        .unwrap_or_default();
+    let workspace = workspace_owned.as_str();
+    // If neither session_id nor workspace was explicitly provided, continue the project's latest active session
+    // on the resolved node when harnesses match so project-first commands ("continue Urban Commons") work seamlessly.
+    let existing_session = explicit_session.or_else(|| {
+        if explicit_workspace.is_none() {
+            resolved_route.as_ref().and_then(|r| {
+                let same_node = r
+                    .primary_connection_id
+                    .as_deref()
+                    .map(|c| bob_runtime::offload::resolve_connection_alias(data_dir, c))
+                    .as_deref()
+                    == Some(conn_id);
+                let sid = r.latest_session_id.as_deref()?;
+                if same_node && bob_runtime::tool_policy::session_tool(sid) == harness {
+                    Some(sid)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        }
+    });
     let model = args
         .get("model")
         .or_else(|| args.get("modelOverride"))
@@ -195,11 +258,6 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
         .unwrap_or(harness);
     bob_runtime::tool_policy::require(data_dir, conn_id, effective_tool)
         .map_err(|e| e.to_string())?;
-    let workspace = args
-        .get("workspace")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
     let title = args
         .get("title")
         .and_then(Value::as_str)
@@ -249,7 +307,8 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+        .map(ToString::to_string)
+        .or_else(|| resolved_route.as_ref().map(|r| r.project_id.clone()));
 
     let (resolved_session_id, request_id) = if let Some(sid) = existing_session {
         let req_id = generate_request_id("orch-req");

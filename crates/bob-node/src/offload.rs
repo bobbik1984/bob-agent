@@ -19,12 +19,13 @@
 use crate::now_millis;
 use bob_runtime::base64::{self, Engine};
 use bob_runtime::offload::{
-    build_offload_review_card, find_colab_cli_path, has_hidden_relative_component,
-    has_symlink_or_hidden_under, inspect_project_workspace_local, list_offload_manifests,
-    load_offload_manifest, offload_run_dir, probe_host_resources, sanitize_webgl_views,
-    save_offload_manifest, validate_authorized_workspace_dir, validate_colab_gpu_tier,
-    validate_colab_script, validate_internal_preview_url, validate_safe_id, OffloadArtifact,
-    OffloadJobType, OffloadManifest, DEFAULT_PREVIEW_TTL_SECS, EMBEDDED_WEBGL_VERIFY_PY,
+    build_offload_review_card, build_project_routes, find_colab_cli_path,
+    has_hidden_relative_component, has_symlink_or_hidden_under, inspect_project_workspace_local,
+    list_offload_manifests, load_offload_manifest, match_project_route, offload_run_dir,
+    probe_host_resources, resolve_connection_alias, sanitize_webgl_views, save_offload_manifest,
+    validate_authorized_workspace_dir, validate_colab_gpu_tier, validate_colab_script,
+    validate_internal_preview_url, validate_safe_id, OffloadArtifact, OffloadJobType,
+    OffloadManifest, ProjectRouteSummary, DEFAULT_PREVIEW_TTL_SECS, EMBEDDED_WEBGL_VERIFY_PY,
     MAX_OFFLOAD_MEDIA_BYTES, MAX_PREVIEW_TTL_SECS,
 };
 use bob_runtime::orchestrator::{discover_compute_nodes, probe_local_gpus};
@@ -444,21 +445,111 @@ pub fn execute_cluster_compute_status(data_dir: &Path) -> Result<Value, String> 
     }))
 }
 
+/// Reads active projects and project_session_links read-only from `kernel.sqlite` and builds
+/// the live automatic `project -> node / workspace / session / preview` routing table.
+pub fn load_project_routes_from_dir(data_dir: &Path) -> Vec<ProjectRouteSummary> {
+    let db_path = data_dir.join("kernel.sqlite");
+    let mut catalog_projects: Vec<(String, String)> = Vec::new();
+    let mut session_links: Vec<Value> = Vec::new();
+    if db_path.is_file() {
+        if let Ok(conn) = rusqlite::Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            let _ = conn.busy_timeout(Duration::from_secs(3));
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, COALESCE(title, id) FROM projects WHERE COALESCE(status, 'active') != 'archived'",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                }) {
+                    for row in rows.flatten() {
+                        catalog_projects.push(row);
+                    }
+                }
+            }
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT connection_id, harness, native_session_id, project_id, updated_at FROM project_session_links ORDER BY updated_at DESC",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok(json!({
+                        "connection_id": r.get::<_, String>(0)?,
+                        "harness": r.get::<_, String>(1)?,
+                        "session_id": r.get::<_, String>(2)?,
+                        "project_id": r.get::<_, Option<String>>(3)?,
+                        "updated_at": r.get::<_, i64>(4)?,
+                    }))
+                }) {
+                    for row in rows.flatten() {
+                        session_links.push(row);
+                    }
+                }
+            }
+        }
+    }
+    build_project_routes(data_dir, &catalog_projects, &session_links)
+}
+
+pub fn resolve_project_route(data_dir: &Path, query: &str) -> Option<ProjectRouteSummary> {
+    let routes = load_project_routes_from_dir(data_dir);
+    match_project_route(&routes, query).cloned()
+}
+
 pub fn execute_project_workspace_status(data_dir: &Path, args: &Value) -> Result<Value, String> {
-    let conn_id = args
+    let proj_query = args
+        .get("project")
+        .or_else(|| args.get("project_id"))
+        .or_else(|| args.get("projectId"))
+        .or_else(|| args.get("slug"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let resolved_route = proj_query.and_then(|q| resolve_project_route(data_dir, q));
+
+    let raw_conn = args
         .get("connection_id")
         .or_else(|| args.get("connectionId"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("local");
+        .filter(|s| !s.is_empty());
+    let conn_id = if let Some(rc) = raw_conn {
+        resolve_connection_alias(data_dir, rc)
+    } else if let Some(cid) = resolved_route
+        .as_ref()
+        .and_then(|r| r.primary_connection_id.as_deref())
+    {
+        resolve_connection_alias(data_dir, cid)
+    } else {
+        "local".to_string()
+    };
+
     let mut forward = args.clone();
     if let Some(obj) = forward.as_object_mut() {
         obj.insert("connectionId".to_string(), json!(conn_id));
+        let has_ws = obj
+            .get("workspace")
+            .or_else(|| obj.get("path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !has_ws {
+            if let Some(ws) = resolved_route
+                .as_ref()
+                .and_then(|r| r.workspace_path.as_deref())
+            {
+                obj.insert("workspace".to_string(), json!(ws));
+            }
+        }
     }
-    let mut out = route_peer_rpc(data_dir, conn_id, "app_node_project_status", &forward)?;
+    let mut out = route_peer_rpc(data_dir, &conn_id, "app_node_project_status", &forward)?;
     if let Some(obj) = out.as_object_mut() {
         obj.insert("connection_id".to_string(), json!(conn_id));
+        if let Some(r) = resolved_route {
+            obj.insert("resolved_project_id".to_string(), json!(r.project_id));
+            if let Some(lbl) = r.primary_node_label {
+                obj.insert("resolved_node_label".to_string(), json!(lbl));
+            }
+        }
     }
     Ok(out)
 }
@@ -1622,7 +1713,79 @@ fn execute_colab_batch_job_with_id(
 /// Starts a stateless offload job asynchronously (non-blocking, safe to call from `BobToolBus`
 /// without holding `NodeContext` mutex), persisting the final result card to `kernel.sqlite`.
 /// Pass `sync: true` only from unlocked HTTP/RPC callers that explicitly want to wait inline.
+fn enrich_offload_args_from_project_route(data_dir: &Path, args: &Value) -> Value {
+    let mut enriched = args.clone();
+    let Some(obj) = enriched.as_object_mut() else {
+        return enriched;
+    };
+    let proj_query = obj
+        .get("project")
+        .or_else(|| obj.get("project_id"))
+        .or_else(|| obj.get("projectId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let route = proj_query
+        .as_deref()
+        .and_then(|q| resolve_project_route(data_dir, q));
+
+    // Resolve source_connection_id (alias or project route)
+    let explicit_src = obj
+        .get("source_connection_id")
+        .or_else(|| obj.get("sourceConnectionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let resolved_src = if let Some(s) = explicit_src {
+        Some(resolve_connection_alias(data_dir, &s))
+    } else {
+        route
+            .as_ref()
+            .and_then(|r| r.primary_connection_id.as_deref())
+            .map(|c| resolve_connection_alias(data_dir, c))
+    };
+    if let Some(src) = resolved_src {
+        obj.insert("source_connection_id".to_string(), json!(src));
+    }
+
+    // Resolve target_connection_id alias (preserving "auto" and "local")
+    if let Some(tgt) = obj
+        .get("target_connection_id")
+        .or_else(|| obj.get("targetConnectionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    {
+        obj.insert(
+            "target_connection_id".to_string(),
+            json!(resolve_connection_alias(data_dir, &tgt)),
+        );
+    }
+
+    // Resolve source_workspace from project route (preferring last WebGL preview workspace)
+    let has_ws = obj
+        .get("source_workspace")
+        .or_else(|| obj.get("sourceWorkspace"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if !has_ws {
+        if let Some(ws) = route
+            .as_ref()
+            .and_then(|r| r.last_preview_workspace.as_deref().or(r.workspace_path.as_deref()))
+        {
+            obj.insert("source_workspace".to_string(), json!(ws));
+        }
+    }
+    enriched
+}
+
 pub fn execute_offload_compute_job(data_dir: &Path, args: &Value) -> Result<Value, String> {
+    let resolved_args = enrich_offload_args_from_project_route(data_dir, args);
+    let args = &resolved_args;
     let raw_type = args
         .get("job_type")
         .or_else(|| args.get("jobType"))

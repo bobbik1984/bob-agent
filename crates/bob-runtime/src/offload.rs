@@ -492,14 +492,16 @@ pub fn inspect_project_workspace_local(
     } else if let Some(slug) = args
         .get("slug")
         .or_else(|| args.get("project"))
+        .or_else(|| args.get("project_id"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if !slug
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
+        if slug.contains("..") || slug.contains('/') || slug.contains('\\') {
+            return Err("BOOTSTRAP_SLUG_INVALID");
+        }
+        let target_key = normalize_project_key(slug);
+        if target_key.is_empty() {
             return Err("BOOTSTRAP_SLUG_INVALID");
         }
         let mut found: Option<PathBuf> = None;
@@ -507,17 +509,24 @@ pub fn inspect_project_workspace_local(
             if root
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.eq_ignore_ascii_case(slug))
+                .is_some_and(|n| {
+                    n.eq_ignore_ascii_case(slug) || normalize_project_key(n) == target_key
+                })
             {
                 found = Some(root);
                 break;
             }
-            let cand = root.join(slug);
-            if cand.is_dir() {
-                if let Some(s) = cand.to_str() {
-                    if let Ok(validated) = validate_authorized_workspace_dir(data_dir, s) {
-                        found = Some(validated);
-                        break;
+            if slug
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                let cand = root.join(slug);
+                if cand.is_dir() {
+                    if let Some(s) = cand.to_str() {
+                        if let Ok(validated) = validate_authorized_workspace_dir(data_dir, s) {
+                            found = Some(validated);
+                            break;
+                        }
                     }
                 }
             }
@@ -587,6 +596,404 @@ pub fn inspect_project_workspace_local(
         todo_excerpt,
     };
     serde_json::to_value(status).map_err(|_| "PROJECT_STATUS_SERIALIZE_FAILED")
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Generic Project-First Auto Routing & Node Alias Resolution
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectRouteSummary {
+    pub project_id: String,
+    pub title: String,
+    pub primary_connection_id: Option<String>,
+    pub primary_node_label: Option<String>,
+    pub all_node_labels: Vec<String>,
+    pub multi_node: bool,
+    pub workspace_path: Option<String>,
+    pub latest_session_id: Option<String>,
+    pub latest_harness: Option<String>,
+    pub latest_updated_at: i64,
+    pub last_preview_workspace: Option<String>,
+    pub session_count: usize,
+}
+
+/// Normalizes a project title, id, or directory name into a comparison key
+/// (Unicode alphanumerics, lowercased; strips spaces, `-`, `_`, punctuation).
+pub fn normalize_project_key(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn load_node_label_map(data_dir: &Path) -> Vec<(String, String, String, bool)> {
+    let mut out = Vec::new();
+    let Ok(raw) = std::fs::read(data_dir.join("model_hub_state.json")) else {
+        return out;
+    };
+    let Ok(hub) = serde_json::from_slice::<Value>(&raw) else {
+        return out;
+    };
+    if let Some(arr) = hub["remoteNodes"].as_array() {
+        for n in arr {
+            let id = n["id"].as_str().unwrap_or("").trim().to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let label = n["label"].as_str().unwrap_or("").trim().to_string();
+            let name = n["name"].as_str().unwrap_or("").trim().to_string();
+            let enabled = n["enabled"].as_bool().unwrap_or(true);
+            out.push((id, label, name, enabled));
+        }
+    }
+    out
+}
+
+/// Resolves a connection ID, human-readable node label/name (e.g. `"VPS3"`, `"bobbik-pc"`),
+/// or unambiguous >=8-char ID prefix to its canonical connection ID from `model_hub_state.json`.
+/// Leaves `"local"`, `"auto"`, and unknown strings untouched.
+pub fn resolve_connection_alias(data_dir: &Path, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("local")
+        || trimmed.eq_ignore_ascii_case("auto")
+    {
+        return trimmed.to_string();
+    }
+    let nodes = load_node_label_map(data_dir);
+    if let Some((id, _, _, _)) = nodes.iter().find(|(id, _, _, _)| id == trimmed) {
+        return id.clone();
+    }
+    if let Some((id, _, _, _)) = nodes.iter().find(|(_, label, name, enabled)| {
+        *enabled
+            && ((!label.is_empty() && label.eq_ignore_ascii_case(trimmed))
+                || (!name.is_empty() && name.eq_ignore_ascii_case(trimmed)))
+    }) {
+        return id.clone();
+    }
+    let norm = normalize_project_key(trimmed);
+    if !norm.is_empty() {
+        let mut norm_matches = nodes.iter().filter(|(_, label, name, enabled)| {
+            *enabled
+                && ((!label.is_empty() && normalize_project_key(label) == norm)
+                    || (!name.is_empty() && normalize_project_key(name) == norm))
+        });
+        if let Some((first_id, _, _, _)) = norm_matches.next() {
+            if norm_matches.next().is_none() {
+                return first_id.clone();
+            }
+        }
+    }
+    if trimmed.len() >= 8 {
+        let lower = trimmed.to_ascii_lowercase();
+        let mut pref_matches = nodes
+            .iter()
+            .filter(|(id, _, _, enabled)| *enabled && id.to_ascii_lowercase().starts_with(&lower));
+        if let Some((first_id, _, _, _)) = pref_matches.next() {
+            if pref_matches.next().is_none() {
+                return first_id.clone();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn node_label_for(nodes: &[(String, String, String, bool)], conn_id: &str) -> String {
+    if let Some((_, label, name, _)) = nodes.iter().find(|(id, _, _, _)| id == conn_id) {
+        if !label.is_empty() {
+            return label.clone();
+        }
+        if !name.is_empty() {
+            return name.clone();
+        }
+    }
+    if conn_id == "local" {
+        return "local".to_string();
+    }
+    conn_id.chars().take(12).collect()
+}
+
+fn collect_cached_session_workspaces(data_dir: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(data_dir) else {
+        return map;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let name = fname.to_string_lossy();
+        if !name.starts_with("remote-page-") || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(entry.path()) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
+            continue;
+        };
+        let pg = &v["page"];
+        let sid = pg["address"]["session_id"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("");
+        let ws = pg["workspace"].as_str().map(str::trim).unwrap_or("");
+        if !sid.is_empty() && !ws.is_empty() {
+            map.insert(sid.to_string(), ws.to_string());
+        }
+    }
+    map
+}
+
+fn path_matches_project_keys(path_str: &str, keys: &[String]) -> bool {
+    for seg in path_str.split(['/', '\\']) {
+        let k = normalize_project_key(seg);
+        if k.len() >= 3 && keys.iter().any(|pk| pk == &k) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Builds the live automatic `project -> node / workspace / session / preview` routing table
+/// from existing Bob data (`catalog_projects`, `project_session_links`, `orchestration_runs.json`,
+/// `remote-page-*.json`, `session_archive`, and `offload_runs`). Zero hardcoding.
+pub fn build_project_routes(
+    data_dir: &Path,
+    catalog_projects: &[(String, String)],
+    session_links: &[Value],
+) -> Vec<ProjectRouteSummary> {
+    let nodes = load_node_label_map(data_dir);
+    let cached_ws = collect_cached_session_workspaces(data_dir);
+    let orch_runs = crate::orchestrator::OrchestrationStore::open(data_dir)
+        .map(|s| s.list_runs(None))
+        .unwrap_or_default();
+    let archives = crate::session_archive::list_archives(data_dir, None, None, None);
+    let offloads = list_offload_manifests(data_dir, 50);
+
+    let mut links_by_proj: HashMap<String, Vec<&Value>> = HashMap::new();
+    for link in session_links {
+        if let Some(pid) = link["project_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            links_by_proj.entry(pid.to_string()).or_default().push(link);
+        }
+    }
+
+    let mut routes: Vec<ProjectRouteSummary> = Vec::new();
+    for (pid, title) in catalog_projects {
+        if pid.starts_with("direct-project:") || pid == "__bob_test_archive__" {
+            continue;
+        }
+        let mut keys = Vec::new();
+        let pk_id = normalize_project_key(pid);
+        let pk_title = normalize_project_key(title);
+        if !pk_id.is_empty() {
+            keys.push(pk_id);
+        }
+        if !pk_title.is_empty() && !keys.contains(&pk_title) {
+            keys.push(pk_title);
+        }
+
+        let mut primary_connection_id: Option<String> = None;
+        let mut latest_session_id: Option<String> = None;
+        let mut latest_harness: Option<String> = None;
+        let mut latest_updated_at: i64 = 0;
+        let mut workspace_path: Option<String> = None;
+        let mut last_preview_workspace: Option<String> = None;
+        let mut node_ids_seen: Vec<String> = Vec::new();
+        let mut session_count = 0usize;
+
+        if let Some(plinks) = links_by_proj.get(pid) {
+            session_count = plinks.len();
+            let mut sorted: Vec<&Value> = plinks.clone();
+            sorted.sort_by(|a, b| {
+                let ta = a["updated_at"].as_i64().unwrap_or(0);
+                let tb = b["updated_at"].as_i64().unwrap_or(0);
+                tb.cmp(&ta)
+            });
+            for link in &sorted {
+                let cid = link["connection_id"].as_str().unwrap_or("").trim();
+                if !cid.is_empty() && !node_ids_seen.iter().any(|x| x == cid) {
+                    node_ids_seen.push(cid.to_string());
+                }
+                if workspace_path.is_none() {
+                    if let Some(sid) = link["session_id"].as_str().map(str::trim) {
+                        if let Some(ws) = cached_ws.get(sid) {
+                            workspace_path = Some(ws.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(top) = sorted.first() {
+                let cid = top["connection_id"].as_str().unwrap_or("").trim();
+                if !cid.is_empty() {
+                    primary_connection_id = Some(cid.to_string());
+                }
+                latest_session_id = top["session_id"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                latest_harness = top["harness"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                latest_updated_at = top["updated_at"].as_i64().unwrap_or(0);
+            }
+        }
+
+        for run in &orch_runs {
+            let matches_proj = run.project_id.as_deref().is_some_and(|rp| {
+                rp == pid || (!keys.is_empty() && keys.contains(&normalize_project_key(rp)))
+            }) || (!run.workspace.is_empty()
+                && path_matches_project_keys(&run.workspace, &keys));
+            if !matches_proj {
+                continue;
+            }
+            if !run.connection_id.is_empty()
+                && !node_ids_seen.iter().any(|x| x == &run.connection_id)
+            {
+                node_ids_seen.push(run.connection_id.clone());
+            }
+            if run.updated_at >= latest_updated_at && !run.connection_id.is_empty() {
+                primary_connection_id = Some(run.connection_id.clone());
+                if !run.session_id.is_empty() {
+                    latest_session_id = Some(run.session_id.clone());
+                }
+                if !run.harness.is_empty() {
+                    latest_harness = Some(run.harness.clone());
+                }
+                latest_updated_at = run.updated_at;
+            }
+            if workspace_path.is_none() && !run.workspace.is_empty() {
+                workspace_path = Some(run.workspace.clone());
+            }
+        }
+
+        for arc in &archives {
+            let ak = normalize_project_key(arc.project_name.as_deref().unwrap_or(""));
+            if ak.is_empty() || !keys.contains(&ak) {
+                continue;
+            }
+            if workspace_path.is_none() {
+                if let Some(ws) = arc.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    workspace_path = Some(ws.to_string());
+                }
+            }
+            if primary_connection_id.is_none() && !arc.node_name.trim().is_empty() {
+                let resolved = resolve_connection_alias(data_dir, &arc.node_name);
+                if !resolved.is_empty() {
+                    primary_connection_id = Some(resolved.clone());
+                    if !node_ids_seen.iter().any(|x| x == &resolved) {
+                        node_ids_seen.push(resolved);
+                    }
+                }
+            }
+        }
+
+        for mf in &offloads {
+            let Some(sw) = mf
+                .source_workspace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !path_matches_project_keys(sw, &keys) {
+                continue;
+            }
+            if mf.job_type == OffloadJobType::WebglVerify && last_preview_workspace.is_none() {
+                last_preview_workspace = Some(sw.to_string());
+            }
+            if primary_connection_id.is_none() && !mf.source_connection_id.trim().is_empty() {
+                let cid = mf.source_connection_id.trim().to_string();
+                primary_connection_id = Some(cid.clone());
+                if !node_ids_seen.iter().any(|x| x == &cid) {
+                    node_ids_seen.push(cid);
+                }
+            }
+        }
+
+        let primary_node_label = primary_connection_id
+            .as_deref()
+            .map(|cid| node_label_for(&nodes, cid));
+        let all_node_labels: Vec<String> = node_ids_seen
+            .iter()
+            .map(|cid| node_label_for(&nodes, cid))
+            .collect();
+        let multi_node = node_ids_seen.len() > 1;
+
+        routes.push(ProjectRouteSummary {
+            project_id: pid.clone(),
+            title: title.clone(),
+            primary_connection_id,
+            primary_node_label,
+            all_node_labels,
+            multi_node,
+            workspace_path,
+            latest_session_id,
+            latest_harness,
+            latest_updated_at,
+            last_preview_workspace,
+            session_count,
+        });
+    }
+
+    routes.sort_by(|a, b| {
+        let ha = a.primary_connection_id.is_some();
+        let hb = b.primary_connection_id.is_some();
+        hb.cmp(&ha)
+            .then_with(|| b.latest_updated_at.cmp(&a.latest_updated_at))
+            .then_with(|| b.session_count.cmp(&a.session_count))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    routes
+}
+
+/// Resolves a project query (exact id, exact title, or normalized key like `"Urban Commons"` /
+/// `"urban-commons"`) against precomputed `ProjectRouteSummary` entries, preferring routed entries
+/// when duplicate project rows share the same normalized name.
+pub fn match_project_route<'a>(
+    routes: &'a [ProjectRouteSummary],
+    query: &str,
+) -> Option<&'a ProjectRouteSummary> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let key = normalize_project_key(trimmed);
+    if let Some(r) = routes
+        .iter()
+        .find(|r| r.project_id == trimmed && r.primary_connection_id.is_some())
+    {
+        return Some(r);
+    }
+    if !key.is_empty() {
+        if let Some(r) = routes.iter().find(|r| {
+            r.primary_connection_id.is_some()
+                && (normalize_project_key(&r.project_id) == key
+                    || normalize_project_key(&r.title) == key)
+        }) {
+            return Some(r);
+        }
+    }
+    routes
+        .iter()
+        .find(|r| r.project_id == trimmed)
+        .or_else(|| {
+            if key.is_empty() {
+                None
+            } else {
+                routes.iter().find(|r| {
+                    normalize_project_key(&r.project_id) == key
+                        || normalize_project_key(&r.title) == key
+                })
+            }
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -1819,5 +2226,108 @@ mod tests {
         assert_eq!(views[0].capture_frames, 20);
         assert_eq!(views[1].capture_frames, 10);
         assert_eq!(views[2].capture_frames, 0);
+    }
+
+    #[test]
+    fn project_routes_and_connection_aliases_resolve_automatically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let proj_dir = tmp.path().join("urban-commons");
+        std::fs::create_dir_all(proj_dir.join("docs")).unwrap();
+        std::fs::write(proj_dir.join("docs/CURRENT_STAGE.md"), "# V05\nActive").unwrap();
+
+        let mut grant_store = WorkspaceGrantStore::open(&data_dir).unwrap();
+        grant_store
+            .authorize_workspace(proj_dir.to_str().unwrap(), "urban-commons", false, 1000)
+            .unwrap();
+
+        // Inspect by spaced display name ("Urban Commons") matches authorized "urban-commons"
+        let inspected =
+            inspect_project_workspace_local(&data_dir, &json!({"project": "Urban Commons"}))
+                .unwrap();
+        assert_eq!(inspected["exists"], true);
+        assert!(inspected["current_stage_excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("V05"));
+        assert_eq!(
+            inspect_project_workspace_local(&data_dir, &json!({"project": "../escape"})),
+            Err("BOOTSTRAP_SLUG_INVALID")
+        );
+
+        std::fs::write(
+            data_dir.join("model_hub_state.json"),
+            json!({
+                "remoteNodes": [
+                    { "id": "node-aaa111112222", "label": "DevNode", "name": "dev-linux", "enabled": true },
+                    { "id": "node-bbb333334444", "label": "GpuPc", "name": "gpu-win", "enabled": true },
+                    { "id": "node-off999990000", "label": "OldNode", "name": "old", "enabled": false }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(resolve_connection_alias(&data_dir, "devnode"), "node-aaa111112222");
+        assert_eq!(resolve_connection_alias(&data_dir, "gpu_pc"), "node-bbb333334444");
+        assert_eq!(resolve_connection_alias(&data_dir, "node-aaa1"), "node-aaa111112222");
+        assert_eq!(resolve_connection_alias(&data_dir, "auto"), "auto");
+        assert_eq!(resolve_connection_alias(&data_dir, "local"), "local");
+        // Disabled node alias must NOT resolve by label
+        assert_eq!(resolve_connection_alias(&data_dir, "OldNode"), "OldNode");
+
+        // Save an offload manifest to verify last_preview_workspace inheritance
+        let mf = OffloadManifest {
+            run_id: "offload-test-route".to_string(),
+            job_type: OffloadJobType::WebglVerify,
+            status: "completed".to_string(),
+            source_connection_id: "node-aaa111112222".to_string(),
+            source_workspace: Some("/srv/code/urban-commons/graybox".to_string()),
+            target_connection_id: "node-bbb333334444".to_string(),
+            executor_node: "node-bbb333334444".to_string(),
+            gpu_used: Some("Demo GPU".to_string()),
+            is_hardware_gpu: true,
+            fallback_used: false,
+            fps_valid: true,
+            started_at: 100,
+            finished_at: 200,
+            duration_ms: 100,
+            metrics: json!({}),
+            artifacts: Vec::new(),
+            cleaned_up: true,
+            colab_receipt: None,
+            error: None,
+        };
+        save_offload_manifest(&data_dir, &mf).unwrap();
+
+        let catalog = vec![
+            ("direct-project:noise".to_string(), "one-off chat".to_string()),
+            ("proj-dup".to_string(), "urban-commons".to_string()),
+            ("urban_commons".to_string(), "Urban Commons".to_string()),
+        ];
+        let links = vec![json!({
+            "connection_id": "node-aaa111112222",
+            "harness": "codex",
+            "session_id": "codex:sess-1",
+            "project_id": "urban_commons",
+            "updated_at": 9000
+        })];
+
+        let routes = build_project_routes(&data_dir, &catalog, &links);
+        assert!(!routes.iter().any(|r| r.project_id.starts_with("direct-project:")));
+        let matched = match_project_route(&routes, "Urban Commons").unwrap();
+        assert_eq!(matched.project_id, "urban_commons");
+        assert_eq!(matched.primary_connection_id.as_deref(), Some("node-aaa111112222"));
+        assert_eq!(matched.primary_node_label.as_deref(), Some("DevNode"));
+        assert_eq!(matched.latest_session_id.as_deref(), Some("codex:sess-1"));
+        assert_eq!(matched.latest_harness.as_deref(), Some("codex"));
+        assert_eq!(
+            matched.last_preview_workspace.as_deref(),
+            Some("/srv/code/urban-commons/graybox")
+        );
+        // Even querying with hyphenated slug matches the routed entry over unrouted duplicate
+        let matched_slug = match_project_route(&routes, "urban-commons").unwrap();
+        assert_eq!(matched_slug.project_id, "urban_commons");
     }
 }

@@ -901,11 +901,12 @@ impl BobToolBus {
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "connection_id": { "type": "string", "description": "Target connection or cluster node ID (from platform_overview, or 'local')" },
+                        "project": { "type": "string", "description": "Optional project name or ID (e.g. 'Urban Commons'). When supplied, Bob automatically resolves primary connection_id, workspace, latest session, and harness from platform_overview.project_routes so you do not need to ask the user which node or folder it lives on." },
+                        "connection_id": { "type": "string", "description": "Optional target connection ID or node label (e.g. 'VPS3', 'local', or full node ID). May be omitted when `project` is supplied and has a route." },
                         "session_id": { "type": "string", "description": "Existing session ID to continue only when directly resuming the same active subtask and not bloated. Omit or leave empty to start a clean milestone/feature-scoped session in `workspace` with `harness`." },
-                        "harness": { "type": "string", "enum": crate::harness_registry::DISPATCHABLE_TOOL_IDS, "description": "Target coding harness when creating a new session (default: codex). Must be installed and enabled in tool_policy on the target node." },
+                        "harness": { "type": "string", "enum": crate::harness_registry::DISPATCHABLE_TOOL_IDS, "description": "Target coding harness when creating a new session (default: project's latest harness or codex). Must be installed and enabled in tool_policy on the target node." },
                         "model": { "type": "string", "description": "Optional target model ID supported by the chosen harness (e.g. 'claude-opus-5-5-high' or 'gemini-4-neon-high' for agy; 'gpt-6.3-astra' for codex)." },
-                        "workspace": { "type": "string", "description": "Exact authorized absolute workspace directory on the target node (call node_bootstrap_workspace first for brand-new projects)" },
+                        "workspace": { "type": "string", "description": "Optional authorized absolute workspace directory on the target node (auto-resolved from project_routes when `project` is supplied; call node_bootstrap_workspace first for brand-new projects)" },
                         "prompt": { "type": "string", "description": "Prompt instructions to execute on remote node" },
                         "title": { "type": "string", "description": "Short task title for orchestration tracking" },
                         "goal": { "type": "string", "description": "Concise task goal" },
@@ -916,7 +917,7 @@ impl BobToolBus {
                         "project_id": { "type": "string", "description": "Optional associated project ID" },
                         "conversation_id": { "type": "string", "description": "Main conversation ID where the Review Card should be posted" }
                     },
-                    "required": ["connection_id", "prompt"]
+                    "required": ["prompt"]
                 }),
                 risk_level: ActionRiskLevel::SideEffect,
             },
@@ -980,16 +981,16 @@ impl BobToolBus {
             "project_workspace_status".to_string(),
             ToolSpec {
                 name: "project_workspace_status".to_string(),
-                description: "Safely reads a project's live git branch, HEAD commit, dirty file count, recent commits, and CURRENT_STAGE.md / todo.md excerpts on a local or paired node before dispatching work."
+                description: "Safely reads a project's live git branch, HEAD commit, dirty file count, recent commits, and CURRENT_STAGE.md / todo.md excerpts on a local or paired node before dispatching work. Accepts just `project` (auto-resolves node & workspace from project_routes) or explicit `connection_id` + `workspace`."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "connection_id": { "type": "string", "description": "Target node ID (e.g. 'vps3', 'x1t', 'bobbik-pc', or 'local')" },
-                        "workspace": { "type": "string", "description": "Exact authorized workspace path on the target node" },
-                        "slug": { "type": "string", "description": "Optional project folder slug under ~/code or ~/work when exact path is omitted" }
-                    },
-                    "required": ["connection_id"]
+                        "project": { "type": "string", "description": "Project name or ID (e.g. 'Urban Commons'); automatically resolves node and authorized workspace" },
+                        "connection_id": { "type": "string", "description": "Optional target node ID or label (e.g. 'VPS3', 'local'); omitted when `project` is provided" },
+                        "workspace": { "type": "string", "description": "Optional exact authorized workspace path on the target node" },
+                        "slug": { "type": "string", "description": "Optional project folder slug when exact path is omitted" }
+                    }
                 }),
                 risk_level: ActionRiskLevel::ReadOnly,
             },
@@ -999,16 +1000,17 @@ impl BobToolBus {
             "offload_compute_job".to_string(),
             ToolSpec {
                 name: "offload_compute_job".to_string(),
-                description: "Starts an asynchronous stateless compute offload job without full Git sync: either 'webgl_verify' (serves a read-only nonce-guarded preview from source_connection_id over Tailscale and runs hardware GPU FPS + screenshots + animation frames on target_connection_id such as bobbik-pc, with honest CPU fallback if offline) or 'colab_batch' (runs a <=100KB Python script on Google Colab GPU with per-session teardown via `stop -s` that never terminates unrelated sessions). Returns immediately with a running receipt and persists the final playable video/image result card on completion."
+                description: "Starts an asynchronous stateless compute offload job without full Git sync: either 'webgl_verify' (serves a read-only nonce-guarded preview from the project's source node over Tailscale and runs hardware GPU FPS + screenshots + animation frames on target_connection_id='auto' best online GPU node, with honest CPU fallback if offline) or 'colab_batch' (runs a <=100KB Python script on Google Colab GPU with per-session teardown via `stop -s`). For webgl_verify you may simply pass `project` (e.g. 'Urban Commons') and omit source_connection_id / source_workspace — Bob resolves the project's node and last preview directory automatically."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "job_type": { "type": "string", "enum": ["webgl_verify", "colab_batch"], "description": "Stateless offload runner type" },
+                        "project": { "type": "string", "description": "Optional project name or ID; auto-resolves source_connection_id and source_workspace (last preview dir or project workspace) for webgl_verify" },
                         "conversation_id": { "type": "string", "description": "Optional conversation ID where the completed result card should be posted" },
-                        "source_connection_id": { "type": "string", "description": "Node hosting the static preview workspace for webgl_verify (e.g. 'vps3' or 'local')" },
-                        "source_workspace": { "type": "string", "description": "Authorized directory to serve read-only for webgl_verify" },
-                        "target_connection_id": { "type": "string", "description": "Target GPU executor node ('auto' picks best online GPU node, or explicit node id like 'bobbik-pc')" },
+                        "source_connection_id": { "type": "string", "description": "Optional node ID or label hosting the static preview workspace for webgl_verify (auto-resolved from `project` if omitted)" },
+                        "source_workspace": { "type": "string", "description": "Optional authorized directory to serve read-only for webgl_verify (auto-resolved from `project` if omitted)" },
+                        "target_connection_id": { "type": "string", "description": "Target GPU executor node ('auto' picks best online GPU node, or explicit node id/label)" },
                         "allow_fallback": { "type": "boolean", "description": "If target GPU node is offline, degrade honestly to CPU fallback with fps_valid=false (default true)" },
                         "entry_path": { "type": "string", "description": "Entry HTML path relative to source_workspace (default 'index.html')" },
                         "width": { "type": "integer", "description": "Viewport width (default 1280)" },
@@ -1759,6 +1761,21 @@ impl BobToolBus {
             "platform_overview" => {
                 let catalog = app.catalog_snapshot().map_err(|_| "CATALOG_UNAVAILABLE")?;
                 let projects: Vec<Value> = catalog.projects.iter().map(|p| json!({"id":p.id,"title":p.title})).collect();
+                let catalog_pairs: Vec<(String, String)> = catalog
+                    .projects
+                    .iter()
+                    .map(|p| (p.id.clone(), p.title.clone()))
+                    .collect();
+                let session_links_vec: Vec<Value> = app
+                    .project_session_links()
+                    .ok()
+                    .and_then(|v| v["links"].as_array().cloned())
+                    .unwrap_or_default();
+                let project_routes = self
+                    .data_dir
+                    .as_deref()
+                    .map(|dir| crate::offload::build_project_routes(dir, &catalog_pairs, &session_links_vec))
+                    .unwrap_or_default();
                 let mut nodes = Vec::new();
                 let mut compute_nodes = Vec::new();
                 let mut subscription_quotas = json!({});
@@ -1791,7 +1808,7 @@ impl BobToolBus {
                     .into_iter()
                     .take(12)
                     .collect();
-                Ok(ToolBusOutcome::Executed { output: json!({"projects":projects,"configured_nodes":nodes,"compute_nodes":compute_nodes,
+                Ok(ToolBusOutcome::Executed { output: json!({"projects":projects,"project_routes":project_routes,"configured_nodes":nodes,"compute_nodes":compute_nodes,
                     "subscription_quotas":subscription_quotas,
                     "external_todo_sources":external_todo_sources,
                     "recent_session_archives":recent_session_archives,
@@ -3224,7 +3241,20 @@ impl BobToolBus {
                 let conn = args
                     .get("connection_id")
                     .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let proj = args
+                    .get("project")
+                    .or_else(|| args.get("project_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let target_desc = match (proj, conn) {
+                    (Some(p), Some(c)) => format!("project '{p}' on node '{c}'"),
+                    (Some(p), None) => format!("project '{p}' (auto-routed node)"),
+                    (None, Some(c)) => format!("node '{c}'"),
+                    (None, None) => "target node".to_string(),
+                };
                 let sess = args
                     .get("session_id")
                     .and_then(Value::as_str)
@@ -3233,15 +3263,22 @@ impl BobToolBus {
                 let mode = args.get("autonomy_mode").and_then(Value::as_str).unwrap_or("L1");
                 if let Some(s) = sess {
                     format!(
-                        "Requesting authorization to dispatch prompt to node '{}' (session '{}', mode {})",
-                        conn, s, mode
+                        "Requesting authorization to dispatch prompt to {} (session '{}', mode {})",
+                        target_desc, s, mode
                     )
                 } else {
                     let ws = args.get("workspace").and_then(Value::as_str).unwrap_or("");
-                    format!(
-                        "Requesting authorization to start new {} session on node '{}' in '{}' (mode {})",
-                        harness, conn, ws, mode
-                    )
+                    if ws.is_empty() {
+                        format!(
+                            "Requesting authorization to run {} task for {} (mode {})",
+                            harness, target_desc, mode
+                        )
+                    } else {
+                        format!(
+                            "Requesting authorization to start new {} session for {} in '{}' (mode {})",
+                            harness, target_desc, ws, mode
+                        )
+                    }
                 }
             }
             "node_bootstrap_workspace" => {
@@ -3255,7 +3292,19 @@ impl BobToolBus {
             }
             "offload_compute_job" => {
                 let jt = args.get("job_type").and_then(Value::as_str).unwrap_or("webgl_verify");
-                let src = args.get("source_connection_id").and_then(Value::as_str).unwrap_or("local");
+                let proj = args
+                    .get("project")
+                    .or_else(|| args.get("project_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let src = args
+                    .get("source_connection_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or(proj)
+                    .unwrap_or("auto-project");
                 let tgt = args.get("target_connection_id").and_then(Value::as_str).unwrap_or("auto");
                 format!(
                     "Requesting authorization to run stateless '{}' offload (source '{}', target '{}')",
