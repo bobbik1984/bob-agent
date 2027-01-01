@@ -615,6 +615,8 @@
   "filePreviewTooLarge": "This file exceeds the inline preview size limit.",
   "filePreviewOutsideWorkspace": "This file is outside the current workspace and cannot be previewed.",
   "filePreviewNotReferenced": "Only workspace files explicitly referenced in this session can be previewed.",
+  "filePreviewPathRejected": "This file path is blocked by preview security policy.",
+  "filePreviewSessionNotFound": "The session was not found on the node. Refresh and try again.",
   "filePreviewFailed": "Preview unavailable. Check the node or file status",
   "filePreviewDownload": "Download this file",
   "filePreviewOpenNewTab": "Open in new tab",

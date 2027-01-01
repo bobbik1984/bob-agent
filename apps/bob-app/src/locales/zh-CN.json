@@ -615,6 +615,8 @@
   "filePreviewTooLarge": "文件体积超出在线预览上限。",
   "filePreviewOutsideWorkspace": "该文件位于当前工作区之外，基于安全策略不允许预览。",
   "filePreviewNotReferenced": "仅允许预览当前会话明确引用过的工作区文件。",
+  "filePreviewPathRejected": "该文件路径受安全策略限制，暂不支持在线预览。",
+  "filePreviewSessionNotFound": "未在对应节点上找到该会话，请刷新会话列表后重试。",
   "filePreviewFailed": "无法预览文件，请检查节点或文件状态",
   "filePreviewDownload": "下载此文件",
   "filePreviewOpenNewTab": "在新标签页打开",

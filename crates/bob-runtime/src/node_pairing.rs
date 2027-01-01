@@ -1265,6 +1265,8 @@ fn forwarded_rpc_error(body: &Value) -> &'static str {
         "DSH_CONNECTION_REQUIRED" => "DSH_CONNECTION_REQUIRED",
         "DSH_TEXT_REQUIRED" => "DSH_TEXT_REQUIRED",
         "DSH_SESSION_REQUIRED" => "DSH_SESSION_REQUIRED",
+        "DSH_SESSION_NOT_FOUND" => "DSH_SESSION_NOT_FOUND",
+        "DSH_PREVIEW_UNAVAILABLE" => "DSH_PREVIEW_UNAVAILABLE",
         "DSH_DOCUMENT_RENDERER_UNAVAILABLE" => "DSH_DOCUMENT_RENDERER_UNAVAILABLE",
         "DSH_DOCUMENT_SANDBOX_UNAVAILABLE" => "DSH_DOCUMENT_SANDBOX_UNAVAILABLE",
         "DSH_DOCUMENT_RENDER_TIMEOUT" => "DSH_DOCUMENT_RENDER_TIMEOUT",
@@ -1386,6 +1388,17 @@ pub fn forward_dsh_rpc_to_endpoint_with_target(
     Ok(result)
 }
 
+fn is_authoritative_remote_rpc_error(err: &str) -> bool {
+    !matches!(
+        err,
+        "DSH_UNAVAILABLE"
+            | "DSH_ADDRESS_INVALID"
+            | "DSH_PROTOCOL"
+            | "DSH_CONNECTION_REQUIRED"
+            | "DSH_CONNECTION_NOT_FOUND"
+    )
+}
+
 /// Forward a DSH/Multi-Harness RPC (`app_dsh_list`, `app_dsh_page`, `app_dsh_prompt`, `app_dsh_receipt`, `app_dsh_preview`)
 /// over HTTP to a remote `bob-node` instance registered in `remoteNodes`.
 /// First tries the target node's own URL (`target_connection_id = "local"` unless the target itself is a `web_host`).
@@ -1408,6 +1421,7 @@ pub fn forward_dsh_rpc_to_remote_node(
         .as_array()
         .ok_or("DSH_CONNECTION_NOT_FOUND")?;
 
+    let mut primary_err: Option<&'static str> = None;
     if let Some(node) = nodes.iter().find(|n| {
         n["id"].as_str() == Some(connection_id)
             && n.get("enabled").and_then(Value::as_bool).unwrap_or(true)
@@ -1427,7 +1441,7 @@ pub fn forward_dsh_rpc_to_remote_node(
         } else {
             "local"
         };
-        if let Ok(res) = forward_dsh_rpc_to_endpoint_with_target(
+        match forward_dsh_rpc_to_endpoint_with_target(
             raw_url,
             token.as_deref(),
             connection_id,
@@ -1435,13 +1449,19 @@ pub fn forward_dsh_rpc_to_remote_node(
             command,
             args,
         ) {
-            return Ok(res);
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                if is_authoritative_remote_rpc_error(err) {
+                    return Err(err);
+                }
+                primary_err = Some(err);
+            }
         }
     }
 
     // A send or question answer with an unknown state must never be replayed through another peer.
     if already_relayed || matches!(command, "app_dsh_prompt" | "app_dsh_answer" | "app_dsh_permission_set") {
-        return Err("DSH_UNAVAILABLE");
+        return Err(primary_err.unwrap_or("DSH_UNAVAILABLE"));
     }
 
     // Fallback: relay through paired `web_host` (or for non-attachment RPCs, other `bob-node`) peers in `remoteNodes`.
@@ -1465,6 +1485,7 @@ pub fn forward_dsh_rpc_to_remote_node(
         .collect();
     candidates.sort_by_key(|n| if is_web_host_peer(n) { 0 } else { 1 });
 
+    let mut relay_err: Option<&'static str> = None;
     for peer in candidates {
         let Some(peer_id) = peer.get("id").and_then(Value::as_str) else {
             continue;
@@ -1478,7 +1499,7 @@ pub fn forward_dsh_rpc_to_remote_node(
             .secrets
             .get(&remote_node_token_slot(peer_id))
             .ok();
-        if let Ok(res) = forward_dsh_rpc_to_endpoint_with_target(
+        match forward_dsh_rpc_to_endpoint_with_target(
             peer_url,
             peer_tok.as_deref(),
             connection_id,
@@ -1486,11 +1507,19 @@ pub fn forward_dsh_rpc_to_remote_node(
             command,
             args,
         ) {
-            return Ok(res);
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                if is_authoritative_remote_rpc_error(err) {
+                    return Err(err);
+                }
+                if relay_err.is_none() {
+                    relay_err = Some(err);
+                }
+            }
         }
     }
 
-    Err("DSH_UNAVAILABLE")
+    Err(primary_err.or(relay_err).unwrap_or("DSH_UNAVAILABLE"))
 }
 
 // ============================================================================
@@ -1900,6 +1929,20 @@ mod tests {
             assert_eq!(got, Err(expected));
             worker.join().unwrap();
         }
+    }
+
+    #[test]
+    fn authoritative_remote_errors_are_not_swallowed_as_unavailable() {
+        assert!(is_authoritative_remote_rpc_error("DSH_FILE_PATH_REJECTED"));
+        assert!(is_authoritative_remote_rpc_error("DSH_FILE_NOT_REFERENCED"));
+        assert!(is_authoritative_remote_rpc_error("DSH_FILE_OUTSIDE_WORKSPACE"));
+        assert!(is_authoritative_remote_rpc_error("DSH_FILE_TOO_LARGE"));
+        assert!(is_authoritative_remote_rpc_error("DSH_SESSION_NOT_FOUND"));
+        assert!(is_authoritative_remote_rpc_error("NODE_AUTH_REQUIRED"));
+        assert!(!is_authoritative_remote_rpc_error("DSH_UNAVAILABLE"));
+        assert!(!is_authoritative_remote_rpc_error("DSH_ADDRESS_INVALID"));
+        assert!(!is_authoritative_remote_rpc_error("DSH_PROTOCOL"));
+        assert!(!is_authoritative_remote_rpc_error("DSH_CONNECTION_REQUIRED"));
     }
 
     #[test]

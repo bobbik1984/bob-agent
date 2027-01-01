@@ -872,8 +872,40 @@ pub fn inspect_receipt(dir:&std::path::Path, connection:&str, session:&str, text
  }
 }
 
+fn is_safe_preview_relative_parts(parts: &[&str]) -> bool {
+  if parts.is_empty() {
+    return false;
+  }
+  let last = parts.len() - 1;
+  for (idx, &p) in parts.iter().enumerate() {
+    if p.is_empty() || p == "." || p == ".." {
+      return false;
+    }
+    if p.starts_with('.') {
+      if idx == last {
+        return false;
+      }
+      if !matches!(
+        p,
+        ".bob_attachments" | ".local" | ".artifacts" | ".preview" | ".previews" | ".review" | ".reviews"
+      ) {
+        return false;
+      }
+    }
+  }
+  if parts.len() >= 2
+    && parts[0] == ".local"
+    && matches!(parts[1], "share" | "state" | "bin" | "lib" | "etc")
+  {
+    return false;
+  }
+  true
+}
+
 fn preview_extension(path:&str)->Result<String,&'static str>{
-  if path.is_empty() || path.len()>512 || path.contains(['\\',':','%','?','#']) || path.starts_with('/') || path.split('/').any(|p|p.is_empty()||p=="."||p==".."||p.starts_with('.')) {return Err("DSH_FILE_PATH_REJECTED");}
+  if path.is_empty() || path.len()>512 || path.contains(['\\',':','%','?','#']) || path.starts_with('/') {return Err("DSH_FILE_PATH_REJECTED");}
+  let parts: Vec<&str> = path.split('/').collect();
+  if !is_safe_preview_relative_parts(&parts) {return Err("DSH_FILE_PATH_REJECTED");}
   let ext=path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
   if !["png","jpg","jpeg","webp","md","txt","json","yaml","yml","gd","tscn","js","css","html","pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"].contains(&ext.as_str()){return Err("DSH_FILE_TYPE_UNSUPPORTED");}
   Ok(ext)
@@ -881,9 +913,15 @@ fn preview_extension(path:&str)->Result<String,&'static str>{
 
 #[cfg(test)] mod preview_tests {
  use super::*;
- #[test] fn allowed_preview_paths(){assert_eq!(preview_extension("snapshots/view.png").unwrap(),"png");assert_eq!(preview_extension("docs/progress.md").unwrap(),"md");}
+ #[test] fn allowed_preview_paths(){
+  assert_eq!(preview_extension("snapshots/view.png").unwrap(),"png");
+  assert_eq!(preview_extension("docs/progress.md").unwrap(),"md");
+  assert_eq!(preview_extension(".local/review3/street.png").unwrap(),"png");
+  assert_eq!(preview_extension(".local/portable/Urban-Commons-V06.html").unwrap(),"html");
+  assert_eq!(preview_extension(".bob_attachments/shot.png").unwrap(),"png");
+ }
  #[test] fn document_preview_paths(){for ext in ["pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"] {assert_eq!(preview_extension(&format!("docs/report.{ext}")).unwrap(),ext);}}
- #[test] fn reject_unsafe_preview_paths(){for p in ["../secret.md","/etc/config.txt","a/../../b.md",".env","a/.secret.txt","C:/secret.txt","a%2fb.md","https://host/a.png","private.key", "a//b.md"] {assert!(preview_extension(p).is_err(),"{p}");}}
+ #[test] fn reject_unsafe_preview_paths(){for p in ["../secret.md","/etc/config.txt","a/../../b.md",".env","a/.secret.txt",".git/config.txt",".ssh/id.txt",".local/share/bob/hub.json",".local/state/x.json",".local/.env.json","C:/secret.txt","a%2fb.md","https://host/a.png","private.key", "a//b.md"] {assert!(preview_extension(p).is_err(),"{p}");}}
 }
 
 #[cfg(test)] mod paging_tests {

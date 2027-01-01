@@ -1584,6 +1584,34 @@ def _compress_html_preview(data, target_bytes=MAX_HTML_TARGET_BYTES, max_bytes=M
     raise ValueError('DSH_FILE_TOO_LARGE')
 
 
+_SAFE_PREVIEW_DOT_DIRS = frozenset({
+    '.bob_attachments',
+    '.local',
+    '.artifacts',
+    '.preview',
+    '.previews',
+    '.review',
+    '.reviews',
+})
+_BLOCKED_LOCAL_SUBDIRS = frozenset({'share', 'state', 'bin', 'lib', 'etc'})
+
+
+def _is_safe_preview_relative(relative):
+    parts = relative.parts
+    if not parts:
+        return False
+    last_idx = len(parts) - 1
+    for idx, part in enumerate(parts):
+        if not part or part in ('.', '..'):
+            return False
+        if part.startswith('.'):
+            if idx == last_idx or part not in _SAFE_PREVIEW_DOT_DIRS:
+                return False
+    if len(parts) >= 2 and parts[0] == '.local' and parts[1] in _BLOCKED_LOCAL_SUBDIRS:
+        return False
+    return True
+
+
 def _html_resource_bundle(root,relative,source,budget):
     from html.parser import HTMLParser
     from urllib.parse import urlsplit
@@ -1611,7 +1639,7 @@ def _html_resource_bundle(root,relative,source,budget):
             path=Path(parts.path)
             if path.is_absolute() or not path.parts:raise ValueError('DSH_FILE_PATH_REJECTED')
             child=Path(posixpath.normpath((relative.parent/path).as_posix()))
-            if child.is_absolute() or any(p.startswith('.') for p in child.parts):raise ValueError('DSH_FILE_PATH_REJECTED')
+            if child.is_absolute() or not _is_safe_preview_relative(child):raise ValueError('DSH_FILE_PATH_REJECTED')
             ext=child.suffix.lower();mime={'.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.css':'text/css','.js':'text/javascript'}.get(ext)
             if not mime:raise ValueError('DSH_FILE_TYPE_UNSUPPORTED')
             raw=_read_artifact_bytes(root,child,16*1024*1024 if mime.startswith('image/') else 256*1024)
@@ -1775,7 +1803,7 @@ def preview_native_file(cfg):
             except ValueError:raise ValueError('DSH_FILE_OUTSIDE_WORKSPACE')
     else:
         relative=candidate
-    if not relative.parts or any(p in ('.','..') or (p.startswith('.') and p != '.bob_attachments') for p in relative.parts):
+    if not _is_safe_preview_relative(relative):
         raise ValueError('DSH_FILE_PATH_REJECTED')
     ext=relative.suffix.lower().lstrip('.')
     if ext not in (

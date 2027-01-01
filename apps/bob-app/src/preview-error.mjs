@@ -8,6 +8,8 @@ export function previewErrorKey(code) {
     DSH_FILE_TOO_LARGE: 'filePreviewTooLarge',
     DSH_FILE_OUTSIDE_WORKSPACE: 'filePreviewOutsideWorkspace',
     DSH_FILE_NOT_REFERENCED: 'filePreviewNotReferenced',
+    DSH_FILE_PATH_REJECTED: 'filePreviewPathRejected',
+    DSH_SESSION_NOT_FOUND: 'filePreviewSessionNotFound',
   })[code] || 'filePreviewFailed';
 }
 
