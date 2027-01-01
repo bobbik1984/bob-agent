@@ -41,6 +41,7 @@ def load_config() -> dict:
 
 def call_hub_rpc(cfg: dict, cmd: str, payload: dict, timeout: int = 380) -> dict:
     hub_ssh = os.environ.get("BOB_HUB_SSH") or cfg.get("hub_ssh") or ""
+    hub_ssh_via = os.environ.get("BOB_HUB_SSH_VIA") or cfg.get("hub_ssh_via") or ""
     hub_url = os.environ.get("BOB_HUB_URL") or cfg.get("hub_url") or ""
     hub_local_port = int(cfg.get("hub_local_port") or 53020)
     hub_auth = os.environ.get("BOB_HUB_AUTH") or cfg.get("hub_auth") or ""
@@ -61,16 +62,19 @@ def call_hub_rpc(cfg: dict, cmd: str, payload: dict, timeout: int = 380) -> dict
             "    sys.exit(1)\n"
         )
         b64 = base64.b64encode(inner.encode("utf-8")).decode("ascii")
+        remote_py = f"python3 -X utf8 -c \"import base64; exec(base64.b64decode('{b64}').decode())\""
+        if hub_ssh_via:
+            ssh_cmd = [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", hub_ssh_via,
+                f"ssh -o BatchMode=yes -o ConnectTimeout=15 {hub_ssh} '{remote_py}'",
+            ]
+        else:
+            ssh_cmd = [
+                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", hub_ssh,
+                remote_py,
+            ]
         proc = subprocess.run(
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=15",
-                hub_ssh,
-                f"python3 -X utf8 -c \"import base64; exec(base64.b64decode('{b64}').decode())\"",
-            ],
+            ssh_cmd,
             input=json.dumps(payload).encode("utf-8"),
             capture_output=True,
             timeout=timeout + 20,
