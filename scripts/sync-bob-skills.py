@@ -255,55 +255,45 @@ def sync_windows_ssh(node: dict, skill_bytes: bytes, cli_bytes: bytes, apply: bo
         "cmd_b64": base64.b64encode(WINDOWS_CMD_LAUNCHER).decode("ascii"),
     }).encode("utf-8")
 
-    ps_script = r"""
-$ErrorActionPreference = 'Stop'
-$raw = [Console]::In.ReadToEnd()
-$req = $raw | ConvertFrom-Json
-$skill = [Convert]::FromBase64String($req.skill_b64)
-$cli = [Convert]::FromBase64String($req.cli_b64)
-$cmdBytes = [Convert]::FromBase64String($req.cmd_b64)
-$homeDir = $env:USERPROFILE
-$binDir = Join-Path $homeDir '.local\bin'
-$cliPath = Join-Path $binDir 'bob-offload.py'
-$cmdPath = Join-Path $binDir 'bob-offload.cmd'
-$targets = @((Join-Path $homeDir '.codex\skills\bob-offload\SKILL.md'))
-$gemDir = Join-Path $homeDir '.gemini\config\skills'
-if (Test-Path -LiteralPath $gemDir -PathType Container) {
-  $targets += (Join-Path $gemDir 'bob-offload\SKILL.md')
-}
-function Write-Atomic([string]$path, [byte[]]$bytes) {
-  $dir = Split-Path -Parent $path
-  New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  $tmp = "$path.$PID.$([Guid]::NewGuid().ToString('N').Substring(0,8)).tmp"
-  [System.IO.File]::WriteAllBytes($tmp, $bytes)
-  Move-Item -LiteralPath $tmp -Destination $path -Force
-}
-if ($req.apply) {
-  Write-Atomic $cliPath $cli
-  Write-Atomic $cmdPath $cmdBytes
-  foreach ($t in $targets) { Write-Atomic $t $skill }
-}
-function Get-Sha12([string]$path) {
-  if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return 'MISSING' }
-  $b = [System.IO.File]::ReadAllBytes($path)
-  $s = [System.Text.Encoding]::UTF8.GetString($b).Replace("`r`n", "`n")
-  $norm = [System.Text.Encoding]::UTF8.GetBytes($s)
-  $sha = [System.Security.Cryptography.SHA256]::Create()
-  try {
-    $hash = $sha.ComputeHash($norm)
-    return ([BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant()).Substring(0, 12)
-  } finally { $sha.Dispose() }
-}
-$skillMap = @{}
-foreach ($t in $targets) { $skillMap[$t] = Get-Sha12 $t }
-@{
-  cli_hash = Get-Sha12 $cliPath
-  launcher_hash = Get-Sha12 $cmdPath
-  skill_hashes = $skillMap
-} | ConvertTo-Json -Depth 4 -Compress
+    win_py = r"""
+import base64, hashlib, json, os, pathlib, secrets, sys
+req = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+skill = base64.b64decode(req["skill_b64"])
+cli = base64.b64decode(req["cli_b64"])
+cmd_bytes = base64.b64decode(req["cmd_b64"])
+home = pathlib.Path(os.environ.get("USERPROFILE") or str(pathlib.Path.home()))
+bin_dir = home / ".local" / "bin"
+cli_path = bin_dir / "bob-offload.py"
+cmd_path = bin_dir / "bob-offload.cmd"
+targets = [home / ".codex" / "skills" / "bob-offload" / "SKILL.md"]
+gem = home / ".gemini" / "config" / "skills"
+if gem.is_dir():
+    targets.append(gem / "bob-offload" / "SKILL.md")
+def write_atomic(p, data):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, p)
+if req["apply"]:
+    write_atomic(cli_path, cli)
+    write_atomic(cmd_path, cmd_bytes)
+    for t in targets:
+        write_atomic(t, skill)
+def h(p):
+    if not p.is_file():
+        return "MISSING"
+    return hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()[:12]
+print(json.dumps({
+    "cli_hash": h(cli_path),
+    "launcher_hash": h(cmd_path),
+    "skill_hashes": {str(t): h(t) for t in targets},
+}))
 """
-    enc = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
-    cmd = [*ssh_cmd, "powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc]
+    b64_py = base64.b64encode(win_py.encode("utf-8")).decode("ascii")
+    cmd = [*ssh_cmd, f'python -X utf8 -c "import base64; exec(base64.b64decode(\'{b64_py}\').decode())"']
 
     try:
         proc = subprocess.run(cmd, input=payload, capture_output=True, timeout=45)
