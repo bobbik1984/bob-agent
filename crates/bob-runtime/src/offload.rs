@@ -1569,6 +1569,13 @@ def probe_and_enable_cycles_gpu():
         prefs = bpy.context.preferences
         addon = prefs.addons.get("cycles")
         if addon is None:
+            try:
+                import addon_utils
+                addon_utils.enable("cycles")
+                addon = prefs.addons.get("cycles")
+            except Exception as exc:
+                gpu_init_errors.append(f"cycles_enable: {exc}")
+        if addon is None:
             gpu_init_errors.append("cycles addon unavailable")
             return
         cpref = addon.preferences
@@ -1591,6 +1598,12 @@ def probe_and_enable_cycles_gpu():
 
 def resolve_valid_engine(scene, requested):
     valid = [e.identifier for e in scene.render.bl_rna.properties["engine"].enum_items]
+    for cls in bpy.types.RenderEngine.__subclasses__():
+        bl_id = getattr(cls, "bl_idname", None)
+        if bl_id and bl_id not in valid:
+            valid.append(bl_id)
+    if bpy.context.preferences.addons.get("cycles") is not None and "CYCLES" not in valid:
+        valid.append("CYCLES")
     req = (requested or "").strip().upper()
     if not req:
         return None
