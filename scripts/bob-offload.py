@@ -62,13 +62,14 @@ def call_hub_rpc(cfg: dict, cmd: str, payload: dict, timeout: int = 380) -> dict
             "    sys.exit(1)\n"
         )
         b64 = base64.b64encode(inner.encode("utf-8")).decode("ascii")
-        remote_py = f"python3 -X utf8 -c \"import base64; exec(base64.b64decode('{b64}').decode())\""
         if hub_ssh_via:
+            inner_quoted = f'python3 -X utf8 -c "import base64; exec(base64.b64decode(\\"{b64}\\").decode())"'
             ssh_cmd = [
                 "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", hub_ssh_via,
-                f"ssh -o BatchMode=yes -o ConnectTimeout=15 {hub_ssh} '{remote_py}'",
+                f"ssh -o BatchMode=yes -o ConnectTimeout=15 {hub_ssh} '{inner_quoted}'",
             ]
         else:
+            remote_py = f"python3 -X utf8 -c \"import base64; exec(base64.b64decode('{b64}').decode())\""
             ssh_cmd = [
                 "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", hub_ssh,
                 remote_py,
