@@ -81,6 +81,9 @@ fn classify_artifact_kind(target: &str) -> Option<&'static str> {
     {
         return Some("image");
     }
+    if clean.ends_with(".mp4") || clean.ends_with(".webm") || clean.ends_with(".mov") {
+        return Some("video");
+    }
     if clean.ends_with(".apk") {
         return Some("apk");
     }
@@ -185,21 +188,34 @@ pub fn extract_child_artifacts(
 }
 
 /// Probes local NVIDIA GPUs via `nvidia-smi` once per process (zero overhead when absent).
+/// On Windows, also checks standard NVIDIA driver install paths when SSH/service PATH omits them.
 pub fn probe_local_gpus() -> &'static [GpuDeviceInfo] {
     static LOCAL_GPUS: OnceLock<Vec<GpuDeviceInfo>> = OnceLock::new();
     LOCAL_GPUS.get_or_init(|| {
-        let Ok(out) = Command::new("nvidia-smi")
-            .args([
-                "--query-gpu=name,memory.total",
-                "--format=csv,noheader,nounits",
-            ])
-            .output()
-        else {
+        let mut candidates: Vec<&str> = vec!["nvidia-smi"];
+        #[cfg(windows)]
+        {
+            candidates.push(r"C:\Windows\System32\nvidia-smi.exe");
+            candidates.push(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe");
+        }
+        let mut out_opt = None;
+        for bin in candidates {
+            if let Ok(out) = Command::new(bin)
+                .args([
+                    "--query-gpu=name,memory.total",
+                    "--format=csv,noheader,nounits",
+                ])
+                .output()
+            {
+                if out.status.success() {
+                    out_opt = Some(out);
+                    break;
+                }
+            }
+        }
+        let Some(out) = out_opt else {
             return Vec::new();
         };
-        if !out.status.success() {
-            return Vec::new();
-        }
         let stdout = String::from_utf8_lossy(&out.stdout);
         stdout
             .lines()

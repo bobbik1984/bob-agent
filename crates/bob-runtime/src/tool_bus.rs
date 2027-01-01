@@ -962,6 +962,83 @@ impl BobToolBus {
             },
         );
 
+        self.specs.insert(
+            "cluster_compute_status".to_string(),
+            ToolSpec {
+                name: "cluster_compute_status".to_string(),
+                description: "Probes real-time online status, GPUs, free RAM/disk, browser/ffmpeg/colab capabilities across all paired Bob nodes and returns deterministic compute routing recommendations."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {}
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
+        self.specs.insert(
+            "project_workspace_status".to_string(),
+            ToolSpec {
+                name: "project_workspace_status".to_string(),
+                description: "Safely reads a project's live git branch, HEAD commit, dirty file count, recent commits, and CURRENT_STAGE.md / todo.md excerpts on a local or paired node before dispatching work."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "connection_id": { "type": "string", "description": "Target node ID (e.g. 'vps3', 'x1t', 'bobbik-pc', or 'local')" },
+                        "workspace": { "type": "string", "description": "Exact authorized workspace path on the target node" },
+                        "slug": { "type": "string", "description": "Optional project folder slug under ~/code or ~/work when exact path is omitted" }
+                    },
+                    "required": ["connection_id"]
+                }),
+                risk_level: ActionRiskLevel::ReadOnly,
+            },
+        );
+
+        self.specs.insert(
+            "offload_compute_job".to_string(),
+            ToolSpec {
+                name: "offload_compute_job".to_string(),
+                description: "Starts an asynchronous stateless compute offload job without full Git sync: either 'webgl_verify' (serves a read-only nonce-guarded preview from source_connection_id over Tailscale and runs hardware GPU FPS + screenshots + animation frames on target_connection_id such as bobbik-pc, with honest CPU fallback if offline) or 'colab_batch' (runs a <=100KB Python script on Google Colab GPU with per-session teardown via `stop -s` that never terminates unrelated sessions). Returns immediately with a running receipt and persists the final playable video/image result card on completion."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "job_type": { "type": "string", "enum": ["webgl_verify", "colab_batch"], "description": "Stateless offload runner type" },
+                        "conversation_id": { "type": "string", "description": "Optional conversation ID where the completed result card should be posted" },
+                        "source_connection_id": { "type": "string", "description": "Node hosting the static preview workspace for webgl_verify (e.g. 'vps3' or 'local')" },
+                        "source_workspace": { "type": "string", "description": "Authorized directory to serve read-only for webgl_verify" },
+                        "target_connection_id": { "type": "string", "description": "Target GPU executor node ('auto' picks best online GPU node, or explicit node id like 'bobbik-pc')" },
+                        "allow_fallback": { "type": "boolean", "description": "If target GPU node is offline, degrade honestly to CPU fallback with fps_valid=false (default true)" },
+                        "entry_path": { "type": "string", "description": "Entry HTML path relative to source_workspace (default 'index.html')" },
+                        "width": { "type": "integer", "description": "Viewport width (default 1280)" },
+                        "height": { "type": "integer", "description": "Viewport height (default 720)" },
+                        "views": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "hash_or_query": { "type": "string" },
+                                    "warmup_ms": { "type": "integer" },
+                                    "sample_ms": { "type": "integer" },
+                                    "capture_screenshot": { "type": "boolean" },
+                                    "capture_frames": { "type": "integer" }
+                                }
+                            },
+                            "description": "List of scene views/hashes to verify (aggregate capture_frames capped at 30)"
+                        },
+                        "gpu_tier": { "type": "string", "enum": ["T4", "L4", "A100", "G4", "H100", "CPU"], "description": "Colab GPU tier for colab_batch (default 'T4')" },
+                        "high_mem": { "type": "boolean", "description": "Request high-memory Colab runtime (default true)" },
+                        "script_content": { "type": "string", "description": "Python script <=100KB to run for colab_batch" },
+                        "output_paths": { "type": "array", "items": { "type": "string" }, "description": "Remote /content/... output file paths to download for colab_batch" }
+                    },
+                    "required": ["job_type"]
+                }),
+                risk_level: ActionRiskLevel::SideEffect,
+            },
+        );
+
         // 9. feature_create / feature_list / feature_rollback
         self.specs.insert(
             "feature_create".to_string(),
@@ -1438,7 +1515,10 @@ impl BobToolBus {
         // Check custom tools first
         if let Some((_, handler)) = self.custom_tools.get(tool_name) {
             let output = handler(args, app)?;
-            return Ok(ToolBusOutcome::Executed { output, card: None });
+            let card = output
+                .get("card")
+                .and_then(|c| serde_json::from_value::<StructuredCard>(c.clone()).ok());
+            return Ok(ToolBusOutcome::Executed { output, card });
         }
 
         match tool_name {
@@ -2564,6 +2644,40 @@ impl BobToolBus {
                     card: None,
                 })
             }
+            "cluster_compute_status" => {
+                let dir = self.data_dir.as_deref().unwrap_or_else(|| Path::new("."));
+                let local_res = crate::offload::probe_host_resources(dir);
+                let local_gpus = crate::orchestrator::probe_local_gpus();
+                let ssot = crate::orchestrator::discover_compute_nodes(dir);
+                Ok(ToolBusOutcome::Executed {
+                    output: json!({
+                        "local": {
+                            "gpus": local_gpus,
+                            "resources": local_res,
+                        },
+                        "ssot_compute_nodes": ssot,
+                    }),
+                    card: None,
+                })
+            }
+            "project_workspace_status" => {
+                let dir = self.data_dir.as_deref().unwrap_or_else(|| Path::new("."));
+                let conn_id = args
+                    .get("connection_id")
+                    .or_else(|| args.get("connectionId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("local");
+                if conn_id != "local" {
+                    return Err("PROJECT_STATUS_REMOTE_BRIDGE_REQUIRED".to_string());
+                }
+                let out = crate::offload::inspect_project_workspace_local(dir, args)
+                    .map_err(|e| format!("PROJECT_STATUS_FAILED: {e}"))?;
+                Ok(ToolBusOutcome::Executed {
+                    output: out,
+                    card: None,
+                })
+            }
+            "offload_compute_job" => Err("OFFLOAD_NODE_BRIDGE_REQUIRED".to_string()),
             "session_archive_list" => {
                 let dir = self.data_dir.as_deref().unwrap_or_else(|| Path::new("."));
                 let project = args.get("project").and_then(Value::as_str);
@@ -3094,6 +3208,7 @@ impl BobToolBus {
             "schedule_delete" => "Confirm Schedule Deletion".to_string(),
             "dispatch_to_node_session" => "Confirm Remote Node Task Dispatch".to_string(),
             "node_bootstrap_workspace" => "Confirm Project Workspace Bootstrap".to_string(),
+            "offload_compute_job" => "Confirm Stateless GPU / Compute Offload".to_string(),
             "mcp_add" => "Confirm External Remote MCP Server Addition".to_string(),
             "soul_update" => "Confirm SOUL Persona Evolution".to_string(),
             "host_write_file" => "Confirm Host File Write".to_string(),
@@ -3137,6 +3252,15 @@ impl BobToolBus {
                 } else {
                     format!("Requesting authorization to create and authorize workspace '{}' on node '{}'", slug, conn)
                 }
+            }
+            "offload_compute_job" => {
+                let jt = args.get("job_type").and_then(Value::as_str).unwrap_or("webgl_verify");
+                let src = args.get("source_connection_id").and_then(Value::as_str).unwrap_or("local");
+                let tgt = args.get("target_connection_id").and_then(Value::as_str).unwrap_or("auto");
+                format!(
+                    "Requesting authorization to run stateless '{}' offload (source '{}', target '{}')",
+                    jt, src, tgt
+                )
             }
             "mcp_add" => {
                 let name = args.get("name").and_then(Value::as_str).unwrap_or("unknown");

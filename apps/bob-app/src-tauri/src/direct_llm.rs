@@ -4991,7 +4991,11 @@ pub(crate) fn is_remote_home_command_allowed(command: &str) -> bool {
             | "app_custom_model_delete"
             | "app_link_triage"
             | "app_plugins_list"
+            | "app_cluster_compute_status"
+            | "app_node_project_status"
     ) || cmd.starts_with("app_assistant_")
+        || cmd.starts_with("app_orchestration_")
+        || cmd.starts_with("app_offload_")
         || cmd.starts_with("app_jarvis_")
         || cmd.starts_with("app_schedule_")
         || cmd.starts_with("app_note_")

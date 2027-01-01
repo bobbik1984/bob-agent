@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const props = defineProps({
@@ -35,7 +35,7 @@ const status = computed(() => props.card?.status || 'pending');
 const isPending = computed(() => !props.card?.status || props.card?.status === 'pending');
 
 const orchestrationMeta = computed(() => {
-  if (kind.value !== 'orchestration_review') return null;
+  if (kind.value !== 'orchestration_review' && kind.value !== 'offload_result') return null;
   const raw = props.card?.technicalDetail ?? props.card?.technical_detail;
   if (!raw) return null;
   if (typeof raw === 'object') return raw;
@@ -64,22 +64,66 @@ watch(
 
 const artifactThumbs = reactive({});
 const artifactLoading = reactive({});
+const artifactFailed = reactive({});
+let isDisposed = false;
+let previewGeneration = 0;
+
+function revokeAllArtifactBlobUrls() {
+  if (typeof URL?.revokeObjectURL === 'function') {
+    for (const val of Object.values(artifactThumbs)) {
+      if (typeof val === 'string' && val.startsWith('blob:')) {
+        URL.revokeObjectURL(val);
+      }
+    }
+  }
+  for (const k of Object.keys(artifactThumbs)) delete artifactThumbs[k];
+  for (const k of Object.keys(artifactLoading)) delete artifactLoading[k];
+  for (const k of Object.keys(artifactFailed)) delete artifactFailed[k];
+}
+
+watch(
+  () => props.card?.id,
+  () => {
+    previewGeneration += 1;
+    revokeAllArtifactBlobUrls();
+  },
+);
+
+onBeforeUnmount(() => {
+  isDisposed = true;
+  previewGeneration += 1;
+  revokeAllArtifactBlobUrls();
+});
 
 async function loadArtifactThumbnail(artifact) {
   const key = artifact?.path_or_url;
   if (!key || artifactThumbs[key] || artifactLoading[key] || typeof props.previewArtifact !== 'function') {
     return;
   }
+  const gen = previewGeneration;
   artifactLoading[key] = true;
+  artifactFailed[key] = false;
   try {
     const res = await props.previewArtifact(artifact);
+    if (isDisposed || gen !== previewGeneration) {
+      if (typeof res === 'string' && res.startsWith('blob:') && typeof URL?.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(res);
+      }
+      return;
+    }
     if (res && typeof res === 'string') {
       artifactThumbs[key] = res;
+    } else {
+      artifactFailed[key] = true;
     }
   } catch {
-    // non-fatal
+    if (!isDisposed && gen === previewGeneration) {
+      artifactFailed[key] = true;
+    }
   } finally {
-    artifactLoading[key] = false;
+    if (!isDisposed && gen === previewGeneration) {
+      artifactLoading[key] = false;
+    }
   }
 }
 
@@ -521,12 +565,14 @@ const visibleFields = computed(() => {
       </button>
     </footer>
 
-    <!-- Child Node Deliverables (BOB-D-018) -->
+    <!-- Child Node & Offload Deliverables (BOB-D-018) -->
     <div
-      v-if="kind === 'orchestration_review' && orchestrationArtifacts.length > 0"
+      v-if="(kind === 'orchestration_review' || kind === 'offload_result') && orchestrationArtifacts.length > 0"
       class="orch-artifacts"
     >
-      <span class="orch-section-label">{{ t('cardOrchArtifactsTitle') }}</span>
+      <span class="orch-section-label">
+        {{ kind === 'offload_result' ? t('cardOffloadArtifactsTitle') : t('cardOrchArtifactsTitle') }}
+      </span>
       <div class="orch-artifact-list">
         <template v-for="(art, idx) in orchestrationArtifacts" :key="art.path_or_url || idx">
           <a
@@ -554,6 +600,28 @@ const visibleFields = computed(() => {
               @click="loadArtifactThumbnail(art)"
             >
               <span class="orch-artifact-kind">{{ t('cardOrchLoadPreview') }}</span>
+              <span class="orch-artifact-label">{{ art.label }}</span>
+            </button>
+          </div>
+          <div v-else-if="art.kind === 'video'" class="orch-artifact-video-item">
+            <video
+              v-if="artifactThumbs[art.path_or_url]"
+              :src="artifactThumbs[art.path_or_url]"
+              class="orch-artifact-video"
+              controls
+              playsinline
+              preload="metadata"
+            />
+            <button
+              v-else
+              type="button"
+              class="orch-artifact-chip"
+              :disabled="Boolean(artifactLoading[art.path_or_url])"
+              @click="loadArtifactThumbnail(art)"
+            >
+              <span class="orch-artifact-kind">
+                {{ artifactFailed[art.path_or_url] ? t('cardOrchPreviewUnavailable') : t('cardOrchLoadVideo') }}
+              </span>
               <span class="orch-artifact-label">{{ art.label }}</span>
             </button>
           </div>
@@ -1137,6 +1205,19 @@ const visibleFields = computed(() => {
   max-height: 14rem;
   border-radius: var(--radius-btn);
   object-fit: contain;
+}
+
+.orch-artifact-video-item {
+  width: 100%;
+}
+
+.orch-artifact-video {
+  display: block;
+  width: 100%;
+  max-height: 18rem;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--line);
+  background: var(--bg-tertiary);
 }
 
 .orch-followup-input {

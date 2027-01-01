@@ -602,7 +602,40 @@ export function useJarvisHome(ctx = {}) {
   }
 
   async function previewOrchestrationArtifact(artifact) {
-    if (!artifact?.path_or_url || !artifact?.connection_id || !artifact?.session_id) return null;
+    if (!artifact?.path_or_url) return null;
+    // 1. Platform offload media artifacts (/api/offload/media/<run_id>/<filename>)
+    const offloadMatch = String(artifact.path_or_url).match(
+      /^\/api\/offload\/media\/([^/?#]+)\/([^/?#]+)$/,
+    );
+    const offloadRunId = artifact.offload_run_id || (offloadMatch ? decodeURIComponent(offloadMatch[1]) : null);
+    const offloadFile = artifact.filename || (offloadMatch ? decodeURIComponent(offloadMatch[2]) : null);
+    if (offloadRunId && offloadFile && typeof ctx.kernelBridge?.offloadMedia === 'function') {
+      const res = await ctx.kernelBridge
+        .offloadMedia({ runId: offloadRunId, filename: offloadFile })
+        .catch(() => null);
+      if (!res) return null;
+      if (typeof res.base64 === 'string' && res.base64.length > 0) {
+        const mime = res.mime || artifact.mime || 'application/octet-stream';
+        if (mime.startsWith('video/') && typeof atob === 'function' && typeof Blob === 'function' && typeof URL?.createObjectURL === 'function') {
+          try {
+            const bin = atob(res.base64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+            return URL.createObjectURL(new Blob([bytes], { type: mime }));
+          } catch {
+            // fall through to dataUrl
+          }
+        }
+        return `data:${mime};base64,${res.base64}`;
+      }
+      if (typeof res.dataUrl === 'string' && (res.dataUrl.startsWith('data:image/') || res.dataUrl.startsWith('data:video/'))) {
+        return res.dataUrl;
+      }
+      return null;
+    }
+
+    // 2. Child coding session workspace files via dshPreview
+    if (!artifact?.connection_id || !artifact?.session_id) return null;
     if (typeof ctx.kernelBridge?.dshPreview !== 'function') return null;
     const res = await ctx.kernelBridge
       .dshPreview({
@@ -612,7 +645,10 @@ export function useJarvisHome(ctx = {}) {
       })
       .catch(() => null);
     if (!res) return null;
-    if (typeof res.dataUrl === 'string' && res.dataUrl.startsWith('data:image/')) {
+    if (
+      typeof res.dataUrl === 'string' &&
+      (res.dataUrl.startsWith('data:image/') || res.dataUrl.startsWith('data:video/'))
+    ) {
       return res.dataUrl;
     }
     if (typeof res.base64 === 'string' && res.base64.length > 0) {
@@ -645,6 +681,9 @@ export function useJarvisHome(ctx = {}) {
         updateCardStatus(cardId, 'failed', errMsg);
       } else {
         updateCardStatus(cardId, 'approved');
+        if (Array.isArray(res?.cards) && res.cards.length > 0 && typeof ctx.appendAssistantCards === 'function') {
+          ctx.appendAssistantCards(res.cards, sessionId);
+        }
         if (res?.async) {
           ensureWorkerPolling(sessionId);
         }

@@ -52,10 +52,14 @@ const REMOTE_HOME_EXACT = new Set([
   'app_custom_model_delete',
   'app_link_triage',
   'app_plugins_list',
+  'app_cluster_compute_status',
+  'app_node_project_status',
 ]);
 
 const REMOTE_HOME_PREFIXES = [
   'app_assistant_',
+  'app_orchestration_',
+  'app_offload_',
   'app_jarvis_',
   'app_schedule_',
   'app_note_',

@@ -472,6 +472,18 @@ export function createKernelBridge(invoke, isAvailable) {
         parentDir: parentDir ?? null,
         title: title ?? null,
       }),
+    clusterComputeStatus: () => call('app_cluster_compute_status', {}),
+    nodeProjectStatus: ({ connectionId = 'local', workspace = null, slug = null }) =>
+      call('app_node_project_status', {
+        connectionId,
+        workspace: workspace ?? null,
+        slug: slug ?? null,
+      }),
+    offloadRun: payload => call('app_offload_run', payload || {}),
+    offloadList: (limit = 20) => call('app_offload_list', { limit }),
+    offloadGet: runId => call('app_offload_get', { runId }),
+    offloadMedia: ({ runId, filename }) =>
+      call('app_offload_media', { runId, filename }),
     featuresList: () => call('app_features_list', {}),
     featureKeep: name => call('app_feature_keep', { name }),
     featureRollback: (name, targetVersion = null) =>

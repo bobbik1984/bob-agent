@@ -24,6 +24,7 @@ pub mod push_channels;
 pub mod browser_ws;
 pub mod gdrive_relay;
 pub mod oauth_mcp;
+pub mod offload;
 pub mod orchestration;
 pub mod link_triage;
 pub mod html_review_guard;
@@ -3343,8 +3344,27 @@ pub fn handle_client_v1_http(
     (404, json!({ "code": "CLIENT_ROUTE_NOT_FOUND" }))
 }
 
+fn is_offload_or_status_cmd(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "app_cluster_compute_status"
+            | "app_node_project_status"
+            | "app_node_offload_preview_start"
+            | "app_node_offload_preview_stop"
+            | "app_node_offload_webgl_worker"
+            | "app_offload_run"
+            | "app_offload_list"
+            | "app_offload_get"
+            | "app_offload_media"
+    )
+}
+
 fn execute_unlocked_harness_rpc(data_dir:&Path,command:&str,args:&Value)->Result<Value,&'static str>{
- let mut value=execute_unlocked_harness_rpc_inner(data_dir,command,args)?;
+ execute_unlocked_harness_rpc_scoped(data_dir, command, args, true)
+}
+
+fn execute_unlocked_harness_rpc_scoped(data_dir:&Path,command:&str,args:&Value,allow_remote_hop:bool)->Result<Value,&'static str>{
+ let mut value=execute_unlocked_harness_rpc_inner(data_dir,command,args,allow_remote_hop)?;
  let connection=args["connectionId"].as_str().unwrap_or("local");
  if command=="app_dsh_page" {
   value["execution_enabled"]=json!(bob_runtime::tool_policy::enabled(data_dir,connection,bob_runtime::tool_policy::session_tool(args["sessionId"].as_str().unwrap_or(""))));
@@ -3381,6 +3401,7 @@ fn execute_unlocked_harness_rpc_inner(
     data_dir: &Path,
     command: &str,
     args: &Value,
+    allow_remote_hop: bool,
 ) -> Result<Value, &'static str> {
     bob_runtime::tool_policy::check_rpc(data_dir,command,args)?;
     if command=="app_dsh_tool_policy_apply" {
@@ -3439,8 +3460,18 @@ fn execute_unlocked_harness_rpc_inner(
             }
         }
     }
-    if command.starts_with("app_dsh_") || matches!(command, "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_node_bootstrap_workspace") {
-        let connection = args["connectionId"].as_str().ok_or("DSH_CONNECTION_REQUIRED")?;
+    if command.starts_with("app_dsh_") || matches!(command, "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_node_bootstrap_workspace" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker") {
+        let connection = if matches!(command, "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker") {
+            args.get("connectionId")
+                .or_else(|| args.get("connection_id"))
+                .and_then(Value::as_str)
+                .unwrap_or("local")
+        } else {
+            args["connectionId"].as_str().ok_or("DSH_CONNECTION_REQUIRED")?
+        };
+        if !allow_remote_hop && connection != "local" {
+            return Err("NODE_SCOPE_DENIED");
+        }
         let runtime = ModelHubRuntime::with_file_vault(data_dir.to_path_buf())?;
         if let Some(result) = bob_runtime::node_pairing::route_paired_node_rpc(&runtime, connection, command, args)? {
             return Ok(result);
@@ -3458,6 +3489,64 @@ fn execute_unlocked_harness_rpc_inner(
             }
             bob_runtime::orchestrator::bootstrap_workspace_local(data_dir, args)
         }
+        "app_cluster_compute_status" => {
+            offload::execute_cluster_compute_status(data_dir).map_err(|_| "OFFLOAD_WORKER_EXEC_FAILED")
+        }
+        "app_node_project_status" => {
+            if args.get("connectionId").and_then(Value::as_str).unwrap_or("local") != "local" {
+                return Err("NODE_NOT_PAIRED_BOB_NODE");
+            }
+            bob_runtime::offload::inspect_project_workspace_local(data_dir, args)
+        }
+        "app_node_offload_preview_start" => {
+            if args.get("connectionId").and_then(Value::as_str).unwrap_or("local") != "local" {
+                return Err("NODE_NOT_PAIRED_BOB_NODE");
+            }
+            offload::rpc_preview_start(data_dir, args)
+        }
+        "app_node_offload_preview_stop" => {
+            if args.get("connectionId").and_then(Value::as_str).unwrap_or("local") != "local" {
+                return Err("NODE_NOT_PAIRED_BOB_NODE");
+            }
+            offload::rpc_preview_stop(args)
+        }
+        "app_node_offload_webgl_worker" => {
+            if args.get("connectionId").and_then(Value::as_str).unwrap_or("local") != "local" {
+                return Err("NODE_NOT_PAIRED_BOB_NODE");
+            }
+            offload::rpc_webgl_worker(args)
+        }
+        "app_offload_run" => {
+            if !allow_remote_hop {
+                return Err("NODE_SCOPE_DENIED");
+            }
+            offload::execute_offload_compute_job(data_dir, args).map_err(|e| {
+                match e.as_str() {
+                    "OFFLOAD_WORKSPACE_REQUIRED" => "OFFLOAD_WORKSPACE_REQUIRED",
+                    "OFFLOAD_JOB_TYPE_UNSUPPORTED" => "OFFLOAD_JOB_TYPE_UNSUPPORTED",
+                    "OFFLOAD_SCRIPT_REQUIRED" => "OFFLOAD_SCRIPT_REQUIRED",
+                    "OFFLOAD_SCRIPT_TOO_LARGE" => "OFFLOAD_SCRIPT_TOO_LARGE",
+                    "OFFLOAD_GPU_TIER_INVALID" => "OFFLOAD_GPU_TIER_INVALID",
+                    "OFFLOAD_NO_GPU_NODE_ONLINE" => "OFFLOAD_NO_GPU_NODE_ONLINE",
+                    "OFFLOAD_COLAB_CLI_UNAVAILABLE" => "OFFLOAD_COLAB_CLI_UNAVAILABLE",
+                    "OFFLOAD_COLAB_EXEC_FAILED" => "OFFLOAD_COLAB_EXEC_FAILED",
+                    "OFFLOAD_COLAB_CLEANUP_FAILED" => "OFFLOAD_COLAB_CLEANUP_FAILED",
+                    "OFFLOAD_TAILSCALE_UNAVAILABLE" => "OFFLOAD_TAILSCALE_UNAVAILABLE",
+                    "OFFLOAD_PREVIEW_LIMIT" => "OFFLOAD_PREVIEW_LIMIT",
+                    "OFFLOAD_BUSY" => "OFFLOAD_BUSY",
+                    "OFFLOAD_BROWSER_NOT_FOUND" => "OFFLOAD_BROWSER_NOT_FOUND",
+                    "OFFLOAD_PYTHON_UNAVAILABLE" => "OFFLOAD_PYTHON_UNAVAILABLE",
+                    "OFFLOAD_WORKER_TIMEOUT" => "OFFLOAD_WORKER_TIMEOUT",
+                    "HOST_DIR_NOT_FOUND" => "HOST_DIR_NOT_FOUND",
+                    "HOST_PATH_FORBIDDEN" => "HOST_PATH_FORBIDDEN",
+                    "HOST_WORKSPACE_DENIED" => "HOST_WORKSPACE_DENIED",
+                    _ => "OFFLOAD_WORKER_EXEC_FAILED",
+                }
+            })
+        }
+        "app_offload_list" => offload::rpc_offload_list(data_dir, args),
+        "app_offload_get" => offload::rpc_offload_get(data_dir, args),
+        "app_offload_media" => offload::rpc_offload_media(data_dir, args),
         "app_context_list" | "app_context_read" | "app_context_refresh" | "app_context_tasks" => {
             context_capsule::rpc(data_dir, command, args)
         }
@@ -4353,6 +4442,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         return;
     }
 
+    let mut allow_remote_hop = true;
     if node_access::enabled(&access_dir) {
         let mut node_path = path.strip_prefix("/api/node/v1/").map(str::to_owned);
         let mut parsed: Value = serde_json::from_str(&body_str).unwrap_or_else(|_|json!({}));
@@ -4372,10 +4462,10 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let scope=node_access::authorize(&access_dir,auth_header.as_deref(),now_millis());
             let allowed=match scope {
                 Ok(ref role) if role=="owner" => !path.starts_with("/api/client/v1/"),
-                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path.starts_with("/api/session-archive/media/") || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
+                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path.starts_with("/api/session-archive/media/") || path.starts_with("/api/offload/media/") || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
                     "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|"app_cancel"|
                     "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_catalog_sync_settings_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
-                    "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_node_bootstrap_workspace"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
+                    "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_node_bootstrap_workspace"|"app_cluster_compute_status"|"app_node_project_status"|"app_node_offload_preview_start"|"app_node_offload_preview_stop"|"app_node_offload_webgl_worker"|"app_offload_list"|"app_offload_get"|"app_offload_media"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
                     "app_harness_discover"|"app_harness_check_auth"|"app_harness_verify_capabilities"|
                     "app_jarvis_chat"|"app_jarvis_approve"|"app_jarvis_reject"|"app_jarvis_approvals_list"|"app_jarvis_budget_get"|"app_jarvis_budget_set"|"app_jarvis_worker_tasks"|"app_jarvis_worker_cancel"|"app_chief_orders_list"|"app_chief_order_complete"|"app_model_presets_list"|
                     "app_features_list"|"app_feature_keep"|"app_feature_rollback"|"app_feature_toggle"|"app_feature_call"|"app_feature_storage_save"|"app_feature_report_error"|
@@ -4398,8 +4488,21 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 Err(_) => false,
             };
             if !allowed {write_json_response(&mut stream,401,r#"{"error":"NODE_AUTH_REQUIRED"}"#);return;}
-            if scope.as_deref()==Ok("device") && path != "/api/ws/browser-takeover" && path != "/api/rpc/app_conversation_remote_title_set" && parsed.get("connectionId").and_then(Value::as_str).is_some_and(|cid| cid != "local") {
-                write_json_response(&mut stream,403,r#"{"error":"NODE_SCOPE_DENIED"}"#);return;
+            let norm_args = if parsed.as_object().is_some_and(|m| m.len() == 1 && m.contains_key("args")) {
+                parsed.get("args").unwrap_or(&parsed)
+            } else {
+                &parsed
+            };
+            if scope.as_deref() == Ok("device") {
+                allow_remote_hop = false;
+                let remote_target = norm_args
+                    .get("connectionId")
+                    .or_else(|| norm_args.get("connection_id"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|cid| cid != "local");
+                if path != "/api/ws/browser-takeover" && path != "/api/rpc/app_conversation_remote_title_set" && remote_target {
+                    write_json_response(&mut stream,403,r#"{"error":"NODE_SCOPE_DENIED"}"#);return;
+                }
             }
         }
     }
@@ -4490,6 +4593,24 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         }
         let conn_id = query_param(query, "connectionId");
         handle_session_archive_media_http(stream, &access_dir, filename, conn_id.as_deref());
+        return;
+    }
+
+    if let Some(rest) = path.strip_prefix("/api/offload/media/") {
+        if method != "GET" {
+            write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        // Fail-closed authentication when node_access is not configured
+        if !node_access::enabled(&access_dir) {
+            let guard = lock_node_state(&state);
+            if let Err((status, code)) = verify_bearer_token(&guard, auth_header.as_deref()) {
+                let body = json!({ "ok": false, "error": code }).to_string();
+                write_json_response(&mut stream, status, &body);
+                return;
+            }
+        }
+        offload::handle_offload_media_http(stream, &access_dir, rest);
         return;
     }
 
@@ -4721,9 +4842,10 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         };
         let mut guard = lock_node_state(&state);
         if !node_access::enabled(&access_dir)
-            && auth_header
-                .as_deref()
-                .is_some_and(|h| h.trim_start().to_ascii_lowercase().starts_with("bearer "))
+            && (is_offload_or_status_cmd(command.trim())
+                || auth_header
+                    .as_deref()
+                    .is_some_and(|h| h.trim_start().to_ascii_lowercase().starts_with("bearer ")))
         {
             if let Err((status, code)) = verify_bearer_token(&guard, auth_header.as_deref()) {
                 let body = json!({ "ok": false, "error": code }).to_string();
@@ -4898,7 +5020,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         }
         if matches!(
             command.trim(),
-            "app_dsh_tool_policy_apply" | "app_dsh_tool_policy_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_node_bootstrap_workspace" | "app_dsh_live" | "app_dsh_create" | "app_dsh_cancel" | "app_dsh_answer" | "app_dsh_permission_set" | "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_dsh_receipt"
+            "app_dsh_tool_policy_apply" | "app_dsh_tool_policy_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_node_bootstrap_workspace" | "app_cluster_compute_status" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_offload_run" | "app_offload_list" | "app_offload_get" | "app_offload_media" | "app_dsh_live" | "app_dsh_create" | "app_dsh_cancel" | "app_dsh_answer" | "app_dsh_permission_set" | "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_dsh_receipt"
                 | "app_dsh_page"
                 | "app_dsh_preview"
                 | "app_dsh_list"
@@ -4928,7 +5050,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let cmd = command.trim();
             let data_dir = guard.runtime.data_dir.clone();
             drop(guard);
-            let result = execute_unlocked_harness_rpc(&data_dir, cmd, &args);
+            let result = execute_unlocked_harness_rpc_scoped(&data_dir, cmd, &args, allow_remote_hop);
             let (status, value) = match result {
                 Ok(result) => (200, json!({"ok": true, "result": result})),
                 Err(e) => (400, json!({"ok": false, "error": e})),
@@ -6975,7 +7097,68 @@ mod tests {
         assert_eq!(st_hop, 403);
         assert_eq!(res_hop["error"], json!("NODE_SCOPE_DENIED"));
 
+        // P0-02: device token MUST NOT invoke owner-only app_offload_run
+        let (st_offload_dev, res_offload_dev) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_offload_run",
+            Some(&dev_token),
+            Some(&json!({ "job_type": "webgl_verify", "source_workspace": "/tmp" }).to_string()),
+        );
+        assert_eq!(st_offload_dev, 401);
+        assert_eq!(res_offload_dev["error"], json!("NODE_AUTH_REQUIRED"));
+
+        // P0-02: device token MUST NOT bypass single-hop via wrapped `args` or `connection_id`
+        let (st_wrap_hop, res_wrap_hop) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_node_project_status",
+            Some(&dev_token),
+            Some(&json!({ "args": { "connection_id": "other-node", "slug": "demo" } }).to_string()),
+        );
+        assert_eq!(st_wrap_hop, 403);
+        assert_eq!(res_wrap_hop["error"], json!("NODE_SCOPE_DENIED"));
+
+        // Owner token CAN read cluster compute status
+        let owner_tok = owner["access_token"].as_str().unwrap();
+        let (st_owner_cluster, res_owner_cluster) = http_request(
+            srv.local_addr,
+            "POST",
+            "/api/rpc/app_cluster_compute_status",
+            Some(owner_tok),
+            Some("{}"),
+        );
+        assert_eq!(st_owner_cluster, 200);
+        assert_eq!(res_owner_cluster["ok"], json!(true));
+
         srv.shutdown();
+
+        // P0-01: unconfigured node_access MUST fail-closed on new offload/status/media routes
+        let open_dir = tempfile::tempdir().unwrap();
+        let open_srv = spawn_node_server(BobNodeConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            data_dir: open_dir.path().to_path_buf(),
+            static_dir: None,
+            legacy_db_path: None,
+        })
+        .unwrap();
+        let (st_unauth_rpc, _) = http_request(
+            open_srv.local_addr,
+            "POST",
+            "/api/rpc/app_offload_run",
+            None,
+            Some(&json!({ "job_type": "webgl_verify" }).to_string()),
+        );
+        assert_eq!(st_unauth_rpc, 401);
+        let (st_unauth_media, _) = http_request(
+            open_srv.local_addr,
+            "GET",
+            "/api/offload/media/offload-1/shot.png",
+            None,
+            None,
+        );
+        assert_eq!(st_unauth_media, 401);
+        open_srv.shutdown();
     }
 }
 

@@ -1,0 +1,1789 @@
+//! Platform-Level Stateless Compute Offload & Cluster Readiness Core (`BOB-D-018 v2`).
+//!
+//! Provides:
+//! 1. `HostResourceSnapshot` & `probe_host_resources`: cached cross-platform hardware/tool
+//!    capability detection (60s TTL, zero per-request subprocess storms).
+//! 2. `ProjectWorkspaceStatus` & `inspect_project_workspace_local`: strict `WorkspaceGrantStore`
+//!    contained, hardened read-only git (`GIT_OPTIONAL_LOCKS=0`, ceiling dir, bounded timeout)
+//!    and canonical non-hidden doc excerpts.
+//! 3. Stateless offload contracts (`OffloadJobType`, `WebglViewSpec`, `OffloadArtifact`,
+//!    `OffloadManifest`), strict security validators (preview capability URL guard, path
+//!    containment, thin-script size cap), and `build_offload_review_card`.
+//! 4. Embedded zero-dependency Python 3 stdlib CDP WebGL verifier (`EMBEDDED_WEBGL_VERIFY_PY`)
+//!    with origin-locked `Fetch` interception, monotonic deadlines, bounded events/frames,
+//!    and honest hardware GPU verification.
+
+use crate::host_tools::WorkspaceGrantStore;
+use crate::orchestrator::probe_local_gpus;
+use crate::tool_bus::{ActionRiskLevel, CardField, StructuredCard};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use std::time::{Duration, Instant};
+
+pub const MAX_COLAB_SCRIPT_BYTES: usize = 100 * 1024;
+pub const MAX_OFFLOAD_VIEWS: usize = 8;
+pub const MAX_TOTAL_CAPTURE_FRAMES: u32 = 30;
+pub const DEFAULT_PREVIEW_TTL_SECS: u64 = 180;
+pub const MAX_PREVIEW_TTL_SECS: u64 = 300;
+pub const MAX_OFFLOAD_MEDIA_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_DOC_EXCERPT_FILE_BYTES: u64 = 256 * 1024;
+pub const VALID_COLAB_GPU_TIERS: [&str; 6] = ["CPU", "T4", "L4", "A100", "G4", "H100"];
+
+static OFFLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn offload_lock_for(data_dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        guard
+            .entry(data_dir.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 1. Cross-Platform Host Resource & Capability Probing (60s TTL Cache)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HostResourceSnapshot {
+    pub os: String,
+    pub arch: String,
+    pub cpu_cores: usize,
+    pub mem_total_mb: Option<u64>,
+    pub mem_available_mb: Option<u64>,
+    pub disk_free_gb: Option<f64>,
+    pub has_node: bool,
+    pub has_python: bool,
+    pub has_ffmpeg: bool,
+    pub has_browser: bool,
+    pub has_colab_cli: bool,
+    pub has_gpu: bool,
+}
+
+fn command_exists(candidates: &[&str], arg: &str) -> bool {
+    for bin in candidates {
+        if let Ok(out) = Command::new(bin).arg(arg).output() {
+            if out.status.success() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn find_browser_binary() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let win_paths = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ];
+        for p in win_paths {
+            if Path::new(p).is_file() {
+                return Some(p.to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let unix_paths = [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+            "/usr/bin/microsoft-edge",
+        ];
+        for p in unix_paths {
+            if Path::new(p).is_file() {
+                return Some(p.to_string());
+            }
+        }
+        for bin in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"] {
+            if let Ok(out) = Command::new("which").arg(bin).output() {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+pub fn find_colab_cli_path() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("BOB_COLAB_CLI_PATH") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        let candidate = PathBuf::from(home.trim()).join(".local/bin/colab-adc");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(out) = Command::new("which").arg("colab-adc").output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(s));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn probe_memory_mb() -> (Option<u64>, Option<u64>) {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(raw) = std::fs::read_to_string("/proc/meminfo") else {
+            return (None, None);
+        };
+        let mut total_kb: Option<u64> = None;
+        let mut avail_kb: Option<u64> = None;
+        for line in raw.lines() {
+            if let Some(rest) = line.strip_prefix("MemTotal:") {
+                total_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok());
+            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
+                avail_kb = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<u64>().ok());
+            }
+        }
+        (total_kb.map(|k| k / 1024), avail_kb.map(|k| k / 1024))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (None, None)
+    }
+}
+
+fn probe_disk_free_gb(path: &Path) -> Option<f64> {
+    #[cfg(not(windows))]
+    {
+        let target = if path.exists() {
+            path.to_path_buf()
+        } else {
+            PathBuf::from("/")
+        };
+        let out = Command::new("df")
+            .args(["-k", "--output=avail"])
+            .arg(&target)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let kb = stdout.lines().last()?.trim().parse::<u64>().ok()?;
+        Some(((kb as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0)
+    }
+    #[cfg(windows)]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Probes host hardware/tooling capabilities safely with a 60s cache so public
+/// `/api/node/v1/info` requests never spawn subprocess storms.
+pub fn probe_host_resources(data_dir: &Path) -> HostResourceSnapshot {
+    static CACHE: OnceLock<Mutex<Option<(Instant, HostResourceSnapshot)>>> = OnceLock::new();
+    let cell = CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ts, ref snap)) = *guard {
+            if ts.elapsed() < Duration::from_secs(60) {
+                return snap.clone();
+            }
+        }
+    }
+
+    let cpu_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let (mem_total_mb, mem_available_mb) = probe_memory_mb();
+    let disk_free_gb = probe_disk_free_gb(data_dir);
+    let has_node = command_exists(&["node"], "--version");
+    let has_python = command_exists(&["python3", "python"], "--version");
+    let has_ffmpeg = command_exists(&["ffmpeg"], "-version");
+    let has_browser = find_browser_binary().is_some();
+    let has_colab_cli = find_colab_cli_path().is_some();
+    let has_gpu = !probe_local_gpus().is_empty();
+
+    let snap = HostResourceSnapshot {
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        cpu_cores,
+        mem_total_mb,
+        mem_available_mb,
+        disk_free_gb,
+        has_node,
+        has_python,
+        has_ffmpeg,
+        has_browser,
+        has_colab_cli,
+        has_gpu,
+    };
+    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((Instant::now(), snap.clone()));
+    snap
+}
+
+// ---------------------------------------------------------------------------
+// 2. Strict Workspace Authorization & Hardened Read-Only Project Probe
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectWorkspaceStatus {
+    pub exists: bool,
+    pub resolved_path: String,
+    pub is_git_repo: bool,
+    pub status_known: bool,
+    pub branch: Option<String>,
+    pub head_commit: Option<String>,
+    pub dirty_count: Option<usize>,
+    pub dirty_files: Vec<String>,
+    pub recent_commits: Vec<String>,
+    pub current_stage_excerpt: Option<String>,
+    pub todo_excerpt: Option<String>,
+}
+
+fn is_forbidden_system_path(p: &Path) -> bool {
+    let norm = p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let forbidden_prefixes = [
+        "/etc",
+        "/root",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/var/run",
+        "c:/windows",
+        "c:/program files",
+    ];
+    if forbidden_prefixes
+        .iter()
+        .any(|pref| norm == *pref || norm.starts_with(&format!("{pref}/")))
+    {
+        return true;
+    }
+    norm.contains("/.ssh")
+        || norm.contains("/.gnupg")
+        || norm.contains("/.aws")
+        || norm.contains("/.kube")
+        || norm.contains("browser_profile")
+        || norm.contains("secrets")
+}
+
+/// Strictly uses `WorkspaceGrantStore` as the sole authorization authority.
+fn authorized_workspace_roots(data_dir: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(store) = WorkspaceGrantStore::open(data_dir) {
+        for g in &store.data.workspaces {
+            if let Ok(c) = std::fs::canonicalize(&g.path) {
+                if !is_forbidden_system_path(&c) {
+                    roots.push(c);
+                }
+            }
+        }
+    }
+    roots
+}
+
+/// Checks every path component under `root` to reject both hidden entries and intermediate symlinks.
+pub fn has_symlink_or_hidden_under(root: &Path, candidate: &Path) -> bool {
+    let Ok(rel) = candidate.strip_prefix(root) else {
+        return true;
+    };
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(os_name) => {
+                if os_name.to_string_lossy().starts_with('.') {
+                    return true;
+                }
+                cur.push(os_name);
+                if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                    if meta.file_type().is_symlink() {
+                        return true;
+                    }
+                }
+            }
+            Component::CurDir => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+pub fn has_hidden_relative_component(root: &Path, candidate: &Path) -> bool {
+    let Ok(rel) = candidate.strip_prefix(root) else {
+        return true;
+    };
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(os_name) => {
+                if os_name.to_string_lossy().starts_with('.') {
+                    return true;
+                }
+            }
+            Component::CurDir => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+pub fn validate_authorized_workspace_dir(
+    data_dir: &Path,
+    raw_path: &str,
+) -> Result<PathBuf, &'static str> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("OFFLOAD_WORKSPACE_REQUIRED");
+    }
+    if trimmed.contains("..") {
+        return Err("HOST_PATH_FORBIDDEN");
+    }
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .map_err(|_| "BOOTSTRAP_HOME_UNRESOLVED")?;
+        PathBuf::from(home.trim()).join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if !expanded.is_absolute() {
+        return Err("HOST_PATH_FORBIDDEN");
+    }
+    let canonical = std::fs::canonicalize(&expanded).map_err(|_| "HOST_DIR_NOT_FOUND")?;
+    if !canonical.is_dir() {
+        return Err("HOST_DIR_NOT_FOUND");
+    }
+    if is_forbidden_system_path(&canonical) {
+        return Err("HOST_PATH_FORBIDDEN");
+    }
+    let roots = authorized_workspace_roots(data_dir);
+    let containing_root = roots.iter().find(|root| canonical.starts_with(root));
+    let Some(root) = containing_root else {
+        return Err("HOST_WORKSPACE_DENIED");
+    };
+    if has_hidden_relative_component(root, &canonical) {
+        return Err("HOST_PATH_FORBIDDEN");
+    }
+    Ok(canonical)
+}
+
+fn read_bounded_utf8_contained(root: &Path, rel_path: &str, max_chars: usize) -> Option<String> {
+    let candidate = root.join(rel_path);
+    if has_symlink_or_hidden_under(root, &candidate) {
+        return None;
+    }
+    let canon = std::fs::canonicalize(&candidate).ok()?;
+    if !canon.starts_with(root) || !canon.is_file() || has_hidden_relative_component(root, &canon) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canon).ok()?;
+    if meta.len() > MAX_DOC_EXCERPT_FILE_BYTES {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&canon).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    if trimmed.chars().count() > max_chars {
+        out.push_str("\n...(truncated)");
+    }
+    Some(out)
+}
+
+/// Hardened read-only git execution: disables optional locks, disables global/system config & hooks,
+/// constrains repository discovery with GIT_CEILING_DIRECTORIES, and enforces a 5s timeout.
+fn run_git_readonly(dir: &Path, args: &[&str]) -> Option<String> {
+    let null_dev = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut cmd = Command::new("git");
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_dev)
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            &format!("core.hooksPath={null_dev}"),
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(parent) = dir.parent() {
+        cmd.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                if !st.success() {
+                    return None;
+                }
+                let mut buf = Vec::new();
+                if let Some(stdout) = child.stdout.take() {
+                    use std::io::Read;
+                    let _ = stdout.take(64 * 1024).read_to_end(&mut buf);
+                }
+                return Some(String::from_utf8_lossy(&buf).to_string());
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Safely inspects a local project workspace's git status and authoritative docs.
+pub fn inspect_project_workspace_local(
+    data_dir: &Path,
+    args: &Value,
+) -> Result<Value, &'static str> {
+    let raw_workspace = args
+        .get("workspace")
+        .or_else(|| args.get("path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let resolved = if let Some(ws) = raw_workspace {
+        validate_authorized_workspace_dir(data_dir, ws)?
+    } else if let Some(slug) = args
+        .get("slug")
+        .or_else(|| args.get("project"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !slug
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("BOOTSTRAP_SLUG_INVALID");
+        }
+        let mut found: Option<PathBuf> = None;
+        for root in authorized_workspace_roots(data_dir) {
+            if root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(slug))
+            {
+                found = Some(root);
+                break;
+            }
+            let cand = root.join(slug);
+            if cand.is_dir() {
+                if let Some(s) = cand.to_str() {
+                    if let Ok(validated) = validate_authorized_workspace_dir(data_dir, s) {
+                        found = Some(validated);
+                        break;
+                    }
+                }
+            }
+        }
+        found.ok_or("HOST_DIR_NOT_FOUND")?
+    } else {
+        return Err("OFFLOAD_WORKSPACE_REQUIRED");
+    };
+
+    let is_git_repo = run_git_readonly(&resolved, &["rev-parse", "--is-inside-work-tree"])
+        .is_some_and(|s| s.trim() == "true");
+
+    let (status_known, branch, head_commit, dirty_count, dirty_preview, recent_commits) =
+        if is_git_repo {
+            let branch = run_git_readonly(&resolved, &["rev-parse", "--abbrev-ref", "HEAD"])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let head = run_git_readonly(&resolved, &["rev-parse", "--short", "HEAD"])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let status_raw = run_git_readonly(&resolved, &["status", "--porcelain"]);
+            let (known, count, files) = match status_raw {
+                Some(s) => {
+                    let list: Vec<String> = s
+                        .lines()
+                        .map(str::trim_end)
+                        .filter(|l| !l.is_empty())
+                        .map(ToString::to_string)
+                        .collect();
+                    let n = list.len();
+                    (true, Some(n), list.into_iter().take(20).collect())
+                }
+                None => (false, None, Vec::new()),
+            };
+            let commits: Vec<String> =
+                run_git_readonly(&resolved, &["log", "-n", "5", "--oneline"])
+                    .map(|s| {
+                        s.lines()
+                            .map(str::trim)
+                            .filter(|l| !l.is_empty())
+                            .map(ToString::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            (known, branch, head, count, files, commits)
+        } else {
+            (true, None, None, None, Vec::new(), Vec::new())
+        };
+
+    let current_stage_excerpt =
+        read_bounded_utf8_contained(&resolved, "docs/CURRENT_STAGE.md", 2500)
+            .or_else(|| read_bounded_utf8_contained(&resolved, "CURRENT_STAGE.md", 2500));
+    let todo_excerpt = read_bounded_utf8_contained(&resolved, "todo.md", 1500)
+        .or_else(|| read_bounded_utf8_contained(&resolved, "TODO.md", 1500));
+
+    let status = ProjectWorkspaceStatus {
+        exists: true,
+        resolved_path: resolved.to_string_lossy().to_string(),
+        is_git_repo,
+        status_known,
+        branch,
+        head_commit,
+        dirty_count,
+        dirty_files: dirty_preview,
+        recent_commits,
+        current_stage_excerpt,
+        todo_excerpt,
+    };
+    serde_json::to_value(status).map_err(|_| "PROJECT_STATUS_SERIALIZE_FAILED")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Stateless Compute Offload Models, Validators & Durable Ledger
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OffloadJobType {
+    WebglVerify,
+    ColabBatch,
+}
+
+impl OffloadJobType {
+    pub fn parse(raw: &str) -> Result<Self, &'static str> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "webgl_verify" | "webgl" | "gpu_verify" => Ok(Self::WebglVerify),
+            "colab_batch" | "colab" => Ok(Self::ColabBatch),
+            _ => Err("OFFLOAD_JOB_TYPE_UNSUPPORTED"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WebglVerify => "webgl_verify",
+            Self::ColabBatch => "colab_batch",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebglViewSpec {
+    pub name: String,
+    #[serde(default)]
+    pub hash_or_query: String,
+    #[serde(default = "default_warmup_ms")]
+    pub warmup_ms: u64,
+    #[serde(default = "default_sample_ms")]
+    pub sample_ms: u64,
+    #[serde(default = "default_true")]
+    pub capture_screenshot: bool,
+    #[serde(default)]
+    pub capture_frames: u32,
+}
+
+fn default_warmup_ms() -> u64 {
+    1500
+}
+fn default_sample_ms() -> u64 {
+    3000
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OffloadArtifact {
+    pub label: String,
+    pub kind: String, // "image" | "video" | "file"
+    pub filename: String,
+    pub mime: String,
+    pub size_bytes: u64,
+    pub media_url: String,
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OffloadManifest {
+    pub run_id: String,
+    pub job_type: OffloadJobType,
+    pub status: String, // "running" | "completed" | "completed_fallback" | "failed"
+    pub source_connection_id: String,
+    pub source_workspace: Option<String>,
+    pub target_connection_id: String,
+    pub executor_node: String,
+    pub gpu_used: Option<String>,
+    pub is_hardware_gpu: bool,
+    pub fallback_used: bool,
+    pub fps_valid: bool,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub duration_ms: i64,
+    pub metrics: Value,
+    pub artifacts: Vec<OffloadArtifact>,
+    pub cleaned_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colab_receipt: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+pub fn validate_safe_id(raw: &str) -> Result<&str, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 96 {
+        return Err("OFFLOAD_ID_INVALID");
+    }
+    let mut chars = trimmed.chars();
+    let first = chars.next().ok_or("OFFLOAD_ID_INVALID")?;
+    if !first.is_ascii_alphanumeric() {
+        return Err("OFFLOAD_ID_INVALID");
+    }
+    if trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("OFFLOAD_ID_INVALID");
+    }
+    Ok(trimmed)
+}
+
+/// Strictly validates an internal Bob preview capability URL:
+/// - `http://` only
+/// - Loopback (`127.0.0.1`) or Tailscale CGNAT (`100.64.0.0/10`) IPv4 with explicit port >= 1024
+/// - Exact 32-hex nonce path prefix (`/<32hex>/`) proving a Bob preview capability
+pub fn validate_internal_preview_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return Err("OFFLOAD_PREVIEW_URL_INVALID");
+    }
+    let rest = trimmed
+        .strip_prefix("http://")
+        .ok_or("OFFLOAD_PREVIEW_URL_SCHEME_FORBIDDEN")?;
+    if rest.contains('@')
+        || rest.contains('\\')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.chars().any(char::is_control)
+    {
+        return Err("OFFLOAD_PREVIEW_URL_INVALID");
+    }
+    let (authority, path_rest) = rest.split_once('/').ok_or("OFFLOAD_PREVIEW_URL_INVALID")?;
+    let (host, port_str) = authority
+        .split_once(':')
+        .ok_or("OFFLOAD_PREVIEW_URL_INVALID")?;
+    let port = port_str
+        .parse::<u16>()
+        .map_err(|_| "OFFLOAD_PREVIEW_URL_INVALID")?;
+    if port < 1024 {
+        return Err("OFFLOAD_PREVIEW_URL_HOST_FORBIDDEN");
+    }
+    let ip = host
+        .parse::<std::net::Ipv4Addr>()
+        .map_err(|_| "OFFLOAD_PREVIEW_URL_HOST_FORBIDDEN")?;
+    let [a, b, _, _] = ip.octets();
+    let allowed = a == 127 || (a == 100 && (64..=127).contains(&b));
+    if !allowed {
+        return Err("OFFLOAD_PREVIEW_URL_HOST_FORBIDDEN");
+    }
+    let nonce = path_rest.trim_end_matches('/');
+    if nonce.len() != 32 || !nonce.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("OFFLOAD_PREVIEW_URL_INVALID");
+    }
+    Ok(format!("http://{ip}:{port}/{nonce}/"))
+}
+
+pub fn validate_colab_script(script: &str) -> Result<(), &'static str> {
+    if script.trim().is_empty() {
+        return Err("OFFLOAD_SCRIPT_REQUIRED");
+    }
+    if script.len() > MAX_COLAB_SCRIPT_BYTES {
+        return Err("OFFLOAD_SCRIPT_TOO_LARGE");
+    }
+    Ok(())
+}
+
+pub fn validate_colab_gpu_tier(raw: &str) -> Result<String, &'static str> {
+    let tier = raw.trim().to_ascii_uppercase();
+    if VALID_COLAB_GPU_TIERS.contains(&tier.as_str()) {
+        Ok(tier)
+    } else {
+        Err("OFFLOAD_GPU_TIER_INVALID")
+    }
+}
+
+pub fn sanitize_webgl_views(args: &Value) -> Vec<WebglViewSpec> {
+    let mut out = Vec::new();
+    let mut remaining_frames = MAX_TOTAL_CAPTURE_FRAMES;
+    if let Some(arr) = args.get("views").and_then(Value::as_array) {
+        for (idx, item) in arr.iter().take(MAX_OFFLOAD_VIEWS).enumerate() {
+            let raw_name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let clean_name: String = raw_name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                .take(40)
+                .collect();
+            let name = if clean_name.is_empty() {
+                format!("view-{}", idx + 1)
+            } else {
+                clean_name
+            };
+            let hash_or_query = item
+                .get("hash_or_query")
+                .or_else(|| item.get("hashOrQuery"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(160)
+                .collect::<String>();
+            let warmup_ms = item
+                .get("warmup_ms")
+                .or_else(|| item.get("warmupMs"))
+                .and_then(Value::as_u64)
+                .unwrap_or(1500)
+                .clamp(200, 15_000);
+            let sample_ms = item
+                .get("sample_ms")
+                .or_else(|| item.get("sampleMs"))
+                .and_then(Value::as_u64)
+                .unwrap_or(3000)
+                .clamp(500, 15_000);
+            let capture_screenshot = item
+                .get("capture_screenshot")
+                .or_else(|| item.get("captureScreenshot"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let req_frames = item
+                .get("capture_frames")
+                .or_else(|| item.get("captureFrames"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            let capture_frames = req_frames.min(remaining_frames);
+            remaining_frames = remaining_frames.saturating_sub(capture_frames);
+            out.push(WebglViewSpec {
+                name,
+                hash_or_query,
+                warmup_ms,
+                sample_ms,
+                capture_screenshot,
+                capture_frames,
+            });
+        }
+    }
+    if out.is_empty() {
+        out.push(WebglViewSpec {
+            name: "default".to_string(),
+            hash_or_query: String::new(),
+            warmup_ms: 1500,
+            sample_ms: 3000,
+            capture_screenshot: true,
+            capture_frames: 16,
+        });
+    }
+    out
+}
+
+pub fn offload_runs_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("offload_runs")
+}
+
+pub fn offload_run_dir(data_dir: &Path, run_id: &str) -> Result<PathBuf, &'static str> {
+    let clean = validate_safe_id(run_id)?;
+    Ok(offload_runs_root(data_dir).join(clean))
+}
+
+pub fn save_offload_manifest(
+    data_dir: &Path,
+    manifest: &OffloadManifest,
+) -> Result<PathBuf, &'static str> {
+    let lock = offload_lock_for(data_dir);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let run_dir = offload_run_dir(data_dir, &manifest.run_id)?;
+    std::fs::create_dir_all(&run_dir).map_err(|_| "OFFLOAD_STORE_IO_FAILED")?;
+    let manifest_path = run_dir.join("manifest.json");
+    let seq = OFFLOAD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = run_dir.join(format!("manifest.json.tmp.{seq}"));
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(|_| "OFFLOAD_SERIALIZE_FAILED")?;
+    {
+        let mut f = std::fs::File::create(&tmp_path).map_err(|_| "OFFLOAD_STORE_IO_FAILED")?;
+        f.write_all(&bytes).map_err(|_| "OFFLOAD_STORE_IO_FAILED")?;
+        let _ = f.sync_all();
+    }
+    std::fs::rename(&tmp_path, &manifest_path).map_err(|_| "OFFLOAD_STORE_IO_FAILED")?;
+    Ok(manifest_path)
+}
+
+pub fn load_offload_manifest(
+    data_dir: &Path,
+    run_id: &str,
+) -> Result<OffloadManifest, &'static str> {
+    let run_dir = offload_run_dir(data_dir, run_id)?;
+    let raw = std::fs::read(run_dir.join("manifest.json")).map_err(|_| "OFFLOAD_RUN_NOT_FOUND")?;
+    serde_json::from_slice(&raw).map_err(|_| "OFFLOAD_MANIFEST_CORRUPT")
+}
+
+pub fn list_offload_manifests(data_dir: &Path, limit: usize) -> Vec<OffloadManifest> {
+    let root = offload_runs_root(data_dir);
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut manifests = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path().join("manifest.json");
+        if let Ok(raw) = std::fs::read(&p) {
+            if let Ok(m) = serde_json::from_slice::<OffloadManifest>(&raw) {
+                manifests.push(m);
+            }
+        }
+    }
+    manifests.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    manifests.truncate(limit.clamp(1, 50));
+    manifests
+}
+
+/// Builds a rich `StructuredCard` with inline image/video deliverables and objective metrics
+/// that `<ActionCard />` can render natively in the main Bob conversation window.
+pub fn build_offload_review_card(manifest: &OffloadManifest) -> StructuredCard {
+    let gpu_label = manifest
+        .gpu_used
+        .clone()
+        .unwrap_or_else(|| "CPU / Software".to_string());
+    let status_label = match manifest.status.as_str() {
+        "running" => "running",
+        "completed" | "completed_fallback" => "completed",
+        _ => "failed",
+    };
+    let mut fields = vec![
+        CardField {
+            label: "Executor".to_string(),
+            value: if manifest.fallback_used {
+                format!("{} (fallback)", manifest.executor_node)
+            } else {
+                manifest.executor_node.clone()
+            },
+        },
+        CardField {
+            label: "GPU".to_string(),
+            value: if manifest.status == "running" {
+                "Detecting...".to_string()
+            } else if manifest.fps_valid {
+                gpu_label
+            } else {
+                format!("{gpu_label} (FPS unverified/fallback)")
+            },
+        },
+        CardField {
+            label: "Duration".to_string(),
+            value: format!("{:.1}s", (manifest.duration_ms as f64) / 1000.0),
+        },
+    ];
+
+    if let Some(views) = manifest.metrics.get("views").and_then(Value::as_array) {
+        for v in views.iter().take(4) {
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("view");
+            let fps = v.get("fps").and_then(Value::as_f64).unwrap_or(0.0);
+            let errs = v.get("error_count").and_then(Value::as_u64).unwrap_or(0);
+            fields.push(CardField {
+                label: format!("View: {name}"),
+                value: format!("{fps:.1} FPS · {errs} errors"),
+            });
+        }
+    }
+
+    let card_artifacts: Vec<Value> = manifest
+        .artifacts
+        .iter()
+        .map(|a| {
+            json!({
+                "label": a.label,
+                "kind": a.kind,
+                "path_or_url": a.media_url,
+                "filename": a.filename,
+                "mime": a.mime,
+                "offload_run_id": a.run_id,
+                "connection_id": "local",
+                "session_id": "",
+            })
+        })
+        .collect();
+
+    let summary = if manifest.status == "running" {
+        format!(
+            "Offload {} is running on {}...",
+            manifest.job_type.label(),
+            manifest.executor_node
+        )
+    } else if let Some(err) = manifest.error.as_deref() {
+        format!("Offload {} failed: {err}", manifest.job_type.label())
+    } else if manifest.fallback_used {
+        format!(
+            "Offload {} finished with fallback on {} ({} artifacts).",
+            manifest.job_type.label(),
+            manifest.executor_node,
+            manifest.artifacts.len()
+        )
+    } else {
+        format!(
+            "Offload {} completed on {} ({} artifacts).",
+            manifest.job_type.label(),
+            manifest.executor_node,
+            manifest.artifacts.len()
+        )
+    };
+
+    let detail = json!({
+        "run_id": manifest.run_id,
+        "job_type": manifest.job_type.label(),
+        "executor_node": manifest.executor_node,
+        "gpu_used": manifest.gpu_used,
+        "is_hardware_gpu": manifest.is_hardware_gpu,
+        "fallback_used": manifest.fallback_used,
+        "fps_valid": manifest.fps_valid,
+        "cleaned_up": manifest.cleaned_up,
+        "metrics": manifest.metrics,
+        "artifacts": card_artifacts,
+        "can_continue": false,
+        "can_accept": false,
+    });
+
+    StructuredCard {
+        id: format!("offload-card-{}", manifest.run_id),
+        kind: "offload_result".to_string(),
+        icon: Some("spark".to_string()),
+        title: format!(
+            "Compute Offload · {}",
+            match manifest.job_type {
+                OffloadJobType::WebglVerify => "WebGL GPU Verification",
+                OffloadJobType::ColabBatch => "Colab Batch GPU",
+            }
+        ),
+        summary,
+        risk_level: ActionRiskLevel::ReadOnly,
+        fields,
+        items: Vec::new(),
+        status: Some(status_label.to_string()),
+        technical_detail: Some(detail.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Embedded Zero-Dependency Python 3 Stdlib CDP WebGL Verifier
+// ---------------------------------------------------------------------------
+
+pub const EMBEDDED_WEBGL_VERIFY_PY: &str = r#"import base64
+import json
+import os
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024
+MAX_CAPTURED_EVENTS = 200
+MAX_AGGREGATE_B64_BYTES = 10 * 1024 * 1024
+
+
+class MinimalWsClient:
+    """Zero-dependency RFC 6455 text WebSocket client with monotonic deadlines and Fetch isolation."""
+
+    def __init__(self, ws_url, allowed_prefix, timeout=30.0):
+        parsed = urllib.parse.urlparse(ws_url)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 80
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        self.allowed_prefix = allowed_prefix
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        )
+        self.sock.sendall(req.encode("ascii"))
+        buf = b""
+        deadline = time.monotonic() + timeout
+        while b"\r\n\r\n" not in buf:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise RuntimeError("CDP_WS_HANDSHAKE_TIMEOUT")
+            self.sock.settimeout(min(5.0, rem))
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise RuntimeError("CDP_WS_HANDSHAKE_EOF")
+            buf += chunk
+        header_end = buf.index(b"\r\n\r\n") + 4
+        head = buf[:header_end].decode("iso-8859-1", errors="replace")
+        if " 101 " not in head.splitlines()[0]:
+            raise RuntimeError(f"CDP_WS_HANDSHAKE_FAILED: {head.splitlines()[0]}")
+        self._buf = bytearray(buf[header_end:])
+        self._next_id = 1
+        self.events = []
+        self.blocked_requests = 0
+
+    def _read_exact(self, n, deadline):
+        while len(self._buf) < n:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                raise RuntimeError("CDP_CALL_TIMEOUT")
+            self.sock.settimeout(min(5.0, rem))
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise RuntimeError("CDP_WS_EOF")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def _send_frame(self, payload_bytes, opcode=0x1):
+        mask = os.urandom(4)
+        length = len(payload_bytes)
+        header = bytearray([0x80 | opcode])
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask)
+        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload_bytes))
+        self.sock.sendall(bytes(header) + masked)
+
+    def _recv_message(self, deadline):
+        chunks = []
+        total = 0
+        while True:
+            b1, b2 = self._read_exact(2, deadline)
+            fin = (b1 & 0x80) != 0
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._read_exact(2, deadline))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._read_exact(8, deadline))[0]
+            if length > MAX_WS_MESSAGE_BYTES or total + length > MAX_WS_MESSAGE_BYTES:
+                raise RuntimeError("CDP_WS_MESSAGE_TOO_LARGE")
+            mask_key = self._read_exact(4, deadline) if masked else None
+            data = self._read_exact(length, deadline) if length else b""
+            if mask_key:
+                data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+            if opcode == 0x8:
+                raise RuntimeError("CDP_WS_CLOSED")
+            if opcode == 0x9:
+                self._send_frame(data, opcode=0xA)
+                continue
+            if opcode == 0xA:
+                continue
+            chunks.append(data)
+            total += len(data)
+            if fin:
+                return b"".join(chunks).decode("utf-8", errors="replace")
+
+    def _handle_event(self, obj):
+        method = obj.get("method")
+        if method == "Fetch.requestPaused":
+            params = obj.get("params") or {}
+            req_id = params.get("requestId")
+            url = str((params.get("request") or {}).get("url") or "")
+            allowed = (
+                url.startswith(self.allowed_prefix)
+                or url.startswith("data:")
+                or url.startswith("blob:")
+                or url == "about:blank"
+            )
+            if req_id:
+                reply_id = self._next_id
+                self._next_id += 1
+                if allowed:
+                    msg = {"id": reply_id, "method": "Fetch.continueRequest", "params": {"requestId": req_id}}
+                else:
+                    self.blocked_requests += 1
+                    msg = {
+                        "id": reply_id,
+                        "method": "Fetch.failRequest",
+                        "params": {"requestId": req_id, "errorReason": "BlockedByClient"},
+                    }
+                self._send_frame(json.dumps(msg).encode("utf-8"))
+            return
+        if method in ("Runtime.exceptionThrown", "Runtime.consoleAPICalled", "Network.responseReceived"):
+            if len(self.events) >= MAX_CAPTURED_EVENTS:
+                self.events.pop(0)
+            self.events.append(obj)
+
+    def drain(self, duration_sec):
+        end = time.monotonic() + max(0.05, duration_sec)
+        while True:
+            rem = end - time.monotonic()
+            if rem <= 0:
+                break
+            try:
+                raw = self._recv_message(time.monotonic() + min(0.15, rem))
+                obj = json.loads(raw)
+                if "method" in obj:
+                    self._handle_event(obj)
+            except (socket.timeout, TimeoutError, RuntimeError) as exc:
+                if "CDP_CALL_TIMEOUT" in str(exc) or isinstance(exc, (socket.timeout, TimeoutError)):
+                    continue
+                raise
+
+    def call(self, method, params=None, timeout=30.0):
+        deadline = time.monotonic() + timeout
+        req_id = self._next_id
+        self._next_id += 1
+        msg = {"id": req_id, "method": method}
+        if params:
+            msg["params"] = params
+        self._send_frame(json.dumps(msg).encode("utf-8"))
+        while True:
+            raw = self._recv_message(deadline)
+            obj = json.loads(raw)
+            if obj.get("id") == req_id:
+                if "error" in obj:
+                    raise RuntimeError(f"CDP_ERROR:{method}:{obj['error']}")
+                return obj.get("result", {})
+            if "method" in obj:
+                self._handle_event(obj)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+def find_browser():
+    if os.name == "nt":
+        cands = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
+    else:
+        cands = [
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+            "/usr/bin/microsoft-edge",
+        ]
+    for p in cands:
+        if os.path.isfile(p):
+            return p
+    for name in ("msedge", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def pick_free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def wait_cdp_target(port, timeout=20.0):
+    deadline = time.monotonic() + timeout
+    url = f"http://127.0.0.1:{port}/json/list"
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=2.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                for item in data:
+                    if item.get("type") == "page" and item.get("webSocketDebuggerUrl"):
+                        return item["webSocketDebuggerUrl"]
+        except Exception:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError("CDP_BROWSER_START_TIMEOUT")
+
+
+def classify_hardware_gpu(gpu_renderer, software_fallback):
+    if software_fallback:
+        return False
+    low = (gpu_renderer or "").strip().lower()
+    if not low or low == "unknown":
+        return False
+    bad_tokens = ("swiftshader", "llvmpipe", "software", "no-webgl", "probe-error", "basic render driver", "subzero")
+    if any(tok in low for tok in bad_tokens):
+        return False
+    hw_tokens = ("nvidia", "geforce", "gtx", "rtx", "quadro", "tesla", "amd", "radeon", "intel", "apple", "adreno", "mali", "direct3d", "d3d11", "vulkan", "metal")
+    return any(tok in low for tok in hw_tokens)
+
+
+def kill_process_tree(proc):
+    if proc is None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=4)
+            except Exception:
+                proc.kill()
+                proc.wait(timeout=3)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def run_job(spec):
+    browser = find_browser()
+    if not browser:
+        raise RuntimeError("OFFLOAD_BROWSER_NOT_FOUND")
+    port = pick_free_port()
+    width = int(spec.get("width", 1280))
+    height = int(spec.get("height", 720))
+    software_fallback = bool(spec.get("software_fallback", False))
+    preview_url = str(spec["preview_url"]).rstrip("/") + "/"
+    entry_path = str(spec.get("entry_path") or "index.html").lstrip("/")
+    views = spec.get("views") or [{"name": "default", "hash_or_query": "", "warmup_ms": 1500, "sample_ms": 3000, "capture_screenshot": True, "capture_frames": 0}]
+    out_dir = spec["out_dir"]
+    os.makedirs(out_dir, exist_ok=True)
+    profile_dir = tempfile.mkdtemp(prefix="bob-cdp-prof-", dir=out_dir)
+
+    cmd = [
+        browser,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={profile_dir}",
+        "--headless=new",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-renderer-backgrounding",
+        f"--window-size={width},{height}",
+        "--enable-webgl",
+        "--ignore-gpu-blocklist",
+    ]
+    if os.name != "nt":
+        cmd.append("--disable-dev-shm-usage")
+        if os.environ.get("BOB_OFFLOAD_ALLOW_NO_SANDBOX") == "1":
+            cmd.append("--no-sandbox")
+    if software_fallback:
+        cmd.append("--use-gl=angle")
+        cmd.append("--use-angle=swiftshader")
+        cmd.append("--enable-unsafe-swiftshader")
+    else:
+        cmd.append("--use-gl=angle")
+    cmd.append("about:blank")
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ws = None
+    try:
+        ws_url = wait_cdp_target(port, timeout=20.0)
+        ws = MinimalWsClient(ws_url, allowed_prefix=preview_url, timeout=30.0)
+        ws.call("Page.enable")
+        ws.call("Network.enable")
+        ws.call("Runtime.enable")
+        ws.call("Log.enable")
+        # Enforce strict origin+nonce network isolation inside Chromium
+        ws.call("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
+        ws.call(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False},
+        )
+
+        gpu_res = ws.call(
+            "Runtime.evaluate",
+            {
+                "expression": """(() => {
+                    try {
+                        const c = document.createElement('canvas');
+                        const gl = c.getContext('webgl2') || c.getContext('webgl');
+                        if (!gl) return { renderer: 'no-webgl', vendor: '' };
+                        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+                        return {
+                            renderer: dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER)),
+                            vendor: dbg ? String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)) : String(gl.getParameter(gl.VENDOR))
+                        };
+                    } catch (e) {
+                        return { renderer: 'probe-error:' + String(e), vendor: '' };
+                    }
+                })()""",
+                "returnByValue": True,
+            },
+        )
+        gpu_val = gpu_res.get("result", {}).get("value") or {}
+        gpu_renderer = str(gpu_val.get("renderer") or "")
+        is_hardware_gpu = classify_hardware_gpu(gpu_renderer, software_fallback)
+
+        view_metrics = []
+        artifacts = []
+        total_b64_bytes = 0
+        all_views_verified = True
+
+        for view in views:
+            vname = str(view.get("name") or "view")
+            hq = str(view.get("hash_or_query") or "")
+            warmup_ms = int(view.get("warmup_ms") or 1500)
+            sample_ms = int(view.get("sample_ms") or 3000)
+            capture_shot = bool(view.get("capture_screenshot", True))
+            capture_frames = int(view.get("capture_frames") or 0)
+
+            target_url = preview_url + entry_path + hq
+            ws.events.clear()
+            nav = ws.call("Page.navigate", {"url": target_url})
+            nav_error = nav.get("errorText")
+            if nav_error:
+                all_views_verified = False
+                view_metrics.append(
+                    {
+                        "name": vname,
+                        "url": target_url,
+                        "width": width,
+                        "height": height,
+                        "navigation_error": str(nav_error),
+                        "frames": 0,
+                        "fps": 0.0,
+                        "median_ms": 0.0,
+                        "p95_ms": 0.0,
+                        "p99_ms": 0.0,
+                        "max_ms": 0.0,
+                        "low_1pct_fps": 0.0,
+                        "error_count": 1,
+                        "error_samples": [f"navigation:{nav_error}"],
+                        "verified": False,
+                    }
+                )
+                continue
+
+            ws.drain(max(0.5, warmup_ms / 1000.0))
+
+            perf_expr = f"""new Promise(resolve => {{
+                const dts = [];
+                let last = performance.now();
+                const start = last;
+                function tick(now) {{
+                    const dt = now - last;
+                    last = now;
+                    if (dt > 0 && dt < 10000) dts.push(dt);
+                    if (now - start >= {sample_ms}) {{
+                        dts.sort((a, b) => a - b);
+                        const n = dts.length;
+                        const totalMs = dts.reduce((a, b) => a + b, 0);
+                        const fps = totalMs > 0 ? (n * 1000) / totalMs : 0;
+                        const median = n ? dts[Math.floor(n / 2)] : 0;
+                        const p95 = n ? dts[Math.min(n - 1, Math.floor(n * 0.95))] : 0;
+                        const p99 = n ? dts[Math.min(n - 1, Math.floor(n * 0.99))] : 0;
+                        const maxDt = n ? dts[n - 1] : 0;
+                        const low1 = p99 > 0 ? (1000 / p99) : 0;
+                        resolve({{
+                            readyState: document.readyState || '',
+                            title: document.title || '',
+                            frames: n,
+                            fps: Number(fps.toFixed(2)),
+                            median_ms: Number(median.toFixed(2)),
+                            p95_ms: Number(p95.toFixed(2)),
+                            p99_ms: Number(p99.toFixed(2)),
+                            max_ms: Number(maxDt.toFixed(2)),
+                            low_1pct_fps: Number(low1.toFixed(2))
+                        }});
+                        return;
+                    }}
+                    requestAnimationFrame(tick);
+                }}
+                requestAnimationFrame(tick);
+            }})"""
+            perf_res = ws.call(
+                "Runtime.evaluate",
+                {"expression": perf_expr, "awaitPromise": True, "returnByValue": True},
+                timeout=max(20.0, sample_ms / 1000.0 + 15.0),
+            )
+            if "exceptionDetails" in perf_res:
+                all_views_verified = False
+                perf_val = {}
+            else:
+                perf_val = perf_res.get("result", {}).get("value") or {}
+
+            err_count = 0
+            err_samples = []
+            http_status_ok = True
+            for ev in ws.events:
+                m = ev.get("method")
+                if m == "Network.responseReceived":
+                    resp = (ev.get("params") or {}).get("response") or {}
+                    ev_type = (ev.get("params") or {}).get("type")
+                    st = int(resp.get("status") or 200)
+                    if ev_type == "Document" and st >= 400:
+                        http_status_ok = False
+                        err_count += 1
+                        if len(err_samples) < 5:
+                            err_samples.append(f"http:{st}")
+                elif m == "Runtime.exceptionThrown":
+                    err_count += 1
+                    txt = (ev.get("params", {}).get("exceptionDetails", {}).get("text") or "exception")[:160]
+                    if len(err_samples) < 5:
+                        err_samples.append(txt)
+                elif m == "Runtime.consoleAPICalled" and ev.get("params", {}).get("type") == "error":
+                    err_count += 1
+                    if len(err_samples) < 5:
+                        err_samples.append("console.error")
+
+            shot_ok = not capture_shot
+            if capture_shot:
+                shot = ws.call("Page.captureScreenshot", {"format": "png"}, timeout=20.0)
+                b64 = shot.get("data", "")
+                if b64 and (total_b64_bytes + len(b64) <= MAX_AGGREGATE_B64_BYTES):
+                    total_b64_bytes += len(b64)
+                    shot_ok = True
+                    artifacts.append(
+                        {
+                            "label": f"{vname} ({width}x{height})",
+                            "kind": "image",
+                            "filename": f"{vname}.png",
+                            "mime": "image/png",
+                            "base64": b64,
+                        }
+                    )
+
+            frames_ok = capture_frames == 0
+            if capture_frames > 0:
+                frame_interval = max(0.08, min(0.25, 2.5 / max(1, capture_frames)))
+                frames_b64 = []
+                for idx in range(capture_frames):
+                    shot = ws.call(
+                        "Page.captureScreenshot",
+                        {"format": "jpeg", "quality": 76},
+                        timeout=15.0,
+                    )
+                    b64 = shot.get("data", "")
+                    if not b64 or (total_b64_bytes + len(b64) > MAX_AGGREGATE_B64_BYTES):
+                        break
+                    total_b64_bytes += len(b64)
+                    frames_b64.append(b64)
+                    if idx + 1 < capture_frames:
+                        ws.drain(frame_interval)
+                if len(frames_b64) == capture_frames:
+                    frames_ok = True
+                    artifacts.append(
+                        {
+                            "label": f"{vname} animation",
+                            "kind": "frame_sequence",
+                            "filename": f"{vname}_preview.mp4",
+                            "mime": "video/mp4",
+                            "fps": round(1.0 / frame_interval, 2),
+                            "frames_jpeg_b64": frames_b64,
+                        }
+                    )
+
+            frames_sampled = int(perf_val.get("frames") or 0)
+            view_verified = (
+                http_status_ok
+                and frames_sampled >= 5
+                and err_count == 0
+                and shot_ok
+                and frames_ok
+            )
+            if not view_verified:
+                all_views_verified = False
+
+            view_metrics.append(
+                {
+                    "name": vname,
+                    "url": target_url,
+                    "width": width,
+                    "height": height,
+                    "title": perf_val.get("title", ""),
+                    "ready_state": perf_val.get("readyState", ""),
+                    "frames": frames_sampled,
+                    "fps": perf_val.get("fps", 0.0),
+                    "median_ms": perf_val.get("median_ms", 0.0),
+                    "p95_ms": perf_val.get("p95_ms", 0.0),
+                    "p99_ms": perf_val.get("p99_ms", 0.0),
+                    "max_ms": perf_val.get("max_ms", 0.0),
+                    "low_1pct_fps": perf_val.get("low_1pct_fps", 0.0),
+                    "error_count": err_count,
+                    "error_samples": err_samples,
+                    "verified": view_verified,
+                }
+            )
+
+        return {
+            "ok": all_views_verified and bool(view_metrics),
+            "all_views_verified": all_views_verified,
+            "blocked_external_requests": ws.blocked_requests,
+            "browser": os.path.basename(browser),
+            "gpu_renderer": gpu_renderer or "unknown",
+            "is_hardware_gpu": is_hardware_gpu,
+            "software_fallback": software_fallback,
+            "width": width,
+            "height": height,
+            "views": view_metrics,
+            "artifacts": artifacts,
+        }
+    finally:
+        if ws is not None:
+            ws.close()
+        kill_process_tree(proc)
+        shutil.rmtree(profile_dir, ignore_errors=True)
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.stderr.write("usage: verify.py <spec.json> <result.json>\n")
+        sys.exit(2)
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        spec = json.load(f)
+    res = run_job(spec)
+    with open(sys.argv[2], "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_preview_url_requires_capability_nonce_and_blocks_public_ssrf() {
+        let valid_nonce = "0123456789abcdef0123456789abcdef";
+        assert!(validate_internal_preview_url(&format!("http://127.0.0.1:18080/{valid_nonce}/")).is_ok());
+        assert!(validate_internal_preview_url(&format!("http://100.64.0.7:41234/{valid_nonce}/")).is_ok());
+
+        // Reject missing nonce, non-Tailscale LAN, privileged ports, public IPs, non-http schemes
+        assert_eq!(
+            validate_internal_preview_url("http://127.0.0.1:18080/abc/"),
+            Err("OFFLOAD_PREVIEW_URL_INVALID")
+        );
+        assert_eq!(
+            validate_internal_preview_url(&format!("http://192.168.1.144:8080/{valid_nonce}/")),
+            Err("OFFLOAD_PREVIEW_URL_HOST_FORBIDDEN")
+        );
+        assert_eq!(
+            validate_internal_preview_url(&format!("http://127.0.0.1:80/{valid_nonce}/")),
+            Err("OFFLOAD_PREVIEW_URL_HOST_FORBIDDEN")
+        );
+        assert_eq!(
+            validate_internal_preview_url(&format!("https://100.64.0.7:8080/{valid_nonce}/")),
+            Err("OFFLOAD_PREVIEW_URL_SCHEME_FORBIDDEN")
+        );
+        assert_eq!(
+            validate_internal_preview_url("file:///etc/passwd"),
+            Err("OFFLOAD_PREVIEW_URL_SCHEME_FORBIDDEN")
+        );
+        assert_eq!(
+            validate_internal_preview_url(&format!("http://8.8.8.8:8080/{valid_nonce}/")),
+            Err("OFFLOAD_PREVIEW_URL_HOST_FORBIDDEN")
+        );
+    }
+
+    #[test]
+    fn validate_safe_id_colab_script_and_tier_limits() {
+        assert!(validate_safe_id("offload-20270101-abc123").is_ok());
+        assert!(validate_safe_id("lunch.png").is_ok());
+        assert!(validate_safe_id("../secret").is_err());
+        assert!(validate_safe_id("a/b.png").is_err());
+        assert!(validate_safe_id("").is_err());
+
+        assert_eq!(validate_colab_script("   "), Err("OFFLOAD_SCRIPT_REQUIRED"));
+        assert!(validate_colab_script("print('ok')").is_ok());
+        let huge = "x".repeat(MAX_COLAB_SCRIPT_BYTES + 1);
+        assert_eq!(validate_colab_script(&huge), Err("OFFLOAD_SCRIPT_TOO_LARGE"));
+
+        assert_eq!(validate_colab_gpu_tier("t4"), Ok("T4".to_string()));
+        assert_eq!(validate_colab_gpu_tier("l4"), Ok("L4".to_string()));
+        assert_eq!(
+            validate_colab_gpu_tier("T4; rm -rf /"),
+            Err("OFFLOAD_GPU_TIER_INVALID")
+        );
+    }
+
+    #[test]
+    fn offload_manifest_roundtrip_and_review_card_includes_video_and_metrics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = OffloadManifest {
+            run_id: "offload-test-001".to_string(),
+            job_type: OffloadJobType::WebglVerify,
+            status: "completed".to_string(),
+            source_connection_id: "vps3".to_string(),
+            source_workspace: Some("/home/ubuntu/code/urban-commons".to_string()),
+            target_connection_id: "bobbik-pc".to_string(),
+            executor_node: "bobbik-pc".to_string(),
+            gpu_used: Some("ANGLE (NVIDIA GeForce GTX 1660 Ti)".to_string()),
+            is_hardware_gpu: true,
+            fallback_used: false,
+            fps_valid: true,
+            started_at: 1_798_700_000_000,
+            finished_at: 1_798_700_008_500,
+            duration_ms: 8500,
+            metrics: json!({
+                "views": [
+                    {"name": "lunch", "fps": 58.4, "error_count": 0}
+                ]
+            }),
+            artifacts: vec![
+                OffloadArtifact {
+                    label: "lunch (1280x720)".to_string(),
+                    kind: "image".to_string(),
+                    filename: "lunch.png".to_string(),
+                    mime: "image/png".to_string(),
+                    size_bytes: 120_000,
+                    media_url: "/api/offload/media/offload-test-001/lunch.png".to_string(),
+                    run_id: "offload-test-001".to_string(),
+                },
+                OffloadArtifact {
+                    label: "lunch animation".to_string(),
+                    kind: "video".to_string(),
+                    filename: "lunch_preview.mp4".to_string(),
+                    mime: "video/mp4".to_string(),
+                    size_bytes: 950_000,
+                    media_url: "/api/offload/media/offload-test-001/lunch_preview.mp4".to_string(),
+                    run_id: "offload-test-001".to_string(),
+                },
+            ],
+            cleaned_up: true,
+            colab_receipt: None,
+            error: None,
+        };
+        save_offload_manifest(tmp.path(), &manifest).unwrap();
+        let loaded = load_offload_manifest(tmp.path(), "offload-test-001").unwrap();
+        assert_eq!(loaded, manifest);
+        assert_eq!(list_offload_manifests(tmp.path(), 10).len(), 1);
+
+        let card = build_offload_review_card(&loaded);
+        assert_eq!(card.kind, "offload_result");
+        let detail: Value = serde_json::from_str(card.technical_detail.as_deref().unwrap()).unwrap();
+        assert_eq!(detail["artifacts"].as_array().unwrap().len(), 2);
+        assert_eq!(detail["artifacts"][1]["kind"], "video");
+        assert!(card.fields.iter().any(|f| f.value.contains("58.4 FPS")));
+    }
+
+    #[test]
+    fn inspect_project_workspace_local_requires_grant_and_rejects_ungranted_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let proj = tmp.path().join("demo-game");
+        let ungranted = tmp.path().join("other-dir");
+        std::fs::create_dir_all(proj.join("docs")).unwrap();
+        std::fs::create_dir_all(&ungranted).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(proj.join("docs/CURRENT_STAGE.md"), "# Demo Stage\nReady").unwrap();
+        std::fs::write(proj.join("todo.md"), "- [ ] Add coffee carts").unwrap();
+
+        // Before grant -> strictly denied
+        assert_eq!(
+            inspect_project_workspace_local(&data_dir, &json!({"workspace": proj.to_str().unwrap()})),
+            Err("HOST_WORKSPACE_DENIED")
+        );
+
+        let mut grant_store = WorkspaceGrantStore::open(&data_dir).unwrap();
+        grant_store
+            .authorize_workspace(proj.to_str().unwrap(), "demo", false, 1_798_700_000_000)
+            .unwrap();
+
+        let val = inspect_project_workspace_local(&data_dir, &json!({"workspace": proj.to_str().unwrap()})).unwrap();
+        assert_eq!(val["exists"], true);
+        assert_eq!(val["status_known"], true);
+        assert!(val["current_stage_excerpt"].as_str().unwrap().contains("Demo Stage"));
+        assert!(val["todo_excerpt"].as_str().unwrap().contains("coffee carts"));
+
+        // Ungranted sibling still denied
+        assert_eq!(
+            inspect_project_workspace_local(&data_dir, &json!({"workspace": ungranted.to_str().unwrap()})),
+            Err("HOST_WORKSPACE_DENIED")
+        );
+        // Traversal rejected
+        assert_eq!(
+            inspect_project_workspace_local(&data_dir, &json!({"workspace": "../etc"})),
+            Err("HOST_PATH_FORBIDDEN")
+        );
+    }
+
+    #[test]
+    fn sanitize_webgl_views_enforces_aggregate_frame_cap() {
+        let views = sanitize_webgl_views(&json!({
+            "views": [
+                {"name": "a", "capture_frames": 20},
+                {"name": "b", "capture_frames": 20},
+                {"name": "c", "capture_frames": 20}
+            ]
+        }));
+        let total: u32 = views.iter().map(|v| v.capture_frames).sum();
+        assert_eq!(total, MAX_TOTAL_CAPTURE_FRAMES);
+        assert_eq!(views[0].capture_frames, 20);
+        assert_eq!(views[1].capture_frames, 10);
+        assert_eq!(views[2].capture_frames, 0);
+    }
+}

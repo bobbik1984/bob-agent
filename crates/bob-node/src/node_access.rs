@@ -192,6 +192,7 @@ pub fn route(
             "pairing": "single_use_qr",
             "credential_days": 365,
             "gpus": bob_runtime::orchestrator::probe_local_gpus(),
+            "resources": bob_runtime::offload::probe_host_resources(dir),
         }));
     }
     if method != "POST" {

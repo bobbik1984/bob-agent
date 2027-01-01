@@ -456,6 +456,33 @@ pub fn register_orchestration_tools(tool_bus: &mut BobToolBus, data_dir: &Path) 
         bootstrap_spec,
         Arc::new(move |args, _app| execute_node_bootstrap_workspace(&dir_boot, args)),
     );
+
+    // 3. Real cluster_compute_status (live parallel GPU/resource/Colab probe)
+    if let Some(spec) = tool_bus.get_spec("cluster_compute_status").cloned() {
+        let dir_cluster = data_dir.to_path_buf();
+        tool_bus.register_custom_tool(
+            spec,
+            Arc::new(move |_args, _app| crate::offload::execute_cluster_compute_status(&dir_cluster)),
+        );
+    }
+
+    // 4. Real project_workspace_status (cross-node read-only git + CURRENT_STAGE/todo probe)
+    if let Some(spec) = tool_bus.get_spec("project_workspace_status").cloned() {
+        let dir_proj = data_dir.to_path_buf();
+        tool_bus.register_custom_tool(
+            spec,
+            Arc::new(move |args, _app| crate::offload::execute_project_workspace_status(&dir_proj, args)),
+        );
+    }
+
+    // 5. Real offload_compute_job (stateless WebGL GPU verify & Colab batch offload)
+    if let Some(spec) = tool_bus.get_spec("offload_compute_job").cloned() {
+        let dir_offload = data_dir.to_path_buf();
+        tool_bus.register_custom_tool(
+            spec,
+            Arc::new(move |args, _app| crate::offload::execute_offload_compute_job(&dir_offload, args)),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

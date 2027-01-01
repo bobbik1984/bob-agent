@@ -1208,6 +1208,18 @@ fn forwarded_rpc_timeout_secs(command: &str, args: &Value) -> u64 {
         240
     } else if command == "app_session_archive_compact" {
         180
+    } else if matches!(command, "app_node_offload_webgl_worker" | "app_offload_run") {
+        240
+    } else if matches!(
+        command,
+        "app_node_project_status"
+            | "app_cluster_compute_status"
+            | "app_node_offload_preview_start"
+            | "app_node_offload_preview_stop"
+            | "app_offload_list"
+            | "app_offload_get"
+    ) {
+        20
     } else if matches!(command, "app_attachment_upload_chunk" | "app_attachment_finalize") {
         45
     } else if command == "app_dsh_list" {
@@ -1268,6 +1280,31 @@ fn forwarded_rpc_error(body: &Value) -> &'static str {
         "DSH_FILE_CONTEXT_AMBIGUOUS" => "DSH_FILE_CONTEXT_AMBIGUOUS",
         "DSH_FILE_UNAVAILABLE" => "DSH_FILE_UNAVAILABLE",
         "DSH_FILE_TYPE_UNSUPPORTED" => "DSH_FILE_TYPE_UNSUPPORTED",
+        "OFFLOAD_WORKSPACE_REQUIRED" => "OFFLOAD_WORKSPACE_REQUIRED",
+        "OFFLOAD_JOB_TYPE_UNSUPPORTED" => "OFFLOAD_JOB_TYPE_UNSUPPORTED",
+        "OFFLOAD_ID_INVALID" => "OFFLOAD_ID_INVALID",
+        "OFFLOAD_PREVIEW_URL_INVALID" => "OFFLOAD_PREVIEW_URL_INVALID",
+        "OFFLOAD_PREVIEW_URL_SCHEME_FORBIDDEN" => "OFFLOAD_PREVIEW_URL_SCHEME_FORBIDDEN",
+        "OFFLOAD_PREVIEW_URL_HOST_FORBIDDEN" => "OFFLOAD_PREVIEW_URL_HOST_FORBIDDEN",
+        "OFFLOAD_SCRIPT_REQUIRED" => "OFFLOAD_SCRIPT_REQUIRED",
+        "OFFLOAD_SCRIPT_TOO_LARGE" => "OFFLOAD_SCRIPT_TOO_LARGE",
+        "OFFLOAD_BROWSER_NOT_FOUND" => "OFFLOAD_BROWSER_NOT_FOUND",
+        "OFFLOAD_PYTHON_UNAVAILABLE" => "OFFLOAD_PYTHON_UNAVAILABLE",
+        "OFFLOAD_WORKER_EXEC_FAILED" => "OFFLOAD_WORKER_EXEC_FAILED",
+        "OFFLOAD_WORKER_TIMEOUT" => "OFFLOAD_WORKER_TIMEOUT",
+        "OFFLOAD_NO_GPU_NODE_ONLINE" => "OFFLOAD_NO_GPU_NODE_ONLINE",
+        "OFFLOAD_COLAB_CLI_UNAVAILABLE" => "OFFLOAD_COLAB_CLI_UNAVAILABLE",
+        "OFFLOAD_COLAB_EXEC_FAILED" => "OFFLOAD_COLAB_EXEC_FAILED",
+        "OFFLOAD_RUN_NOT_FOUND" => "OFFLOAD_RUN_NOT_FOUND",
+        "OFFLOAD_MEDIA_NOT_FOUND" => "OFFLOAD_MEDIA_NOT_FOUND",
+        "OFFLOAD_MEDIA_TOO_LARGE" => "OFFLOAD_MEDIA_TOO_LARGE",
+        "OFFLOAD_PREVIEW_START_FAILED" => "OFFLOAD_PREVIEW_START_FAILED",
+        "OFFLOAD_PREVIEW_NOT_FOUND" => "OFFLOAD_PREVIEW_NOT_FOUND",
+        "OFFLOAD_PREVIEW_LIMIT" => "OFFLOAD_PREVIEW_LIMIT",
+        "OFFLOAD_TAILSCALE_UNAVAILABLE" => "OFFLOAD_TAILSCALE_UNAVAILABLE",
+        "OFFLOAD_GPU_TIER_INVALID" => "OFFLOAD_GPU_TIER_INVALID",
+        "OFFLOAD_COLAB_CLEANUP_FAILED" => "OFFLOAD_COLAB_CLEANUP_FAILED",
+        "OFFLOAD_BUSY" => "OFFLOAD_BUSY",
         _ => "DSH_UNAVAILABLE",
     }
 }
