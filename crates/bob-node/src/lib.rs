@@ -3344,6 +3344,14 @@ pub fn handle_client_v1_http(
     (404, json!({ "code": "CLIENT_ROUTE_NOT_FOUND" }))
 }
 
+fn is_caddy_loopback_gateway_auth(stream: &TcpStream, auth_header: Option<&str>) -> bool {
+    let peer_loopback = stream.peer_addr().is_ok_and(|a| a.ip().is_loopback());
+    let local_loopback = stream.local_addr().is_ok_and(|a| a.ip().is_loopback());
+    let has_basic = auth_header
+        .is_some_and(|h| h.trim_start().to_ascii_lowercase().starts_with("basic "));
+    peer_loopback && local_loopback && has_basic
+}
+
 fn is_offload_or_status_cmd(cmd: &str) -> bool {
     matches!(
         cmd,
@@ -4602,7 +4610,10 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             return;
         }
         // Fail-closed authentication when node_access is not configured
-        if !node_access::enabled(&access_dir) {
+        // (allows loopback-only Caddy Basic-Auth gateway on bob-online.bobbik.org)
+        if !node_access::enabled(&access_dir)
+            && !is_caddy_loopback_gateway_auth(&stream, auth_header.as_deref())
+        {
             let guard = lock_node_state(&state);
             if let Err((status, code)) = verify_bearer_token(&guard, auth_header.as_deref()) {
                 let body = json!({ "ok": false, "error": code }).to_string();
@@ -4842,7 +4853,8 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         };
         let mut guard = lock_node_state(&state);
         if !node_access::enabled(&access_dir)
-            && (is_offload_or_status_cmd(command.trim())
+            && ((is_offload_or_status_cmd(command.trim())
+                && !is_caddy_loopback_gateway_auth(&stream, auth_header.as_deref()))
                 || auth_header
                     .as_deref()
                     .is_some_and(|h| h.trim_start().to_ascii_lowercase().starts_with("bearer ")))
