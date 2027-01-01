@@ -191,6 +191,7 @@ const creationModel = ref('');
 const creationEffort = ref('');
 const creationApprovalMode = ref('full_auto');
 const creationModeKind = ref('standard');
+const creationStartFirstSession = ref(true);
 const creationProgressStatus = ref('');
 const creationBackground = ref(false);
 const showUnavailableTools = ref(false);
@@ -228,6 +229,20 @@ function dshSetupBridge(owner) {
     catalog: () => call('app_catalog'),
     projectLinks: () => call('app_project_links'),
     createProject: (projectId, title) => call('app_project_create', { projectId, title }),
+    renameProject: (projectId, title, expectedVersion = null) =>
+      call('app_project_rename', { projectId, title, ...(expectedVersion != null ? { expectedVersion } : {}) }),
+    archiveProject: (projectId, archived = true, expectedVersion = null) =>
+      call('app_project_archive', { projectId, archived, ...(expectedVersion != null ? { expectedVersion } : {}) }),
+    deleteProject: (projectId, expectedVersion = null) =>
+      call('app_project_delete', { projectId, ...(expectedVersion != null ? { expectedVersion } : {}) }),
+    mergeProjects: (sourceProjectId, targetProjectId, expectedSourceVersion = null, expectedTargetVersion = null) =>
+      call('app_project_merge', {
+        sourceProjectId,
+        targetProjectId,
+        ...(expectedSourceVersion != null ? { expectedSourceVersion } : {}),
+        ...(expectedTargetVersion != null ? { expectedTargetVersion } : {}),
+      }),
+    archivedProjects: () => call('app_project_archived_list', {}),
     dshInventory: (connectionId, refresh = false) =>
       call('app_dsh_inventory', { connectionId: mapTarget(connectionId), refresh }),
     dshWorkspaceGrant: (connectionId, path) =>
@@ -1835,6 +1850,84 @@ async function moveLocalConversation(id, projectId) {
   }
 }
 
+function projectCatalogVersion(projectId) {
+  const proj = (catalog.value?.projects || []).find(p => p && p.id === projectId);
+  return typeof proj?.version === 'number' ? proj.version : null;
+}
+
+function projectLifecycleBridge() {
+  return dshSetupBridge(pairedCreationOwner.value);
+}
+
+async function renameProject(projectId, title) {
+  const clean = String(title || '').trim();
+  const bridge = projectLifecycleBridge();
+  if (!projectId || !clean || !available || typeof bridge.renameProject !== 'function') {
+    throw Error('PROJECT_RENAME_FAILED');
+  }
+  const snapshot = await bridge.renameProject(projectId, clean, projectCatalogVersion(projectId));
+  if (!snapshot) throw Error('PROJECT_RENAME_FAILED');
+  if (!pairedCreationOwner.value) applyCatalogPreferences(snapshot);
+  else void reload();
+  directorySyncRevision.value += 1;
+  return snapshot;
+}
+
+async function archiveProject(projectId, archived = true) {
+  const bridge = projectLifecycleBridge();
+  if (!projectId || !available || typeof bridge.archiveProject !== 'function') {
+    throw Error('PROJECT_ARCHIVE_FAILED');
+  }
+  const snapshot = await bridge.archiveProject(projectId, archived, projectCatalogVersion(projectId));
+  if (!snapshot) throw Error('PROJECT_ARCHIVE_FAILED');
+  if (!pairedCreationOwner.value) applyCatalogPreferences(snapshot);
+  else void reload();
+  directorySyncRevision.value += 1;
+  return snapshot;
+}
+
+async function deleteProject(projectId) {
+  const bridge = projectLifecycleBridge();
+  if (!projectId || !available || typeof bridge.deleteProject !== 'function') {
+    throw Error('PROJECT_DELETE_FAILED');
+  }
+  const snapshot = await bridge.deleteProject(projectId, projectCatalogVersion(projectId));
+  if (!snapshot) throw Error('PROJECT_DELETE_FAILED');
+  if (!pairedCreationOwner.value) applyCatalogPreferences(snapshot);
+  else void reload();
+  directorySyncRevision.value += 1;
+  return snapshot;
+}
+
+async function mergeProjects(sourceProjectId, targetProjectId) {
+  const bridge = projectLifecycleBridge();
+  if (!sourceProjectId || !targetProjectId || sourceProjectId === targetProjectId || !available || typeof bridge.mergeProjects !== 'function') {
+    throw Error('PROJECT_MERGE_FAILED');
+  }
+  const snapshot = await bridge.mergeProjects(
+    sourceProjectId,
+    targetProjectId,
+    projectCatalogVersion(sourceProjectId),
+    projectCatalogVersion(targetProjectId),
+  );
+  if (!snapshot) throw Error('PROJECT_MERGE_FAILED');
+  if (!pairedCreationOwner.value) applyCatalogPreferences(snapshot);
+  else void reload();
+  directorySyncRevision.value += 1;
+  return snapshot;
+}
+
+async function listArchivedProjects() {
+  const bridge = projectLifecycleBridge();
+  if (!available || typeof bridge.archivedProjects !== 'function') return [];
+  try {
+    const res = await bridge.archivedProjects();
+    return Array.isArray(res?.projects) ? res.projects : [];
+  } catch {
+    return [];
+  }
+}
+
 function beginCreateItem(kind, projectId) {
   if (creationBusy.value) return;
   let saved;
@@ -1871,6 +1964,7 @@ function beginCreateItem(kind, projectId) {
   creationWorkspaces.value = [];
   creationWorkspace.value = '';
   creationWorkspaceManual.value = false;
+  creationStartFirstSession.value = true;
   const prefs = kind === 'conversation' ? loadSavedCreatePrefs() : null;
   const savedDevice = String(prefs?.deviceId || '');
   const savedConn = parseNodeConnectionId(savedDevice);
@@ -1885,6 +1979,9 @@ function beginCreateItem(kind, projectId) {
     creationEffort.value = typeof prefs?.effort === 'string' ? prefs.effort : '';
     creationApprovalMode.value = typeof prefs?.approvalMode === 'string' && prefs.approvalMode ? prefs.approvalMode : 'full_auto';
     void selectCreationDevice(devKey, false);
+    if (kind === 'conversation' && projectId) {
+      void applyProjectRouteHintForCreation(projectId);
+    }
     return;
   }
 
@@ -1900,6 +1997,9 @@ function beginCreateItem(kind, projectId) {
   creationModel.value = typeof prefs?.model === 'string' ? prefs.model : '';
   creationEffort.value = typeof prefs?.effort === 'string' ? prefs.effort : '';
   creationApprovalMode.value = typeof prefs?.approvalMode === 'string' && prefs.approvalMode ? prefs.approvalMode : 'full_auto';
+  if (kind === 'conversation' && projectId) {
+    void applyProjectRouteHintForCreation(projectId);
+  }
 }
 
 function unlockRemoteCreation() {
@@ -1911,6 +2011,100 @@ function unlockRemoteCreation() {
   try {
     localStorage.removeItem(creationJournalKey);
   } catch {}
+}
+
+function loadProjectWorkspaceHint(projectId) {
+  if (!projectId || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`bob.projectWorkspaceHint:${projectId}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveProjectWorkspaceHint(projectId, connectionId, workspace) {
+  if (!projectId || !workspace || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(
+      `bob.projectWorkspaceHint:${projectId}`,
+      JSON.stringify({ connectionId: connectionId || '', workspace }),
+    );
+  } catch {}
+}
+
+let projectRouteLookupSeq = 0;
+async function applyProjectRouteHintForCreation(projectId) {
+  if (!projectId || !remoteCreationEnabled.value || creationBusy.value || remoteCreation.value) return;
+  const savedHint = loadProjectWorkspaceHint(projectId);
+  const bridge = dshSetupBridge(pairedCreationOwner.value);
+  const seq = ++projectRouteLookupSeq;
+  try {
+    let targetConnId = savedHint?.connectionId || '';
+    let targetHarness = '';
+    if (typeof bridge?.projectLinks === 'function') {
+      const data = await bridge.projectLinks();
+      if (seq !== projectRouteLookupSeq) return;
+      const links = Array.isArray(data?.links) ? data.links : [];
+      const matched = links.find(l => l && l.project_id === projectId && l.connection_id);
+      if (matched) {
+        targetConnId = matched.connection_id;
+        targetHarness = Object.hasOwn(remoteHarnesses, matched.harness) ? matched.harness : '';
+      }
+    }
+    if (creatingKind.value !== 'conversation' || creatingForProjectId.value !== projectId || creationBusy.value || remoteCreation.value) {
+      return;
+    }
+    if (!targetConnId) return;
+    const node = creationNodes.value.find(
+      n => n.id === targetConnId || (targetConnId === 'local' && (n.isLocal || n.remark === 'web_host')),
+    );
+    if (!node) return;
+    const targetDevKey = nodeCreationKey(node);
+    if (creationDeviceId.value !== targetDevKey) {
+      if (targetHarness) creationMode.value = targetHarness;
+      await selectCreationDevice(targetDevKey, false);
+      if (targetHarness && creationNodeSessionsCache.value[node.id]?.tools?.some(t => t.id === targetHarness && t.installed && t.can_create)) {
+        selectCreationTool(targetHarness);
+      }
+    } else if (targetHarness && creationMode.value !== targetHarness) {
+      if (creationNodeSessionsCache.value[node.id]?.tools?.some(t => t.id === targetHarness && t.installed && t.can_create)) {
+        selectCreationTool(targetHarness);
+      }
+    }
+    if (savedHint?.workspace && !creationWorkspaceManual.value) {
+      creationWorkspace.value = savedHint.workspace;
+    }
+  } catch {}
+}
+
+function switchCreateKind(nextKind) {
+  if (creationBusy.value || remoteCreation.value || creationModeKind.value === 'fork') return;
+  if (nextKind !== 'conversation' && nextKind !== 'project') return;
+  if (creatingKind.value === nextKind) return;
+  creatingKind.value = nextKind;
+  creationError.value = '';
+  creationErrorDetail.value = '';
+  creationWorkspaceManual.value = false;
+  if (nextKind === 'project') {
+    creatingForProjectId.value = null;
+    creationStartFirstSession.value = true;
+    if (creationDeviceId.value === 'local') {
+      creationDeviceId.value = 'none';
+      creationMode.value = 'none';
+      creationConnectionId.value = '';
+    } else if (Object.hasOwn(remoteHarnesses, creationMode.value)) {
+      creationWorkspace.value = suggestProjectSlug(newItemTitle.value);
+    }
+  } else {
+    if (creationDeviceId.value === 'none') {
+      creationDeviceId.value = 'local';
+      creationMode.value = 'local';
+      creationConnectionId.value = '';
+    } else if (Object.hasOwn(remoteHarnesses, creationMode.value)) {
+      creationWorkspace.value = chooseBestWorkspaceForSelection(creationWorkspaces.value);
+    }
+  }
 }
 
 function suggestProjectSlug(title) {
@@ -1937,6 +2131,10 @@ function chooseBestWorkspaceForSelection(workspaces) {
   }
   const list = Array.isArray(workspaces) ? workspaces : [];
   if (typeof catalog !== 'undefined' && creatingForProjectId.value) {
+    const savedHint = loadProjectWorkspaceHint(creatingForProjectId.value);
+    if (savedHint?.workspace && (!savedHint.connectionId || savedHint.connectionId === creationConnectionId.value)) {
+      return savedHint.workspace;
+    }
     const project = (catalog.value?.projects || []).find(item => item.id === creatingForProjectId.value);
     const hint = String(project?.workspace || '').trim();
     if (hint && list.includes(hint)) return hint;
@@ -1969,7 +2167,12 @@ function syncCreationWorkspaceForProject() {
 }
 
 if (typeof watch === 'function') {
-  watch(creatingForProjectId, syncCreationWorkspaceForProject);
+  watch(creatingForProjectId, (pid) => {
+    syncCreationWorkspaceForProject();
+    if (creatingKind.value === 'conversation' && pid && creationModeKind.value !== 'fork') {
+      void applyProjectRouteHintForCreation(pid);
+    }
+  });
 }
 
 async function selectCreationDevice(deviceId, forceRefresh = false, options = {}) {
@@ -2209,8 +2412,9 @@ async function resolveAndGrantCreationWorkspace(bridge, nodeId, rawWorkspace, re
 async function submitRemoteCreation(title, checking) {
   const harness = creationMode.value;
   const isDsh = harness === 'dsh';
+  const workspaceOnlyProject = !checking && creatingKind.value === 'project' && !creationStartFirstSession.value;
   const text = firstSessionMessage.value;
-  if (!isDsh && (!text.trim() || new TextEncoder().encode(text).length > 32000)) {
+  if (!workspaceOnlyProject && !isDsh && (!text.trim() || new TextEncoder().encode(text).length > 32000)) {
     creationError.value = 'createFirstMessageRequired';
     return;
   }
@@ -2230,6 +2434,41 @@ async function submitRemoteCreation(title, checking) {
     return;
   }
   const bridge = dshSetupBridge(owner);
+  if (workspaceOnlyProject) {
+    const resolvedWs = await resolveAndGrantCreationWorkspace(bridge, node.id, rawWs, title);
+    if (!resolvedWs) return;
+    const existingSnap = await bridge.catalog().catch(() => null);
+    const existingProj = (existingSnap?.projects || []).find(
+      p => p && String(p.title || '').trim().toLowerCase() === title.trim().toLowerCase(),
+    );
+    let pid = existingProj?.id || '';
+    let snap = existingSnap;
+    if (!pid) {
+      const wsKey = `bob.wsProjectPending:${node.id}:${title.trim().toLowerCase()}`;
+      try {
+        pid = localStorage.getItem(wsKey) || '';
+        if (!pid) {
+          pid = 'proj-' + crypto.randomUUID().slice(0, 8);
+          localStorage.setItem(wsKey, pid);
+        }
+      } catch {
+        pid = 'proj-' + crypto.randomUUID().slice(0, 8);
+      }
+      snap = await bridge.createProject(pid, title);
+      if (!snap?.projects?.some(project => project.id === pid)) throw Error('PROJECT_CREATE_FAILED');
+      try { localStorage.removeItem(wsKey); } catch {}
+    }
+    saveProjectWorkspaceHint(pid, node.id, resolvedWs);
+    markRecentProject(pid);
+    if (!owner && snap) applyCatalogPreferences(snap);
+    else void reload();
+    creatingKind.value = null;
+    newItemTitle.value = '';
+    creationError.value = '';
+    creationErrorDetail.value = '';
+    directoryCreationRevision.value++;
+    return;
+  }
   let resolvedTitle = String(title || '').trim();
   if (!resolvedTitle && creatingKind.value === 'conversation') {
     resolvedTitle = deriveConversationTitle(text, rawWs);
@@ -2294,12 +2533,6 @@ async function submitRemoteCreation(title, checking) {
     return;
   }
   remoteCreation.value = attempt;
-  if (!checking && attempt.kind === 'project') {
-    const snap = await bridge.createProject(attempt.projectId, attempt.title);
-    if (!snap?.projects?.some(project => project.id === attempt.projectId)) throw Error('PROJECT_CREATE_FAILED');
-    markRecentProject(attempt.projectId);
-    if (!owner) applyCatalogPreferences(snap);
-  }
   let result;
   let sessionId = attempt.sessionId;
   if (isDsh) {
@@ -2370,10 +2603,19 @@ async function submitRemoteCreation(title, checking) {
       initialRequestId: canInstantEnter ? attempt.requestId : null,
     };
   }
+  // Persist new project ONLY after remote session creation succeeds (prevents orphan empty projects)
+  if (attempt.kind === 'project' && attempt.projectId) {
+    const snap = await bridge.createProject(attempt.projectId, attempt.title);
+    if (!snap?.projects?.some(project => project.id === attempt.projectId)) throw Error('PROJECT_CREATE_FAILED');
+    saveProjectWorkspaceHint(attempt.projectId, node.id, attempt.workspace);
+    markRecentProject(attempt.projectId);
+    if (!owner) applyCatalogPreferences(snap);
+  }
   if (attempt.projectId) {
+    const expectedLinkConn = owner && node.id === owner.id ? 'local' : node.id;
     try {
       const links = await bridge.projectLinks();
-      const findLink = link => link.connection_id === node.id && link.harness === harness && link.session_id === sessionId;
+      const findLink = link => link.connection_id === expectedLinkConn && link.harness === harness && link.session_id === sessionId;
       const existing = links.links.find(findLink);
       if (!existing) {
         const saved = await bridge.projectLinkSet({connectionId: node.id, harness, sessionId,
@@ -3278,8 +3520,10 @@ const statusKeys = {
     creationModelOptions,
     creationEffortOptions,
     creationModeKind,
+    creationStartFirstSession,
     creationProgressStatus,
     creationBackground,
+    switchCreateKind,
     expandForkToFullForm,
     minimizeCreationToBackground,
     reopenBackgroundCreation,
@@ -3401,6 +3645,11 @@ const statusKeys = {
     deleteLocalConversation,
     renameLocalConversation,
     moveLocalConversation,
+    renameProject,
+    archiveProject,
+    deleteProject,
+    mergeProjects,
+    listArchivedProjects,
     startCreateProject,
     startCreateConversation,
     startHandoffConversation,

@@ -1,6 +1,7 @@
 import {artifactPath} from '../src/artifact-path.mjs';
 import {isNotAcceptedReceipt} from '../src/native-receipt.mjs';
 import {unconfirmActivity,settleNativeActivity,orderedNativeActivities,waitingNativeApproval} from '../src/native-activity.mjs';
+import {isNativeTextInHistory,selectDeduplicatedNativeMessages} from '../src/native-draft-dedup.mjs';
 import {createChatScroll} from '../src/chat-scroll.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,7 +47,7 @@ function mountDsh(storage = new Map(), overrides = {}) {
     }),
     ...overrides,
   };
-  const context = {artifactPath,isNotAcceptedReceipt,unconfirmActivity,settleNativeActivity,orderedNativeActivities,waitingNativeApproval,
+  const context = {artifactPath,isNotAcceptedReceipt,unconfirmActivity,settleNativeActivity,orderedNativeActivities,waitingNativeApproval,isNativeTextInHistory,selectDeduplicatedNativeMessages,
     createChatScroll,
     createPersistentPreviewCache,
     CHUNK_UPLOAD_THRESHOLD,

@@ -18,6 +18,10 @@ const props = defineProps({
   creationRevision: Number,
   deleteLocal: Function,
   renameLocal: Function,
+  renameProject: Function,
+  archiveProject: Function,
+  deleteProject: Function,
+  mergeProjects: Function,
   compactMobile: { type: Boolean, default: false },
   toolsOpen: { type: Boolean, default: false },
 });
@@ -45,21 +49,160 @@ const menuSession = ref(null);
 const menuMode = ref(''); // 'popover' | 'sheet' | ''
 const menuPos = ref({ left: '0px', top: '0px' });
 
+const projectMenuGroup = ref(null);
+const projectMenuMode = ref(''); // 'popover' | 'sheet' | ''
+const projectMenuPos = ref({ left: '0px', top: '0px' });
+const projectRenameDialog = ref(null);
+const projectRenaming = ref(null);
+const projectRenameDraft = ref('');
+const projectRenameBusy = ref(false);
+const projectRenameError = ref(false);
+const projectDeleteDialog = ref(null);
+const projectDeleting = ref(null);
+const projectDeleteBusy = ref(false);
+const projectDeleteError = ref(false);
+const projectMergeDialog = ref(null);
+const projectMerging = ref(null);
+const projectMergeTargetId = ref('');
+const projectMergeBusy = ref(false);
+const projectMergeError = ref(false);
+
+const canManageProjects = () =>
+  typeof props.renameProject === 'function' ||
+  typeof props.deleteProject === 'function' ||
+  typeof props.archiveProject === 'function' ||
+  typeof props.mergeProjects === 'function';
+
+function closeProjectMenu() {
+  projectMenuGroup.value = null;
+  projectMenuMode.value = '';
+}
+
+function openProjectMenu(group, event) {
+  closeMenu();
+  const mode = props.compactMobile ? 'sheet' : 'popover';
+  if (projectMenuGroup.value?.projectId === group.projectId && projectMenuMode.value === mode) {
+    closeProjectMenu();
+    return;
+  }
+  projectMenuGroup.value = group;
+  projectMenuMode.value = mode;
+  if (mode === 'popover' && event?.currentTarget && typeof window !== 'undefined') {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const menuW = 216;
+    const menuH = 190;
+    const left = Math.min(window.innerWidth - menuW - 8, Math.max(8, rect.right - menuW + 24));
+    const top = Math.min(window.innerHeight - menuH - 8, Math.max(8, rect.bottom + 4));
+    projectMenuPos.value = { left: `${left}px`, top: `${top}px` };
+  }
+}
+
+function confirmProjectRename(group) {
+  closeProjectMenu();
+  projectRenaming.value = group;
+  projectRenameDraft.value = group?.fullName || group?.name || '';
+  projectRenameError.value = false;
+  projectRenameDialog.value?.showModal?.();
+}
+
+async function submitProjectRename() {
+  if (!projectRenaming.value?.projectId || projectRenameBusy.value) return;
+  const clean = projectRenameDraft.value.trim();
+  if (!clean || typeof props.renameProject !== 'function') return;
+  projectRenameBusy.value = true;
+  projectRenameError.value = false;
+  try {
+    await props.renameProject(projectRenaming.value.projectId, clean);
+    projectRenameDialog.value?.close?.();
+  } catch {
+    projectRenameError.value = true;
+  } finally {
+    projectRenameBusy.value = false;
+  }
+}
+
+async function handleProjectArchive(group) {
+  closeProjectMenu();
+  if (!group?.projectId || typeof props.archiveProject !== 'function') return;
+  try {
+    await props.archiveProject(group.projectId, true);
+  } catch {}
+}
+
+function confirmProjectDelete(group) {
+  closeProjectMenu();
+  projectDeleting.value = group;
+  projectDeleteError.value = false;
+  projectDeleteDialog.value?.showModal?.();
+}
+
+async function submitProjectDelete() {
+  if (!projectDeleting.value?.projectId || projectDeleteBusy.value) return;
+  if (typeof props.deleteProject !== 'function') return;
+  projectDeleteBusy.value = true;
+  projectDeleteError.value = false;
+  try {
+    await props.deleteProject(projectDeleting.value.projectId);
+    projectDeleteDialog.value?.close?.();
+  } catch {
+    projectDeleteError.value = true;
+  } finally {
+    projectDeleteBusy.value = false;
+  }
+}
+
+function mergeTargetOptions(sourceId) {
+  return (activeCatalogProjects.value || []).filter(p => p && p.id !== sourceId);
+}
+
+function confirmProjectMerge(group) {
+  closeProjectMenu();
+  const options = mergeTargetOptions(group?.projectId);
+  if (!options.length) return;
+  projectMerging.value = group;
+  projectMergeTargetId.value = options[0].id;
+  projectMergeError.value = false;
+  projectMergeDialog.value?.showModal?.();
+}
+
+async function submitProjectMerge() {
+  if (!projectMerging.value?.projectId || !projectMergeTargetId.value || projectMergeBusy.value) return;
+  if (typeof props.mergeProjects !== 'function') return;
+  projectMergeBusy.value = true;
+  projectMergeError.value = false;
+  try {
+    await props.mergeProjects(projectMerging.value.projectId, projectMergeTargetId.value);
+    projectMergeDialog.value?.close?.();
+  } catch {
+    projectMergeError.value = true;
+  } finally {
+    projectMergeBusy.value = false;
+  }
+}
+
 function closeMenu() {
   menuSession.value = null;
   menuMode.value = '';
 }
 
 function handleGlobalPointerDown(event) {
-  if (!menuSession.value || menuMode.value !== 'popover') return;
   const target = event?.target;
-  if (target?.closest?.('.dir-popover-menu') || target?.closest?.('[data-dir-menu-trigger]')) return;
-  closeMenu();
+  if (menuSession.value && menuMode.value === 'popover') {
+    if (!target?.closest?.('.dir-popover-menu') && !target?.closest?.('[data-dir-menu-trigger]')) {
+      closeMenu();
+    }
+  }
+  if (projectMenuGroup.value && projectMenuMode.value === 'popover') {
+    if (!target?.closest?.('.dir-popover-menu') && !target?.closest?.('[data-dir-project-menu-trigger]')) {
+      closeProjectMenu();
+    }
+  }
 }
 
 function handleGlobalKeydown(event) {
-  if (event?.key === 'Escape' && menuSession.value) {
-    closeMenu();
+  if (event?.key === 'Escape') {
+    if (menuSession.value) closeMenu();
+    if (projectMenuGroup.value) closeProjectMenu();
   }
 }
 
@@ -281,6 +424,9 @@ const rowTooltip = s => {
        <button type="button" class="dir-ghost-btn" :title="t('projectDetail')" :aria-label="t('projectDetail')" @click.stop.prevent="emit('open-project-detail', group.projectId)">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
        </button>
+       <button v-if="canManageProjects()" type="button" class="dir-ghost-btn" data-dir-project-menu-trigger :title="t('projectActionsMore')" :aria-label="t('projectActionsMore')" @click.stop.prevent="openProjectMenu(group, $event)">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+       </button>
       </span>
      </span>
     </summary>
@@ -416,6 +562,78 @@ const rowTooltip = s => {
     </div>
    </div>
   </Teleport>
+
+  <!-- Project Management Popover / Mobile Sheet -->
+  <Teleport to="body">
+   <div v-if="projectMenuGroup && projectMenuMode === 'popover'" class="dir-popover-menu" :style="projectMenuPos" role="menu">
+    <button v-if="typeof props.renameProject === 'function'" type="button" class="dir-pop-item" @click="confirmProjectRename(projectMenuGroup)">{{ t('projectRenameAction') }}</button>
+    <button v-if="typeof props.mergeProjects === 'function' && mergeTargetOptions(projectMenuGroup.projectId).length > 0" type="button" class="dir-pop-item" @click="confirmProjectMerge(projectMenuGroup)">{{ t('projectMergeAction') }}</button>
+    <button v-if="typeof props.archiveProject === 'function'" type="button" class="dir-pop-item" @click="handleProjectArchive(projectMenuGroup)">{{ t('projectArchiveAction') }}</button>
+    <template v-if="typeof props.deleteProject === 'function'">
+     <div class="dir-pop-sep"></div>
+     <button type="button" class="dir-pop-item danger" @click="confirmProjectDelete(projectMenuGroup)">{{ t('projectDeleteAction') }}</button>
+    </template>
+   </div>
+  </Teleport>
+
+  <Teleport to="body">
+   <div v-if="projectMenuGroup && projectMenuMode === 'sheet'" class="dir-sheet-backdrop" @click.self="closeProjectMenu">
+    <div class="dir-mobile-sheet" role="dialog" :aria-label="t('projectActionsMore')">
+     <div class="dir-sheet-handle" aria-hidden="true"></div>
+     <div class="dir-sheet-title">{{ projectMenuGroup.fullName || projectMenuGroup.name }}</div>
+     <button v-if="typeof props.renameProject === 'function'" type="button" class="dir-pop-item" @click="confirmProjectRename(projectMenuGroup)">{{ t('projectRenameAction') }}</button>
+     <button v-if="typeof props.mergeProjects === 'function' && mergeTargetOptions(projectMenuGroup.projectId).length > 0" type="button" class="dir-pop-item" @click="confirmProjectMerge(projectMenuGroup)">{{ t('projectMergeAction') }}</button>
+     <button v-if="typeof props.archiveProject === 'function'" type="button" class="dir-pop-item" @click="handleProjectArchive(projectMenuGroup)">{{ t('projectArchiveAction') }}</button>
+     <template v-if="typeof props.deleteProject === 'function'">
+      <div class="dir-pop-sep"></div>
+      <button type="button" class="dir-pop-item danger" @click="confirmProjectDelete(projectMenuGroup)">{{ t('projectDeleteAction') }}</button>
+     </template>
+    </div>
+   </div>
+  </Teleport>
+
+  <dialog ref="projectRenameDialog" class="directory-delete-dialog directory-rename-dialog" :aria-label="t('projectRenameTitle')"
+    @cancel="projectRenameBusy && $event.preventDefault()" @close="projectRenaming = null">
+   <form @submit.prevent="submitProjectRename">
+    <h3>{{ t('projectRenameTitle') }}</h3>
+    <input v-model="projectRenameDraft" type="text" maxlength="256" class="directory-rename-input" :placeholder="t('projectRenamePlaceholder')" :disabled="projectRenameBusy" autofocus />
+    <p v-if="projectRenameError" role="alert">{{ t('projectRenameFailed') }}</p>
+    <div class="directory-delete-actions">
+     <button type="button" :disabled="projectRenameBusy" @click="projectRenameDialog.close()">{{ t('cancelAction') }}</button>
+     <button type="submit" :disabled="projectRenameBusy || !projectRenameDraft.trim()">{{ t('renameSessionSave') }}</button>
+    </div>
+   </form>
+  </dialog>
+
+  <dialog ref="projectMergeDialog" class="directory-delete-dialog directory-rename-dialog" :aria-label="t('projectMergeTitle')"
+    @cancel="projectMergeBusy && $event.preventDefault()" @close="projectMerging = null">
+   <form @submit.prevent="submitProjectMerge">
+    <h3>{{ t('projectMergeTitle') }}</h3>
+    <p class="directory-rename-hint">{{ t('projectMergeDesc', { title: projectMerging?.fullName || projectMerging?.name || '' }) }}</p>
+    <label class="dir-pop-label">{{ t('projectMergeTargetLabel') }}</label>
+    <select v-model="projectMergeTargetId" class="dir-pop-select" :disabled="projectMergeBusy">
+     <option v-for="p in mergeTargetOptions(projectMerging?.projectId)" :key="p.id" :value="p.id">{{ p.title }}</option>
+    </select>
+    <p v-if="projectMergeError" role="alert">{{ t('projectMergeFailed') }}</p>
+    <div class="directory-delete-actions">
+     <button type="button" :disabled="projectMergeBusy" @click="projectMergeDialog.close()">{{ t('cancelAction') }}</button>
+     <button type="submit" :disabled="projectMergeBusy || !projectMergeTargetId">{{ t('projectMergeConfirm') }}</button>
+    </div>
+   </form>
+  </dialog>
+
+  <dialog ref="projectDeleteDialog" class="directory-delete-dialog" :aria-label="t('projectDeleteTitle')"
+    @cancel="projectDeleteBusy && $event.preventDefault()" @close="projectDeleting = null">
+   <form @submit.prevent="submitProjectDelete">
+    <h3>{{ t('projectDeleteTitle') }}</h3>
+    <p>{{ (projectDeleting?.items?.length || 0) > 0 ? t('projectDeleteConfirmWithItems', { title: projectDeleting?.fullName || projectDeleting?.name || '', count: projectDeleting?.items?.length || 0 }) : t('projectDeleteConfirmEmpty', { title: projectDeleting?.fullName || projectDeleting?.name || '' }) }}</p>
+    <p v-if="projectDeleteError" role="alert">{{ t('projectDeleteFailed') }}</p>
+    <div class="directory-delete-actions">
+     <button type="button" autofocus :disabled="projectDeleteBusy" @click="projectDeleteDialog.close()">{{ t('cancelAction') }}</button>
+     <button type="submit" class="directory-delete-confirm" :disabled="projectDeleteBusy">{{ t('projectDeleteConfirmBtn') }}</button>
+    </div>
+   </form>
+  </dialog>
 
   <dialog ref="deleteDialog" class="directory-delete-dialog" :aria-label="t('localConversationDelete')"
     @cancel="deleteBusy && $event.preventDefault()" @close="deleting = null">

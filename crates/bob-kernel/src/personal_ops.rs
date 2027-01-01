@@ -1836,10 +1836,18 @@ impl Store {
                     if note.version > cur_ver
                         || (note.version == cur_ver && note.updated_at >= cur_updated)
                     {
+                        if let Some(ref pid) = note.project_id {
+                            tx.execute(
+                                "INSERT OR IGNORE INTO projects(id,title,acceptance,status,version,created_at,updated_at)
+                                 VALUES(?1,'Synced Project','home','active',1,?2,?2)",
+                                params![pid, note.created_at],
+                            )?;
+                        }
                         tx.execute(
-                            "UPDATE notes SET title=?2, body_markdown=?3, tags_json=?4, acceptance='home', version=?5, updated_at=?6 WHERE id=?1",
+                            "UPDATE notes SET project_id=?2, title=?3, body_markdown=?4, tags_json=?5, acceptance='home', version=?6, updated_at=?7 WHERE id=?1",
                             params![
                                 note.id,
+                                note.project_id,
                                 note.title,
                                 note.body_markdown,
                                 tags_json,

@@ -46,6 +46,26 @@ const props = defineProps({
     type: Function,
     default: null,
   },
+  renameProject: {
+    type: Function,
+    default: null,
+  },
+  archiveProject: {
+    type: Function,
+    default: null,
+  },
+  deleteProject: {
+    type: Function,
+    default: null,
+  },
+  mergeProjects: {
+    type: Function,
+    default: null,
+  },
+  listArchivedProjects: {
+    type: Function,
+    default: null,
+  },
 });
 
 const emit = defineEmits([
@@ -360,9 +380,112 @@ function toggleProjectTodo(todo) {
 function submitProject() {
   const title = newProjectTitle.value.trim();
   if (!title) return;
+  const dup = projects.value.find(p => String(p.title || '').trim().toLowerCase() === title.toLowerCase());
+  if (dup) {
+    expandedProjects[dup.id] = true;
+    showNewProjectForm.value = false;
+    newProjectTitle.value = '';
+    return;
+  }
   emit('create-project', title);
   newProjectTitle.value = '';
   showNewProjectForm.value = false;
+}
+
+const projectActionBusyId = ref('');
+const projectActionError = ref('');
+const renamingProjId = ref('');
+const renameProjDraft = ref('');
+const mergingProjId = ref('');
+const mergeTargetProjId = ref('');
+const deletingProjId = ref('');
+const archivedProjectsList = ref([]);
+const archivedSectionOpen = ref(false);
+
+async function loadArchivedProjects() {
+  if (typeof props.listArchivedProjects !== 'function') return;
+  archivedProjectsList.value = await props.listArchivedProjects();
+}
+
+function toggleArchivedSection() {
+  archivedSectionOpen.value = !archivedSectionOpen.value;
+  if (archivedSectionOpen.value) void loadArchivedProjects();
+}
+
+function startInlineRenameProject(proj) {
+  renamingProjId.value = proj.id;
+  renameProjDraft.value = proj.title || '';
+  mergingProjId.value = '';
+  deletingProjId.value = '';
+  projectActionError.value = '';
+}
+
+async function confirmInlineRenameProject(projId) {
+  const clean = renameProjDraft.value.trim();
+  if (!clean || typeof props.renameProject !== 'function') return;
+  projectActionBusyId.value = projId;
+  projectActionError.value = '';
+  try {
+    await props.renameProject(projId, clean);
+    renamingProjId.value = '';
+  } catch {
+    projectActionError.value = t('projectRenameFailed');
+  } finally {
+    projectActionBusyId.value = '';
+  }
+}
+
+function startInlineMergeProject(proj) {
+  const targets = projects.value.filter(p => p.id !== proj.id);
+  if (!targets.length) return;
+  mergingProjId.value = proj.id;
+  mergeTargetProjId.value = targets[0].id;
+  renamingProjId.value = '';
+  deletingProjId.value = '';
+  projectActionError.value = '';
+}
+
+async function confirmInlineMergeProject(projId) {
+  if (!mergeTargetProjId.value || typeof props.mergeProjects !== 'function') return;
+  projectActionBusyId.value = projId;
+  projectActionError.value = '';
+  try {
+    await props.mergeProjects(projId, mergeTargetProjId.value);
+    mergingProjId.value = '';
+  } catch {
+    projectActionError.value = t('projectMergeFailed');
+  } finally {
+    projectActionBusyId.value = '';
+  }
+}
+
+async function handleInlineArchiveProject(projId, archived = true) {
+  if (typeof props.archiveProject !== 'function') return;
+  projectActionBusyId.value = projId;
+  projectActionError.value = '';
+  try {
+    await props.archiveProject(projId, archived);
+    if (archivedSectionOpen.value) void loadArchivedProjects();
+  } catch {
+    projectActionError.value = t('projectDeleteFailed');
+  } finally {
+    projectActionBusyId.value = '';
+  }
+}
+
+async function confirmInlineDeleteProject(projId) {
+  if (typeof props.deleteProject !== 'function') return;
+  projectActionBusyId.value = projId;
+  projectActionError.value = '';
+  try {
+    await props.deleteProject(projId);
+    deletingProjId.value = '';
+    if (archivedSectionOpen.value) void loadArchivedProjects();
+  } catch {
+    projectActionError.value = t('projectDeleteFailed');
+  } finally {
+    projectActionBusyId.value = '';
+  }
 }
 </script>
 
@@ -747,8 +870,58 @@ function submitProject() {
                 </form>
               </div>
             </details>
+
+            <!-- Project Governance Actions: Rename / Merge / Archive / Delete -->
+            <div v-if="typeof props.renameProject === 'function' || typeof props.deleteProject === 'function'" class="ux2-proj-manage-bar">
+              <div class="ux2-proj-manage-btns">
+                <button v-if="typeof props.renameProject === 'function'" type="button" class="mini-ghost-btn" :disabled="projectActionBusyId === proj.id" @click="startInlineRenameProject(proj)">{{ t('projectRenameAction') }}</button>
+                <button v-if="typeof props.mergeProjects === 'function' && projects.length > 1" type="button" class="mini-ghost-btn" :disabled="projectActionBusyId === proj.id" @click="startInlineMergeProject(proj)">{{ t('projectMergeAction') }}</button>
+                <button v-if="typeof props.archiveProject === 'function'" type="button" class="mini-ghost-btn" :disabled="projectActionBusyId === proj.id" @click="handleInlineArchiveProject(proj.id, true)">{{ t('projectArchiveAction') }}</button>
+                <button v-if="typeof props.deleteProject === 'function'" type="button" class="mini-ghost-btn ux2-danger-btn" :disabled="projectActionBusyId === proj.id" @click="deletingProjId = deletingProjId === proj.id ? '' : proj.id; renamingProjId = ''; mergingProjId = ''">{{ t('projectDeleteAction') }}</button>
+              </div>
+
+              <form v-if="renamingProjId === proj.id" class="ux2-proj-inline-panel" @submit.prevent="confirmInlineRenameProject(proj.id)">
+                <input v-model="renameProjDraft" type="text" maxlength="256" class="work-inline-todo-input" :placeholder="t('projectRenamePlaceholder')" />
+                <button type="submit" class="primary-action-btn" :disabled="!renameProjDraft.trim() || projectActionBusyId === proj.id">{{ t('renameSessionSave') }}</button>
+                <button type="button" class="mini-ghost-btn" @click="renamingProjId = ''">{{ t('cancelAction') }}</button>
+              </form>
+
+              <form v-if="mergingProjId === proj.id" class="ux2-proj-inline-panel" @submit.prevent="confirmInlineMergeProject(proj.id)">
+                <p class="ux2-proj-inline-hint">{{ t('projectMergeDesc', { title: proj.title }) }}</p>
+                <div class="ux2-proj-inline-row">
+                  <select v-model="mergeTargetProjId" class="ux2-move-select">
+                    <option v-for="opt in projects.filter(p => p.id !== proj.id)" :key="opt.id" :value="opt.id">{{ opt.title }}</option>
+                  </select>
+                  <button type="submit" class="primary-action-btn" :disabled="!mergeTargetProjId || projectActionBusyId === proj.id">{{ t('projectMergeConfirm') }}</button>
+                  <button type="button" class="mini-ghost-btn" @click="mergingProjId = ''">{{ t('cancelAction') }}</button>
+                </div>
+              </form>
+
+              <div v-if="deletingProjId === proj.id" class="ux2-proj-inline-panel ux2-proj-inline-danger">
+                <p class="ux2-proj-inline-hint">{{ projectConversations(proj.id).length > 0 ? t('projectDeleteConfirmWithItems', { title: proj.title, count: projectConversations(proj.id).length }) : t('projectDeleteConfirmEmpty', { title: proj.title }) }}</p>
+                <div class="ux2-proj-inline-row">
+                  <button type="button" class="mini-ghost-btn ux2-danger-btn" :disabled="projectActionBusyId === proj.id" @click="confirmInlineDeleteProject(proj.id)">{{ t('projectDeleteConfirmBtn') }}</button>
+                  <button type="button" class="mini-ghost-btn" @click="deletingProjId = ''">{{ t('cancelAction') }}</button>
+                </div>
+              </div>
+
+              <p v-if="projectActionError && (renamingProjId === proj.id || mergingProjId === proj.id || deletingProjId === proj.id)" class="ux2-proj-inline-hint" role="alert">{{ projectActionError }}</p>
+            </div>
           </div>
         </article>
+
+        <!-- Archived Projects Recovery Toggle -->
+        <div v-if="typeof props.listArchivedProjects === 'function'" class="ux2-archived-wrap">
+          <button type="button" class="mini-ghost-btn" @click="toggleArchivedSection">
+            {{ t('projectArchivedSection') }}
+          </button>
+          <div v-if="archivedSectionOpen && archivedProjectsList.length" class="ux2-archived-list">
+            <div v-for="ap in archivedProjectsList" :key="ap.id" class="ux2-session-item">
+              <span class="ux2-session-link">{{ ap.title }}</span>
+              <button type="button" class="mini-ghost-btn" :disabled="projectActionBusyId === ap.id" @click="handleInlineArchiveProject(ap.id, false)">{{ t('projectRestoreAction') }}</button>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- First-Screen Priority 2: Connected Cloud Online Projects (if connected) -->
@@ -1240,5 +1413,76 @@ function submitProject() {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.ux2-proj-manage-bar {
+  margin-top: 0.65rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.ux2-proj-manage-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.ux2-danger-btn {
+  color: var(--color-error);
+  border-color: color-mix(in srgb, var(--color-error) 42%, var(--border-color));
+}
+
+.ux2-danger-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-error) 12%, var(--bg-secondary));
+}
+
+.ux2-proj-inline-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: var(--radius-sm, 8px);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.ux2-proj-inline-danger {
+  border-color: color-mix(in srgb, var(--color-error) 42%, var(--border-color));
+  background: color-mix(in srgb, var(--color-error) 7%, var(--bg-secondary));
+}
+
+.ux2-proj-inline-hint {
+  margin: 0;
+  width: 100%;
+  font-size: var(--text-xs, 0.78rem);
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.ux2-proj-inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+}
+
+.ux2-archived-wrap {
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
+}
+
+.ux2-archived-list {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
 }
 </style>

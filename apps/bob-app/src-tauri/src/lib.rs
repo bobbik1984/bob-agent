@@ -272,6 +272,121 @@ async fn app_project_create(
 }
 
 #[tauri::command]
+async fn app_project_rename(
+    state: State<'_, AppState>,
+    project_id: String,
+    title: String,
+    expected_version: Option<i64>,
+) -> Result<CatalogSnapshot, &'static str> {
+    let state = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_app(&state, |app| {
+            app.rename_project(&project_id, &title, expected_version, now()?)
+                .map_err(|e| match e {
+                    bob_kernel::outbox::Error::IdentityConflict => "PROJECT_VERSION_CONFLICT",
+                    _ => "PROJECT_RENAME_FAILED",
+                })?;
+            app.catalog_snapshot()
+                .map_err(|_| "CATALOG_READ_FAILED")
+        })
+    })
+    .await
+    .map_err(|_| "PROJECT_RENAME_FAILED")?
+}
+
+#[tauri::command]
+async fn app_project_archive(
+    state: State<'_, AppState>,
+    project_id: String,
+    archived: Option<bool>,
+    expected_version: Option<i64>,
+) -> Result<CatalogSnapshot, &'static str> {
+    let state = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_app(&state, |app| {
+            app.set_project_archived(&project_id, archived.unwrap_or(true), expected_version, now()?)
+                .map_err(|e| match e {
+                    bob_kernel::outbox::Error::IdentityConflict => "PROJECT_VERSION_CONFLICT",
+                    _ => "PROJECT_ARCHIVE_FAILED",
+                })?;
+            app.catalog_snapshot()
+                .map_err(|_| "CATALOG_READ_FAILED")
+        })
+    })
+    .await
+    .map_err(|_| "PROJECT_ARCHIVE_FAILED")?
+}
+
+#[tauri::command]
+async fn app_project_delete(
+    state: State<'_, AppState>,
+    project_id: String,
+    expected_version: Option<i64>,
+) -> Result<CatalogSnapshot, &'static str> {
+    let state = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_app(&state, |app| {
+            app.delete_project(&project_id, expected_version, now()?)
+                .map_err(|e| match e {
+                    bob_kernel::outbox::Error::IdentityConflict => "PROJECT_VERSION_CONFLICT",
+                    _ => "PROJECT_DELETE_FAILED",
+                })?;
+            app.catalog_snapshot()
+                .map_err(|_| "CATALOG_READ_FAILED")
+        })
+    })
+    .await
+    .map_err(|_| "PROJECT_DELETE_FAILED")?
+}
+
+#[tauri::command]
+async fn app_project_merge(
+    state: State<'_, AppState>,
+    source_project_id: String,
+    target_project_id: String,
+    expected_source_version: Option<i64>,
+    expected_target_version: Option<i64>,
+) -> Result<CatalogSnapshot, &'static str> {
+    let state = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_app(&state, |app| {
+            app.merge_projects(
+                &source_project_id,
+                &target_project_id,
+                expected_source_version,
+                expected_target_version,
+                now()?,
+            )
+            .map_err(|e| match e {
+                bob_kernel::outbox::Error::IdentityConflict => "PROJECT_VERSION_CONFLICT",
+                _ => "PROJECT_MERGE_FAILED",
+            })?;
+            app.catalog_snapshot()
+                .map_err(|_| "CATALOG_READ_FAILED")
+        })
+    })
+    .await
+    .map_err(|_| "PROJECT_MERGE_FAILED")?
+}
+
+#[tauri::command]
+async fn app_project_archived_list(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, &'static str> {
+    let state = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        with_app(&state, |app| {
+            let archived = app
+                .list_archived_projects()
+                .map_err(|_| "CATALOG_READ_FAILED")?;
+            Ok(serde_json::json!({ "projects": archived }))
+        })
+    })
+    .await
+    .map_err(|_| "CATALOG_READ_FAILED")?
+}
+
+#[tauri::command]
 async fn app_conversation_create(
     state: State<'_, AppState>,
     conversation_id: String,
@@ -1248,6 +1363,11 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
             app_catalog,
             app_assistant_conversation,
             app_project_create,
+            app_project_rename,
+            app_project_archive,
+            app_project_delete,
+            app_project_merge,
+            app_project_archived_list,
             app_conversation_create,
             app_conversation_rename,
             app_conversation_move,

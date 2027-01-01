@@ -21,6 +21,7 @@ import {CHUNK_UPLOAD_THRESHOLD,MAX_ATTACHMENT_BYTES,bytesToBase64,prepareAttachm
 import { buildHarnessEffortOptions, buildHarnessModelOptions, resolveModelLabel, resolveEffortLabel } from '../harness-models.mjs';
 import { loadQueueState, saveQueueState, loadQueuedMessages, saveQueuedMessages, enqueueQueuedMessage, insertQueuedMessageAt, prependQueuedMessages, removeQueuedMessage, takeQueuedMessage, updateQueuedMessage, buildSteerContinuationPrompt, coalesceQueuedMessages, queuePreviewText } from '../chat-queue.mjs';
 import { appendComparePrompt } from '../mobile-ux-helpers.mjs';
+import { isNativeTextInHistory, selectDeduplicatedNativeMessages } from '../native-draft-dedup.mjs';
 const props=defineProps({nodes:{type:Array,default:()=>[]}, target:{type:Object,default:null}});
 const {t, locale}=useI18n();
 const connection=ref(''), sessions=ref([]), selected=ref(null), history=ref(null), search=ref(''), busy=ref(false), sending=ref(false), error=ref(''), notice=ref(''), draft=ref(''), pending=ref(null);
@@ -1239,13 +1240,7 @@ async function refreshNativeEvents(){
 // A live turn can contain several assistant records separated by tool output.
 // Compare ordered paragraphs within one user-bounded run, never across turns.
 function nativeTextInHistory(text){
- const normalize=value=>String(value??'').replace(/\s+/g,' ').trim();
- const chunks=String(text??'').split(/\n\s*\n/).map(normalize).filter(Boolean);
- if(!chunks.length)return false;
- const runs=[];let run=[];
- for(const m of history.value?.messages||[]){if(m.role==='user'){if(run.length)runs.push(run.join(' '));run=[];}else if(m.role==='assistant')run.push(normalize(m.text));}
- if(run.length)runs.push(run.join(' '));
- return runs.some(body=>{let offset=0;for(const chunk of chunks){const at=body.indexOf(chunk,offset);if(at<0)return false;offset=at+chunk.length;}return true;});
+ return isNativeTextInHistory(text, history.value?.messages||[]);
 }
 const nativeActivities=computed(()=>{
  const ordered=orderedNativeActivities(nativeDrafts.value);
@@ -1362,40 +1357,11 @@ async function decidePermission(requestId,permissionId,optionId){
  finally{busyPermission.value='';}
 }
 
-function stripHistoryPrefix(text){
- const normalize=value=>String(value??'').replace(/\s+/g,' ').trim();
- const parts=String(text??'').split(/\n\s*\n/);
- const chunks=parts.map(p=>p.trim()).filter(Boolean);
- if(!chunks.length)return '';
- const msgs=history.value?.messages||[];
- let lastUserIdx=-1;
- for(let i=msgs.length-1;i>=0;i--){if(msgs[i]?.role==='user'){lastUserIdx=i;break;}}
- const latestRun=msgs.slice(lastUserIdx+1).filter(m=>m?.role==='assistant').map(m=>normalize(m.text)).join(' ');
- if(!latestRun)return String(text??'');
- let drop=0,offset=0;
- while(drop<chunks.length){
-  const norm=normalize(chunks[drop]);
-  const at=latestRun.indexOf(norm,offset);
-  if(at<0)break;
-  offset=at+norm.length;
-  drop++;
- }
- return chunks.slice(drop).join('\n\n');
-}
-const nativeMessages=computed(()=>{
- const time=value=>typeof value==='number'?value:Date.parse(value)||0;
- const latestUser=Math.max(0,...(history.value?.messages||[]).filter(m=>m.role==='user').map(m=>time(m.created_at||m.createdAt||m.timestamp)));
- const hasOwnedActive=Object.entries(nativeDrafts.value).some(([id,v])=>!String(id||'').startsWith('external-codex-')&&(v?.active===true||!v?.terminal||id===awaitingReply.value));
- // Historical checkpoints restore receipt state; they are not new replies to a later user turn.
- return Object.entries(nativeDrafts.value)
-  .filter(([id,v])=>{
-   if(String(id||'').startsWith('external-codex-')&&hasOwnedActive)return false;
-   return v.text&&!v.unconfirmed&&!(v.terminal&&id!==awaitingReply.value&&time(v.timestamp)>0&&time(v.timestamp)<latestUser)&&!nativeTextInHistory(v.text);
-  })
-  .map(([id,v])=>({...v,id,text:stripHistoryPrefix(v.text)}))
-  .filter(v=>Boolean(v.text&&v.text.trim()))
-  .sort((a,b)=>time(a.timestamp)-time(b.timestamp));
-});
+const nativeMessages=computed(()=>selectDeduplicatedNativeMessages({
+ drafts:nativeDrafts.value,
+ historyMessages:history.value?.messages||[],
+ awaitingReplyId:awaitingReply.value,
+}));
 const displayMessages=computed(()=>{
  const raw=history.value?.messages||[];
  if(!raw.length)return [];

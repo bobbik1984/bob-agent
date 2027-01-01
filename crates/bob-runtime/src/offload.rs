@@ -19,7 +19,7 @@ use crate::tool_bus::{ActionRiskLevel, CardField, StructuredCard};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -29,11 +29,15 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 pub const MAX_COLAB_SCRIPT_BYTES: usize = 100 * 1024;
+pub const MAX_BLENDER_SCRIPT_BYTES: usize = 256 * 1024;
+pub const MAX_BLENDER_FRAMES: usize = 16;
+pub const MAX_OFFLOAD_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_OFFLOAD_BUNDLE_FILES: usize = 1024;
 pub const MAX_OFFLOAD_VIEWS: usize = 8;
 pub const MAX_TOTAL_CAPTURE_FRAMES: u32 = 30;
 pub const DEFAULT_PREVIEW_TTL_SECS: u64 = 420;
 pub const MAX_PREVIEW_TTL_SECS: u64 = 600;
-pub const MAX_OFFLOAD_MEDIA_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_OFFLOAD_MEDIA_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_DOC_EXCERPT_FILE_BYTES: u64 = 256 * 1024;
 pub const VALID_COLAB_GPU_TIERS: [&str; 6] = ["CPU", "T4", "L4", "A100", "G4", "H100"];
 
@@ -68,6 +72,46 @@ pub struct HostResourceSnapshot {
     pub has_browser: bool,
     pub has_colab_cli: bool,
     pub has_gpu: bool,
+    #[serde(default)]
+    pub has_blender: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blender_version: Option<String>,
+    #[serde(default)]
+    pub has_godot: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub godot_version: Option<String>,
+    #[serde(default)]
+    pub compute_workers_enabled: bool,
+}
+
+/// Checks whether this node has explicitly enabled remote paired-device execution of
+/// high-privilege compute workers (`app_node_offload_blender_worker`, `app_node_offload_godot_worker`).
+/// Opt-in via `<data_dir>/compute_worker_policy.json` (`{"allow_paired_compute_workers": true}`)
+/// or environment variable `BOB_ALLOW_PAIRED_COMPUTE_WORKERS=1`.
+pub fn compute_workers_enabled_for_dir(data_dir: &Path) -> bool {
+    if let Ok(val) = std::env::var("BOB_ALLOW_PAIRED_COMPUTE_WORKERS") {
+        let low = val.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "1" | "true" | "yes" | "on") {
+            return true;
+        }
+        if matches!(low.as_str(), "0" | "false" | "no" | "off") {
+            return false;
+        }
+    }
+    let policy_path = data_dir.join("compute_worker_policy.json");
+    if let Ok(meta) = std::fs::symlink_metadata(&policy_path) {
+        if meta.is_file() && !meta.file_type().is_symlink() && meta.len() <= 16 * 1024 {
+            if let Ok(raw) = std::fs::read(&policy_path) {
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&raw) {
+                    return parsed
+                        .get("allow_paired_compute_workers")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                }
+            }
+        }
+    }
+    false
 }
 
 fn command_exists(candidates: &[&str], arg: &str) -> bool {
@@ -152,6 +196,290 @@ pub fn find_colab_cli_path() -> Option<PathBuf> {
     None
 }
 
+fn scan_dir_for_exe(dir: &Path, depth: usize, matcher: &dyn Fn(&str) -> bool) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut subdirs = Vec::new();
+    let mut matches = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if p.is_file() && matcher(&name) {
+            #[cfg(not(windows))]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(m) = entry.metadata() {
+                    if (m.permissions().mode() & 0o111) == 0 {
+                        continue;
+                    }
+                }
+            }
+            matches.push(p);
+        } else if depth > 0 && p.is_dir() && !name.starts_with('.') {
+            subdirs.push(p);
+        }
+    }
+    if !matches.is_empty() {
+        matches.sort();
+        // Prefer latest versioned binary (lexicographically highest)
+        return matches.pop();
+    }
+    subdirs.sort();
+    subdirs.reverse();
+    for sub in subdirs.into_iter().take(24) {
+        if let Some(found) = scan_dir_for_exe(&sub, depth - 1, matcher) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn find_blender_binary() -> Option<String> {
+    if let Ok(explicit) = std::env::var("BOB_BLENDER_BIN") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(out) = Command::new("where").arg("blender").output() {
+            if out.status.success() {
+                if let Some(line) = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty() && Path::new(l).is_file())
+                {
+                    return Some(line.to_string());
+                }
+            }
+        }
+        let mut bases: Vec<PathBuf> = vec![
+            PathBuf::from(r"C:\Program Files\Blender Foundation"),
+            PathBuf::from(r"D:\Tools"),
+            PathBuf::from(r"C:\Tools"),
+        ];
+        if let Ok(la) = std::env::var("LOCALAPPDATA") {
+            bases.push(PathBuf::from(la).join("Programs"));
+        }
+        if let Ok(up) = std::env::var("USERPROFILE") {
+            bases.push(PathBuf::from(&up).join("Tools"));
+            bases.push(PathBuf::from(up).join("bin"));
+        }
+        let is_blender = |n: &str| n.eq_ignore_ascii_case("blender.exe");
+        for base in bases {
+            if let Some(found) = scan_dir_for_exe(&base, 2, &is_blender) {
+                return Some(found.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(out) = Command::new("which").arg("blender").output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() && Path::new(&s).is_file() {
+                    return Some(s);
+                }
+            }
+        }
+        let mut bases: Vec<PathBuf> = vec![
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/snap/bin"),
+            PathBuf::from("/opt"),
+        ];
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            bases.push(h.join(".local/bin"));
+            bases.push(h.join("bin"));
+            bases.push(h.join("tools"));
+        }
+        let is_blender = |n: &str| n == "blender";
+        for base in bases {
+            if let Some(found) = scan_dir_for_exe(&base, 2, &is_blender) {
+                return Some(found.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+}
+
+pub fn find_godot_binary() -> Option<String> {
+    if let Ok(explicit) = std::env::var("BOB_GODOT_BIN") {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    #[cfg(windows)]
+    {
+        for name in ["godot4", "godot", "godot_console"] {
+            if let Ok(out) = Command::new("where").arg(name).output() {
+                if out.status.success() {
+                    if let Some(line) = String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty() && Path::new(l).is_file())
+                    {
+                        return Some(line.to_string());
+                    }
+                }
+            }
+        }
+        let mut bases: Vec<PathBuf> = vec![
+            PathBuf::from(r"D:\Tools"),
+            PathBuf::from(r"C:\Tools"),
+            PathBuf::from(r"D:\Godot"),
+            PathBuf::from(r"C:\Godot"),
+            PathBuf::from(r"C:\Program Files\Godot"),
+        ];
+        if let Ok(la) = std::env::var("LOCALAPPDATA") {
+            bases.push(PathBuf::from(la).join("Programs"));
+        }
+        if let Ok(up) = std::env::var("USERPROFILE") {
+            bases.push(PathBuf::from(&up).join("Tools"));
+            bases.push(PathBuf::from(up).join("bin"));
+        }
+        let is_godot = |n: &str| {
+            let low = n.to_ascii_lowercase();
+            low == "godot.exe"
+                || low == "godot4.exe"
+                || low == "godot_console.exe"
+                || (low.starts_with("godot_v4.")
+                    && low.ends_with(".exe")
+                    && !low.contains("uninstall")
+                    && !low.contains("setup")
+                    && !low.contains("installer"))
+        };
+        for base in bases {
+            if let Some(found) = scan_dir_for_exe(&base, 2, &is_godot) {
+                return Some(found.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        for name in ["godot4", "godot"] {
+            if let Ok(out) = Command::new("which").arg(name).output() {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty() && Path::new(&s).is_file() {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        let mut bases: Vec<PathBuf> = Vec::new();
+        if let Ok(home) = std::env::var("HOME") {
+            let h = PathBuf::from(home);
+            bases.push(h.join(".local/bin"));
+            bases.push(h.join("bin"));
+            bases.push(h.join("tools"));
+        }
+        bases.push(PathBuf::from("/opt/godot"));
+        bases.push(PathBuf::from("/opt"));
+        bases.push(PathBuf::from("/usr/local/bin"));
+        bases.push(PathBuf::from("/usr/bin"));
+        let is_godot = |n: &str| {
+            let low = n.to_ascii_lowercase();
+            (low == "godot" || low == "godot4" || low.starts_with("godot_v4."))
+                && !low.ends_with(".zip")
+                && !low.ends_with(".tar.gz")
+                && !low.ends_with(".pck")
+                && !low.ends_with(".sh")
+                && !low.ends_with(".desktop")
+        };
+        for base in bases {
+            if let Some(found) = scan_dir_for_exe(&base, 2, &is_godot) {
+                return Some(found.to_string_lossy().to_string());
+            }
+        }
+        None
+    }
+}
+
+fn validate_engine_version_line(expected_kind: &str, line: &str) -> bool {
+    let low = line.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    match expected_kind {
+        "blender" => low.starts_with("blender ") && low.chars().any(|c| c.is_ascii_digit()),
+        "godot" => low.starts_with("4.") && low.chars().filter(|c| *c == '.').count() >= 1,
+        _ => true,
+    }
+}
+
+fn probe_tool_version_line(bin: &str, arg: &str, expected_kind: &str) -> Option<String> {
+    let mut child = Command::new(bin)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.by_ref().take(4096).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let buf = rx
+        .recv_timeout(Duration::from_millis(500))
+        .unwrap_or_default();
+    if !success {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let line: String = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?
+        .chars()
+        .take(80)
+        .collect();
+    if !validate_engine_version_line(expected_kind, &line) {
+        return None;
+    }
+    Some(line)
+}
+
+pub fn find_verified_blender_binary() -> Option<(String, String)> {
+    let bin = find_blender_binary()?;
+    let ver = probe_tool_version_line(&bin, "--version", "blender")?;
+    Some((bin, ver))
+}
+
+pub fn find_verified_godot_binary() -> Option<(String, String)> {
+    let bin = find_godot_binary()?;
+    let ver = probe_tool_version_line(&bin, "--version", "godot")?;
+    Some((bin, ver))
+}
+
 fn probe_memory_mb() -> (Option<u64>, Option<u64>) {
     #[cfg(target_os = "linux")]
     {
@@ -233,6 +561,15 @@ pub fn probe_host_resources(data_dir: &Path) -> HostResourceSnapshot {
     let has_browser = find_browser_binary().is_some();
     let has_colab_cli = find_colab_cli_path().is_some();
     let has_gpu = !probe_local_gpus().is_empty();
+    let blender_bin = find_blender_binary();
+    let blender_version = blender_bin
+        .as_deref()
+        .and_then(|b| probe_tool_version_line(b, "--version", "blender"));
+    let godot_bin = find_godot_binary();
+    let godot_version = godot_bin
+        .as_deref()
+        .and_then(|g| probe_tool_version_line(g, "--version", "godot"));
+    let compute_workers_enabled = compute_workers_enabled_for_dir(data_dir);
 
     let snap = HostResourceSnapshot {
         os: std::env::consts::OS.to_string(),
@@ -247,6 +584,11 @@ pub fn probe_host_resources(data_dir: &Path) -> HostResourceSnapshot {
         has_browser,
         has_colab_cli,
         has_gpu,
+        has_blender: blender_version.is_some(),
+        blender_version,
+        has_godot: godot_version.is_some(),
+        godot_version,
+        compute_workers_enabled,
     };
     let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some((Instant::now(), snap.clone()));
@@ -1094,6 +1436,8 @@ pub fn encode_bounded_jpeg_base64(path: &Path, max_width: u32, max_bytes: usize)
 pub enum OffloadJobType {
     WebglVerify,
     ColabBatch,
+    BlenderRender,
+    GodotRun,
 }
 
 impl OffloadJobType {
@@ -1101,6 +1445,8 @@ impl OffloadJobType {
         match raw.trim().to_ascii_lowercase().as_str() {
             "webgl_verify" | "webgl" | "gpu_verify" => Ok(Self::WebglVerify),
             "colab_batch" | "colab" => Ok(Self::ColabBatch),
+            "blender_render" | "blender" => Ok(Self::BlenderRender),
+            "godot_run" | "godot" | "godot_verify" => Ok(Self::GodotRun),
             _ => Err("OFFLOAD_JOB_TYPE_UNSUPPORTED"),
         }
     }
@@ -1109,9 +1455,412 @@ impl OffloadJobType {
         match self {
             Self::WebglVerify => "webgl_verify",
             Self::ColabBatch => "colab_batch",
+            Self::BlenderRender => "blender_render",
+            Self::GodotRun => "godot_run",
         }
     }
 }
+
+pub fn validate_relative_workspace_file(raw: &str) -> Result<String, &'static str> {
+    let clean = raw.trim().replace('\\', "/");
+    if clean.is_empty()
+        || clean.len() > 260
+        || clean.starts_with('/')
+        || clean.contains([':', '%', '?', '#', '\0'])
+        || clean.chars().any(char::is_control)
+    {
+        return Err("OFFLOAD_ID_INVALID");
+    }
+    let parts: Vec<&str> = clean.split('/').collect();
+    if parts.is_empty() {
+        return Err("OFFLOAD_ID_INVALID");
+    }
+    for (idx, p) in parts.iter().enumerate() {
+        if p.is_empty() || *p == "." || *p == ".." {
+            return Err("OFFLOAD_ID_INVALID");
+        }
+        let low = p.to_ascii_lowercase();
+        if idx + 1 < parts.len()
+            && matches!(
+                low.as_str(),
+                ".git" | ".ssh" | ".gnupg" | ".aws" | ".kube" | ".docker" | "vault" | ".secrets"
+            )
+        {
+            return Err("OFFLOAD_ID_INVALID");
+        }
+        if idx + 1 == parts.len() && low.starts_with('.') {
+            return Err("OFFLOAD_ID_INVALID");
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+pub fn validate_godot_res_path(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix("res://").unwrap_or(trimmed);
+    let rel = validate_relative_workspace_file(stripped)?;
+    Ok(format!("res://{rel}"))
+}
+
+pub fn sanitize_blender_frames(args: &Value) -> Vec<i32> {
+    let mut frames = Vec::new();
+    if let Some(arr) = args.get("frames").and_then(Value::as_array) {
+        for v in arr.iter().take(MAX_BLENDER_FRAMES) {
+            if let Some(n) = v.as_i64() {
+                if (0..=100_000).contains(&n) {
+                    frames.push(n as i32);
+                }
+            }
+        }
+    } else if let Some(spec) = args.get("frames").and_then(Value::as_str) {
+        for tok in spec.split(',') {
+            let t = tok.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Some((a, b)) = t.split_once("..").or_else(|| t.split_once('-')) {
+                if let (Ok(start), Ok(end)) = (a.trim().parse::<i32>(), b.trim().parse::<i32>()) {
+                    let lo = start.clamp(0, 100_000);
+                    let hi = end.clamp(lo, 100_000);
+                    for f in lo..=hi {
+                        if frames.len() >= MAX_BLENDER_FRAMES {
+                            break;
+                        }
+                        frames.push(f);
+                    }
+                }
+            } else if let Ok(n) = t.parse::<i32>() {
+                if (0..=100_000).contains(&n) && frames.len() < MAX_BLENDER_FRAMES {
+                    frames.push(n);
+                }
+            }
+        }
+    }
+    frames
+}
+
+pub const EMBEDDED_BLENDER_RUNNER_PY: &str = r#"import json, os, pathlib, re, runpy, sys, time
+import bpy
+
+cfg_path = os.environ.get("BOB_BLENDER_CFG", "")
+cfg = json.loads(pathlib.Path(cfg_path).read_text(encoding="utf-8")) if cfg_path else {}
+out_dir = pathlib.Path(cfg["out_dir"]).resolve()
+out_dir.mkdir(parents=True, exist_ok=True)
+meta_path = pathlib.Path(cfg["meta_path"])
+ws_dir = cfg.get("workspace_dir", "")
+
+os.environ["BOB_OUT_DIR"] = str(out_dir)
+if ws_dir:
+    os.environ["BOB_WORKSPACE_DIR"] = ws_dir
+
+t0 = time.monotonic()
+gpu_available_device = None
+selected_backend = "CPU"
+gpu_init_errors = []
+errors = []
+frames_rendered = []
+mode = (cfg.get("mode") or "render").strip().lower()
+hardware_verification_status = "unverified"
+is_hardware_gpu = False
+
+def probe_and_enable_cycles_gpu():
+    global gpu_available_device, selected_backend
+    try:
+        prefs = bpy.context.preferences
+        addon = prefs.addons.get("cycles")
+        if addon is None:
+            gpu_init_errors.append("cycles addon unavailable")
+            return
+        cpref = addon.preferences
+        for backend in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+            try:
+                cpref.compute_device_type = backend
+                cpref.get_devices()
+                devs = [d for d in cpref.devices if d.type == backend]
+                if devs:
+                    for d in cpref.devices:
+                        d.use = (d.type == backend)
+                    gpu_available_device = devs[0].name
+                    selected_backend = backend
+                    return
+            except Exception as exc:
+                gpu_init_errors.append(f"{backend}: {exc}")
+                continue
+    except Exception as exc:
+        gpu_init_errors.append(f"cycles_prefs: {exc}")
+
+def resolve_valid_engine(scene, requested):
+    valid = [e.identifier for e in scene.render.bl_rna.properties["engine"].enum_items]
+    req = (requested or "").strip().upper()
+    if not req:
+        return None
+    if req in valid:
+        return req
+    if req == "BLENDER_EEVEE" and "BLENDER_EEVEE_NEXT" in valid:
+        return "BLENDER_EEVEE_NEXT"
+    if req == "BLENDER_EEVEE_NEXT" and "BLENDER_EEVEE" in valid:
+        return "BLENDER_EEVEE"
+    raise ValueError(f"Unsupported render engine '{req}' for Blender {bpy.app.version_string}; valid={valid}")
+
+def validate_export_path(raw_name):
+    name = (raw_name or "scene.glb").strip()
+    if not name.lower().endswith(".glb"):
+        name += ".glb"
+    if "/" in name or "\\" in name or ".." in name or name.startswith("."):
+        raise ValueError(f"Invalid export_name: {raw_name!r}")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name):
+        raise ValueError(f"Invalid export_name characters: {raw_name!r}")
+    dest = (out_dir / name).resolve()
+    if dest.parent != out_dir:
+        raise ValueError(f"export_name escapes output directory: {raw_name!r}")
+    return dest
+
+try:
+    probe_and_enable_cycles_gpu()
+    scene = bpy.context.scene
+    resolved_engine = resolve_valid_engine(scene, cfg.get("engine"))
+    if resolved_engine:
+        scene.render.engine = resolved_engine
+    if scene.render.engine == "CYCLES":
+        scene.cycles.device = "GPU" if gpu_available_device else "CPU"
+        if cfg.get("samples"):
+            scene.cycles.samples = int(cfg["samples"])
+    if cfg.get("width"):
+        scene.render.resolution_x = int(cfg["width"])
+    if cfg.get("height"):
+        scene.render.resolution_y = int(cfg["height"])
+    scene.render.resolution_percentage = 100
+    cam_name = (cfg.get("camera") or "").strip()
+    if cam_name and cam_name in bpy.data.objects:
+        scene.camera = bpy.data.objects[cam_name]
+
+    script_file = (cfg.get("script_file") or "").strip()
+    if script_file:
+        script_args = [str(x) for x in (cfg.get("script_args") or [])]
+        sys.argv = [script_file] + script_args
+        runpy.run_path(script_file, run_name="__main__")
+
+    scene = bpy.context.scene
+    if mode == "export_glb":
+        dest = validate_export_path(cfg.get("export_name") or "scene.glb")
+        bpy.ops.export_scene.gltf(filepath=str(dest), export_format="GLB")
+    elif mode == "render":
+        req_frames = [int(f) for f in (cfg.get("frames") or [])]
+        existing_imgs = [p for p in out_dir.iterdir() if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+        if not req_frames and not existing_imgs:
+            req_frames = [int(scene.frame_current)]
+        scene.render.image_settings.file_format = "PNG"
+        for fnum in req_frames:
+            scene.frame_set(fnum)
+            scene.render.filepath = str(out_dir / f"frame_{fnum:04d}.png")
+            bpy.ops.render.render(write_still=True)
+            frames_rendered.append(fnum)
+except Exception as exc:
+    errors.append(f"exec: {exc}")
+    raise
+finally:
+    final_scene = getattr(bpy.context, "scene", None)
+    active_engine = getattr(getattr(final_scene, "render", None), "engine", "") if final_scene else ""
+    active_cycles_device = getattr(getattr(final_scene, "cycles", None), "device", "") if (final_scene and active_engine == "CYCLES") else ""
+    active_gpu_enabled = False
+    try:
+        addon = bpy.context.preferences.addons.get("cycles")
+        if addon is not None and selected_backend != "CPU":
+            cpref = addon.preferences
+            active_gpu_enabled = any(d.use and d.type == selected_backend for d in cpref.devices)
+    except Exception:
+        active_gpu_enabled = False
+
+    output_imgs = [p.name for p in out_dir.iterdir() if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+    if mode == "export_glb":
+        is_hardware_gpu = False
+        hardware_verification_status = "unverified_export"
+    elif mode == "script":
+        is_hardware_gpu = False
+        hardware_verification_status = "unverified_script"
+    elif active_engine == "CYCLES":
+        if active_cycles_device == "GPU" and gpu_available_device and active_gpu_enabled and bool(frames_rendered):
+            is_hardware_gpu = True
+            hardware_verification_status = "verified_cycles_gpu"
+        elif active_cycles_device == "CPU" or not gpu_available_device:
+            is_hardware_gpu = False
+            selected_backend = "CPU"
+            hardware_verification_status = "cpu"
+        else:
+            is_hardware_gpu = False
+            hardware_verification_status = "unverified_no_render_output"
+    else:
+        is_hardware_gpu = False
+        hardware_verification_status = "unverified_non_cycles"
+
+    meta = {
+        "blender_version": bpy.app.version_string,
+        "engine": active_engine,
+        "cycles_device": active_cycles_device,
+        "gpu_available_device": gpu_available_device,
+        "gpu_device": gpu_available_device if is_hardware_gpu else None,
+        "compute_backend": selected_backend if is_hardware_gpu else ("CPU" if active_engine == "CYCLES" else "UNVERIFIED"),
+        "is_hardware_gpu": is_hardware_gpu,
+        "hardware_verification_status": hardware_verification_status,
+        "frames_rendered": frames_rendered,
+        "output_images": output_imgs,
+        "render_ms": int((time.monotonic() - t0) * 1000),
+        "gpu_init_errors": gpu_init_errors[:8],
+        "errors": errors,
+    }
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+"#;
+
+pub const EMBEDDED_GODOT_PROBE_GD: &str = r#"extends SceneTree
+
+var _out_dir: String = ""
+var _scene_path: String = ""
+var _warmup_frames: int = 20
+var _sample_frames: int = 60
+var _capture_count: int = 1
+var _headless: bool = false
+var _frame_idx: int = 0
+var _last_usec: int = 0
+var _dts: Array = []
+var _captures_attempted: int = 0
+var _captures_saved: int = 0
+var _capture_requested: bool = false
+var _post_draw_connected: bool = false
+var _finished: bool = false
+var _errors: Array = []
+var _started_usec: int = 0
+
+func _initialize() -> void:
+	_started_usec = Time.get_ticks_usec()
+	_out_dir = OS.get_environment("BOB_OUT_DIR")
+	_scene_path = OS.get_environment("BOB_GODOT_SCENE")
+	_warmup_frames = clampi(int(OS.get_environment("BOB_GODOT_WARMUP_FRAMES")), 2, 120)
+	_sample_frames = clampi(int(OS.get_environment("BOB_GODOT_SAMPLE_FRAMES")), 5, 240)
+	_capture_count = clampi(int(OS.get_environment("BOB_GODOT_CAPTURE_COUNT")), 0, 8)
+	_headless = DisplayServer.get_name().to_lower() == "headless"
+
+	if _scene_path == "":
+		_scene_path = str(ProjectSettings.get_setting("application/run/main_scene", ""))
+	if _scene_path == "":
+		_errors.append("No main_scene or scene parameter provided")
+		_finish_and_quit(1)
+		return
+
+	var packed = load(_scene_path)
+	if packed == null or not (packed is PackedScene):
+		_errors.append("Failed to load scene: " + _scene_path)
+		_finish_and_quit(1)
+		return
+
+	var inst = packed.instantiate()
+	if inst == null:
+		_errors.append("Failed to instantiate scene: " + _scene_path)
+		_finish_and_quit(1)
+		return
+
+	root.add_child(inst)
+	current_scene = inst
+	if not _headless and _capture_count > 0:
+		RenderingServer.frame_post_draw.connect(_on_frame_post_draw)
+		_post_draw_connected = true
+	_last_usec = Time.get_ticks_usec()
+
+func _on_frame_post_draw() -> void:
+	if not _capture_requested or _finished:
+		return
+	_capture_requested = false
+	_captures_attempted += 1
+	var tex = root.get_texture()
+	if tex == null:
+		_errors.append("viewport texture unavailable on post-draw capture")
+		return
+	var img = tex.get_image()
+	if img == null or img.is_empty():
+		_errors.append("viewport image empty on post-draw capture")
+		return
+	var next_slot := _captures_saved + 1
+	var fname := "%s/godot_frame_%02d.png" % [_out_dir, next_slot]
+	var err := img.save_png(fname)
+	if err == OK:
+		_captures_saved = next_slot
+	else:
+		_errors.append("save_png error: " + str(err))
+
+func _process(_delta: float) -> bool:
+	if _finished:
+		return true
+	var now_usec := Time.get_ticks_usec()
+	var dt_ms := float(now_usec - _last_usec) / 1000.0
+	_last_usec = now_usec
+	_frame_idx += 1
+
+	if _frame_idx > _warmup_frames and _frame_idx <= (_warmup_frames + _sample_frames):
+		if dt_ms > 0.0:
+			_dts.append(dt_ms)
+		if not _headless and _capture_count > 0 and not _capture_requested:
+			var step := maxi(1, int(_sample_frames / _capture_count))
+			var sample_pos := _frame_idx - _warmup_frames
+			if _captures_saved < _capture_count and _captures_attempted < (_capture_count + 2) and (sample_pos == 1 or sample_pos % step == 0):
+				_capture_requested = true
+
+	if _frame_idx >= (_warmup_frames + _sample_frames):
+		if _capture_requested and _frame_idx <= (_warmup_frames + _sample_frames + 3):
+			return false
+		var exit_code := 0
+		if not _headless and _capture_count > 0 and _captures_saved < _capture_count:
+			_errors.append("Requested %d captures but only saved %d" % [_capture_count, _captures_saved])
+			exit_code = 2
+		_finish_and_quit(exit_code)
+		return true
+	return false
+
+func _finish_and_quit(code: int) -> void:
+	if _finished:
+		return
+	_finished = true
+	if _post_draw_connected and RenderingServer.frame_post_draw.is_connected(_on_frame_post_draw):
+		RenderingServer.frame_post_draw.disconnect(_on_frame_post_draw)
+		_post_draw_connected = false
+	var total_ms := 0.0
+	for d in _dts:
+		total_ms += float(d)
+	var avg_ms := (total_ms / float(_dts.size())) if _dts.size() > 0 else 0.0
+	var fps := (1000.0 / avg_ms) if avg_ms > 0.0 else 0.0
+	var sorted := _dts.duplicate()
+	sorted.sort()
+	var p95_ms := float(sorted[mini(sorted.size() - 1, int(floor(float(sorted.size()) * 0.95)))]) if sorted.size() > 0 else 0.0
+	var low1_ms := float(sorted[mini(sorted.size() - 1, int(floor(float(sorted.size()) * 0.99)))]) if sorted.size() > 0 else 0.0
+	var low1_fps := (1000.0 / low1_ms) if low1_ms > 0.0 else 0.0
+	var adapter := RenderingServer.get_video_adapter_name()
+	var vendor := RenderingServer.get_video_adapter_vendor()
+	var vinfo := Engine.get_version_info()
+	var visual_verified := (not _headless) and (_capture_count == 0 or _captures_saved >= _capture_count)
+	var metrics := {
+		"scene": _scene_path,
+		"godot_version": str(vinfo.get("string", "")),
+		"display_driver": DisplayServer.get_name(),
+		"video_adapter": adapter,
+		"video_vendor": vendor,
+		"headless": _headless,
+		"frames_sampled": _dts.size(),
+		"captures_requested": _capture_count,
+		"captures_attempted": _captures_attempted,
+		"captures_saved": _captures_saved,
+		"visual_verified": visual_verified,
+		"avg_frame_ms": snapped(avg_ms, 0.01),
+		"p95_frame_ms": snapped(p95_ms, 0.01),
+		"fps": snapped(fps, 0.01),
+		"low_1pct_fps": snapped(low1_fps, 0.01),
+		"duration_ms": int((Time.get_ticks_usec() - _started_usec) / 1000),
+		"errors": _errors,
+	}
+	if _out_dir != "":
+		var f := FileAccess.open(_out_dir + "/_bob_godot_metrics.json", FileAccess.WRITE)
+		if f != null:
+			f.store_string(JSON.stringify(metrics, "  "))
+			f.close()
+	quit(code)
+"#;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebglViewSpec {
@@ -1506,6 +2255,8 @@ pub fn build_offload_review_card(manifest: &OffloadManifest) -> StructuredCard {
             match manifest.job_type {
                 OffloadJobType::WebglVerify => "WebGL GPU Verification",
                 OffloadJobType::ColabBatch => "Colab Batch GPU",
+                OffloadJobType::BlenderRender => "Blender GPU Render",
+                OffloadJobType::GodotRun => "Godot Engine Run & Verify",
             }
         ),
         summary,
@@ -2418,5 +3169,30 @@ mod tests {
         // Even querying with hyphenated slug matches the routed entry over unrouted duplicate
         let matched_slug = match_project_route(&routes, "urban-commons").unwrap();
         assert_eq!(matched_slug.project_id, "urban_commons");
+    }
+
+    #[test]
+    fn blender_and_godot_job_types_and_validators() {
+        assert_eq!(OffloadJobType::parse("blender").unwrap(), OffloadJobType::BlenderRender);
+        assert_eq!(OffloadJobType::parse("blender_render").unwrap(), OffloadJobType::BlenderRender);
+        assert_eq!(OffloadJobType::parse("godot").unwrap(), OffloadJobType::GodotRun);
+        assert_eq!(OffloadJobType::parse("godot_verify").unwrap(), OffloadJobType::GodotRun);
+        assert_eq!(validate_relative_workspace_file("godot/scenes/main.tscn").unwrap(), "godot/scenes/main.tscn");
+        assert!(validate_relative_workspace_file("../escape.blend").is_err());
+        assert!(validate_relative_workspace_file(".git/config").is_err());
+        assert!(validate_relative_workspace_file(".env").is_err());
+        assert_eq!(validate_godot_res_path("res://scenes/north.tscn").unwrap(), "res://scenes/north.tscn");
+        assert_eq!(validate_godot_res_path("scenes/north.tscn").unwrap(), "res://scenes/north.tscn");
+        assert!(validate_godot_res_path("res://../evil.gd").is_err());
+        assert_eq!(sanitize_blender_frames(&json!({"frames": "1,5..7"})), vec![1, 5, 6, 7]);
+        // Backward-compatible deserialization of older HostResourceSnapshot without blender/godot fields
+        let old: HostResourceSnapshot = serde_json::from_value(json!({
+            "os": "linux", "arch": "x86_64", "cpu_cores": 4,
+            "mem_total_mb": null, "mem_available_mb": null, "disk_free_gb": null,
+            "has_node": true, "has_python": true, "has_ffmpeg": true,
+            "has_browser": true, "has_colab_cli": false, "has_gpu": false
+        })).unwrap();
+        assert!(!old.has_blender);
+        assert!(!old.has_godot);
     }
 }

@@ -35,8 +35,10 @@ const {
   creationModelOptions,
   creationEffortOptions,
   creationModeKind,
+  creationStartFirstSession,
   creationProgressStatus,
   creationBackground,
+  switchCreateKind,
   expandForkToFullForm,
   minimizeCreationToBackground,
   reopenBackgroundCreation,
@@ -110,6 +112,36 @@ const projectSelectRef = ref(null);
 const isRemoteMode = computed(() => Boolean(remoteHarnesses[creationMode.value]));
 const isForkMode = computed(() => creatingKind.value === 'conversation' && creationModeKind.value === 'fork');
 const isProgressActive = computed(() => Boolean(creationProgressStatus.value));
+const canSwitchKind = computed(
+  () => !isForkMode.value && !creationBusy.value && !isProgressActive.value && !remoteCreation.value && typeof switchCreateKind === 'function',
+);
+const duplicateProject = computed(() => {
+  if (creatingKind.value !== 'project' || remoteCreation.value) return null;
+  const clean = String(newItemTitle.value || '').trim().toLowerCase();
+  if (!clean) return null;
+  const projects = catalog?.value?.projects || catalog?.projects || [];
+  return projects.find(p => p && String(p.title || '').trim().toLowerCase() === clean) || null;
+});
+const needsInitialSession = computed(
+  () => creatingKind.value !== 'project' || Boolean(creationStartFirstSession?.value ?? true),
+);
+const CREATE_NEW_PROJECT_OPTION = '__create_new_project__';
+function handleProjectSelectChange(event) {
+  const val = event?.target?.value;
+  if (val === CREATE_NEW_PROJECT_OPTION) {
+    creatingForProjectId.value = null;
+    switchCreateKind?.('project');
+    return;
+  }
+  creatingForProjectId.value = val || null;
+}
+function switchToDuplicateProjectConversation() {
+  const dup = duplicateProject.value;
+  if (!dup) return;
+  switchCreateKind?.('conversation');
+  creatingForProjectId.value = dup.id;
+  newItemTitle.value = '';
+}
 const forkProjectLabel = computed(() => {
   if (!creatingForProjectId.value) return '';
   const projects = catalog?.value?.projects || catalog?.projects || [];
@@ -145,12 +177,14 @@ function formatNodeMeta(node) {
 
 const canSubmit = computed(() => {
   if (creationBusy.value || isProgressActive.value || creationLoading.value || creationNodeLoading.value) return false;
-  if (creatingKind.value === 'project' && !newItemTitle.value.trim()) return false;
+  if (creatingKind.value === 'project') {
+    if (!newItemTitle.value.trim() || duplicateProject.value) return false;
+  }
   const mode = creationMode.value;
   if (!['none', 'local'].includes(mode) && !Object.hasOwn(remoteHarnesses, mode)) return false;
   if (Object.hasOwn(remoteHarnesses, mode)) {
     if (!creationConnectionId.value || !creationWorkspace.value) return false;
-    if (mode !== 'dsh' && !firstSessionMessage.value.trim()) return false;
+    if (needsInitialSession.value && mode !== 'dsh' && !firstSessionMessage.value.trim()) return false;
   }
   return true;
 });
@@ -194,7 +228,7 @@ function submitLabelKey() {
   if (creationBusy.value || isProgressActive.value) return 'createItemPending';
   if (remoteCreation.value) return 'createRetry';
   if (isForkMode.value) return 'forkSubmitBtn';
-  if (isRemoteMode.value && creationMode.value !== 'dsh') return 'createAndSend';
+  if (isRemoteMode.value && needsInitialSession.value && creationMode.value !== 'dsh') return 'createAndSend';
   return 'create';
 }
 </script>
@@ -232,6 +266,28 @@ function submitLabelKey() {
         </header>
 
         <div class="create-modal-body">
+          <div v-if="canSwitchKind" class="create-kind-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              class="create-kind-tab"
+              :class="{ active: creatingKind === 'conversation' }"
+              :aria-selected="creatingKind === 'conversation'"
+              @click="switchCreateKind('conversation')"
+            >
+              {{ t('createKindTabConversation') }}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="create-kind-tab"
+              :class="{ active: creatingKind === 'project' }"
+              :aria-selected="creatingKind === 'project'"
+              @click="switchCreateKind('project')"
+            >
+              {{ t('createKindTabProject') }}
+            </button>
+          </div>
           <fieldset v-if="isForkMode" class="create-modal-fieldset fork-compact-body" :disabled="creationBusy || isProgressActive || !!remoteCreation">
             <div class="fork-meta-pills">
               <span v-if="forkProjectLabel" class="fork-pill">{{ forkProjectLabel }}</span>
@@ -267,11 +323,17 @@ function submitLabelKey() {
               <div class="step-fields" :class="{ 'step-fields-two-col': creatingKind === 'conversation' }">
                 <label v-if="creatingKind === 'conversation'" class="field-label">
                   <span>{{ t('projectLinkLabel') }}</span>
-                  <select ref="projectSelectRef" v-model="creatingForProjectId" class="modal-control">
-                    <option :value="null">{{ t('projectLinkNone') }}</option>
+                  <select
+                    ref="projectSelectRef"
+                    class="modal-control"
+                    :value="creatingForProjectId || ''"
+                    @change="handleProjectSelectChange"
+                  >
+                    <option value="">{{ t('projectLinkNone') }}</option>
                     <option v-for="project in catalog?.projects || []" :key="project.id" :value="project.id">
                       {{ project.title }}
                     </option>
+                    <option v-if="canSwitchKind" :value="CREATE_NEW_PROJECT_OPTION">{{ t('createProjectOptionNew') }}</option>
                   </select>
                 </label>
                 <label class="field-label">
@@ -286,6 +348,12 @@ function submitLabelKey() {
                     :required="creatingKind === 'project'"
                   />
                 </label>
+              </div>
+              <div v-if="duplicateProject" class="create-dup-banner" role="alert">
+                <span>{{ t('createProjectDuplicateTitle', { title: duplicateProject.title }) }}</span>
+                <button type="button" class="create-dup-action" @click="switchToDuplicateProjectConversation">
+                  {{ t('createProjectDuplicateAction') }}
+                </button>
               </div>
             </section>
 
@@ -462,6 +530,15 @@ function submitLabelKey() {
                 <small v-else class="field-hint">{{ t('createWorkspaceAuthorization') }}</small>
               </label>
 
+              <label v-if="creatingKind === 'project' && !remoteCreation" class="create-start-session-toggle">
+                <input v-model="creationStartFirstSession" type="checkbox" />
+                <span>{{ t('createProjectStartSessionToggle') }}</span>
+              </label>
+              <p v-if="creatingKind === 'project' && !needsInitialSession" class="step-note">
+                {{ t('createProjectWorkspaceOnlyHint') }}
+              </p>
+
+              <template v-if="needsInitialSession">
               <div v-if="creationMode !== 'dsh' && (creationSupportsModel || creationSupportsEffort)" class="turn-options-grid">
                 <label v-if="creationSupportsModel" class="field-label">
                   <span>{{ t('createSessionModel') }}</span>
@@ -491,6 +568,7 @@ function submitLabelKey() {
                   required
                 />
               </label>
+              </template>
 
               <details class="create-advanced-details">
                 <summary class="create-advanced-summary">{{ t('createAdvancedSummary') }}</summary>
@@ -1238,6 +1316,81 @@ function submitLabelKey() {
 
 .create-sheet-handle {
   display: none;
+}
+
+.create-kind-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.25rem;
+  padding: 0.22rem;
+  border-radius: var(--radius-btn, 10px);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.create-kind-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--text-sm, 0.84rem);
+  font-weight: 500;
+  padding: 0.42rem 0.75rem;
+  border-radius: var(--radius-sm, 8px);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.create-kind-tab:hover {
+  color: var(--text-primary);
+}
+
+.create-kind-tab.active {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm, 0 1px 2px color-mix(in srgb, var(--text-primary) 8%, transparent));
+}
+
+.create-dup-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-btn, 10px);
+  border: 1px solid color-mix(in srgb, var(--color-warning) 48%, var(--border-color));
+  background: color-mix(in srgb, var(--color-warning) 12%, var(--bg-primary));
+  color: var(--text-primary);
+  font-size: var(--text-xs, 0.78rem);
+}
+
+.create-dup-action {
+  border: 1px solid var(--accent-primary);
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  font-family: inherit;
+  font-size: var(--text-xs, 0.76rem);
+  font-weight: 600;
+  padding: 0.28rem 0.62rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.create-dup-action:hover {
+  background: var(--accent-primary);
+  color: var(--text-on-accent);
+}
+
+.create-start-session-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--text-xs, 0.8rem);
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
 }
 
 @media (max-width: 760px) {

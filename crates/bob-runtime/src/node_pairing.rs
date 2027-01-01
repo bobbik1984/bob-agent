@@ -1208,8 +1208,21 @@ fn forwarded_rpc_timeout_secs(command: &str, args: &Value) -> u64 {
         240
     } else if command == "app_session_archive_compact" {
         180
-    } else if matches!(command, "app_node_offload_webgl_worker" | "app_offload_run") {
-        320
+    } else if command == "app_offload_run" {
+        480
+    } else if matches!(
+        command,
+        "app_node_offload_webgl_worker"
+            | "app_node_offload_blender_worker"
+            | "app_node_offload_godot_worker"
+    ) {
+        if args.get("poll_job_id").or_else(|| args.get("pollJobId")).is_some()
+            || args.get("async").and_then(Value::as_bool).unwrap_or(false)
+        {
+            45
+        } else {
+            320
+        }
     } else if matches!(
         command,
         "app_node_project_status"
@@ -1232,6 +1245,7 @@ fn forwarded_rpc_error(body: &Value) -> &'static str {
         "TOOL_DISABLED" => "TOOL_DISABLED",
         "NODE_AUTH_REQUIRED" => "NODE_AUTH_REQUIRED",
         "NODE_SCOPE_DENIED" => "NODE_SCOPE_DENIED",
+        "NODE_COMPUTE_WORKER_NOT_ENABLED" => "NODE_COMPUTE_WORKER_NOT_ENABLED",
         "NODE_NOT_PAIRED_BOB_NODE" => "NODE_NOT_PAIRED_BOB_NODE",
         "SESSION_SETUP_COMMAND_DENIED" => "SESSION_SETUP_COMMAND_DENIED",
         "HOST_PATH_EMPTY" => "HOST_PATH_EMPTY",
@@ -1291,6 +1305,16 @@ fn forwarded_rpc_error(body: &Value) -> &'static str {
         "OFFLOAD_SCRIPT_REQUIRED" => "OFFLOAD_SCRIPT_REQUIRED",
         "OFFLOAD_SCRIPT_TOO_LARGE" => "OFFLOAD_SCRIPT_TOO_LARGE",
         "OFFLOAD_BROWSER_NOT_FOUND" => "OFFLOAD_BROWSER_NOT_FOUND",
+        "OFFLOAD_BLENDER_NOT_FOUND" => "OFFLOAD_BLENDER_NOT_FOUND",
+        "OFFLOAD_GODOT_NOT_FOUND" => "OFFLOAD_GODOT_NOT_FOUND",
+        "OFFLOAD_GODOT_PROJECT_NOT_FOUND" => "OFFLOAD_GODOT_PROJECT_NOT_FOUND",
+        "OFFLOAD_GODOT_IMPORT_FAILED" => "OFFLOAD_GODOT_IMPORT_FAILED",
+        "OFFLOAD_GODOT_CAPTURE_FAILED" => "OFFLOAD_GODOT_CAPTURE_FAILED",
+        "OFFLOAD_EXPORT_NAME_INVALID" => "OFFLOAD_EXPORT_NAME_INVALID",
+        "OFFLOAD_DELIVERABLE_MISSING" => "OFFLOAD_DELIVERABLE_MISSING",
+        "OFFLOAD_HARDWARE_GPU_REQUIRED" => "OFFLOAD_HARDWARE_GPU_REQUIRED",
+        "OFFLOAD_BUNDLE_TOO_LARGE" => "OFFLOAD_BUNDLE_TOO_LARGE",
+        "OFFLOAD_BUNDLE_FAILED" => "OFFLOAD_BUNDLE_FAILED",
         "OFFLOAD_PYTHON_UNAVAILABLE" => "OFFLOAD_PYTHON_UNAVAILABLE",
         "OFFLOAD_WORKER_EXEC_FAILED" => "OFFLOAD_WORKER_EXEC_FAILED",
         "OFFLOAD_WORKER_TIMEOUT" => "OFFLOAD_WORKER_TIMEOUT",

@@ -87,9 +87,8 @@ const {
   workspacePanelsOpen,
   toggleWorkspacePanels,
   projectDetailModalId,
-  projectDetailOpen,
-  closeProjectDetail,
-  moveLocalConversation,
+  projectDetailOpen, closeProjectDetail, moveLocalConversation,
+  renameProject, archiveProject, deleteProject, mergeProjects, listArchivedProjects,
 } = useChatSession(shell);
 
 const isMainAssistantView = computed(() => activeDrawer.value === 'chat' && !settingsOpen.value && !remoteConversation.value && (!sessionId.value || sessionId.value === assistantConversationId.value));
@@ -470,7 +469,7 @@ onUnmounted(() => {
           <button type="button" class="icon-button" :aria-label="t('closeProjectDetail')" @click="closeProjectDetail">×</button>
         </header>
         <div class="project-detail-body">
-          <WorkView :project-filter-id="projectDetailModalId || ''" :readiness="readiness" :catalog="catalog" :schedules="personalOps.schedules" :active-session-id="sessionId" :active-main-role="activeMainRole" :online-state="onlineState" :remote-nodes="modelHub.state.remote_nodes || []" :paired-online="deviceOnline" :move-conversation="moveLocalConversation" @open-conversation="id => { closeProjectDetail(); handleWorkOpenConversation(id); }" @move-conversation="({ conversationId, projectId }) => moveLocalConversation(conversationId, projectId)" @create-project="handleWorkCreateProject" @create-conversation="pid => { closeProjectDetail(); handleWorkCreateConversation(pid); }" @open-settings-tab="tab => { closeProjectDetail(); handleWorkOpenSettingsTab(tab); }" @create-project-todo="handleCreateProjectTodo" @toggle-todo-status="handleUpdateScheduleStatus" @start-todo-session="payload => { closeProjectDetail(); handleStartTodoSession(payload); }" @online-update-origin="handleOnlineUpdateOrigin" @online-save-node="handleOnlineSaveNode" @online-begin-pairing="handleOnlineBeginPairing" @online-exchange-pairing="handleOnlineExchangePairing" @online-refresh="handleOnlineRefresh" @online-select-project="handleOnlineSelectProject" @online-load-more-messages="handleOnlineLoadMoreMessages" @online-submit-operation="handleOnlineSubmitOperation" @online-disconnect="handleOnlineDisconnect" @online-revoke="handleOnlineRevoke" />
+          <WorkView :project-filter-id="projectDetailModalId || ''" :readiness="readiness" :catalog="catalog" :schedules="personalOps.schedules" :active-session-id="sessionId" :active-main-role="activeMainRole" :online-state="onlineState" :remote-nodes="modelHub.state.remote_nodes || []" :paired-online="deviceOnline" :move-conversation="moveLocalConversation" :rename-project="renameProject" :archive-project="archiveProject" :delete-project="deleteProject" :merge-projects="mergeProjects" :list-archived-projects="listArchivedProjects" @open-conversation="id => { closeProjectDetail(); handleWorkOpenConversation(id); }" @move-conversation="({ conversationId, projectId }) => moveLocalConversation(conversationId, projectId)" @create-project="handleWorkCreateProject" @create-conversation="pid => { closeProjectDetail(); handleWorkCreateConversation(pid); }" @open-settings-tab="tab => { closeProjectDetail(); handleWorkOpenSettingsTab(tab); }" @create-project-todo="handleCreateProjectTodo" @toggle-todo-status="handleUpdateScheduleStatus" @start-todo-session="payload => { closeProjectDetail(); handleStartTodoSession(payload); }" @online-update-origin="handleOnlineUpdateOrigin" @online-save-node="handleOnlineSaveNode" @online-begin-pairing="handleOnlineBeginPairing" @online-exchange-pairing="handleOnlineExchangePairing" @online-refresh="handleOnlineRefresh" @online-select-project="handleOnlineSelectProject" @online-load-more-messages="handleOnlineLoadMoreMessages" @online-submit-operation="handleOnlineSubmitOperation" @online-disconnect="handleOnlineDisconnect" @online-revoke="handleOnlineRevoke" />
         </div>
       </div>
     </div>

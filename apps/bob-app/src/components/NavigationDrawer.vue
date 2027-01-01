@@ -36,6 +36,10 @@ const {
   selectConversation,
   deleteLocalConversation,
   renameLocalConversation,
+  renameProject,
+  archiveProject,
+  deleteProject,
+  mergeProjects,
   selectRemoteConversation,
 } = inject('bobAppShell');
 
@@ -314,18 +318,17 @@ const activeConnectionId = computed(() => remoteConversation?.value?.node?.id ||
       </button>
     </div>
 
-      <ConversationDirectory :compact-mobile="!docked" :tools-open="mobileToolsOpen" @open-project-detail="openProjectDetail" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :active-tasks="jarvisHome?.activeWorkerTasks?.value || []" :active-session-id="activeSessionId" :active-connection-id="activeConnectionId" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" @select-remote="selectRemoteConversation" />
+      <ConversationDirectory :compact-mobile="!docked" :tools-open="mobileToolsOpen" @open-project-detail="openProjectDetail" :nodes="modelHub.state.remote_nodes || []" :active-runs="jarvisHome?.activeOrchestrationRuns?.value || []" :active-tasks="jarvisHome?.activeWorkerTasks?.value || []" :active-session-id="activeSessionId" :active-connection-id="activeConnectionId" :catalog="catalog" :sync-revision="directorySyncRevision" :creation-revision="directoryCreationRevision" @create-in-project="startCreateConversation" :search="sidebarSearch" :mode="effectiveSidebarMode" @select-local="selectConversation" :delete-local="deleteLocalConversation" :rename-local="renameLocalConversation" :rename-project="renameProject" :archive-project="archiveProject" :delete-project="deleteProject" :merge-projects="mergeProjects" @select-remote="selectRemoteConversation" />
       <button
         v-if="!docked"
         type="button"
         class="mobile-drawer-floating-fab"
-        :title="t('newConversation')"
-        :aria-label="t('newConversation')"
+        :title="t('createUnifiedEntryTitle')"
+        :aria-label="t('createUnifiedEntryTitle')"
         @click="navigationOpen = false; startCreateConversation(null)"
       >
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 20h9" />
-          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
         </svg>
       </button>
       <div v-if="!docked" class="sidebar-drawer-foot">

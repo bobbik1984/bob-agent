@@ -4785,7 +4785,7 @@ pub(crate) async fn app_paired_session_setup<R: Runtime>(
     command: String,
     args: Value,
 ) -> Result<Value, &'static str> {
-    if !matches!(command.as_str(), "app_catalog" | "app_project_create" | "app_project_links" | "app_project_link_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_node_bootstrap_workspace" | "app_dsh_create" | "app_dsh_list" | "app_native_setup") {
+    if !matches!(command.as_str(), "app_catalog" | "app_project_create" | "app_project_rename" | "app_project_archive" | "app_project_delete" | "app_project_merge" | "app_project_archived_list" | "app_project_links" | "app_project_link_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_node_bootstrap_workspace" | "app_dsh_create" | "app_dsh_list" | "app_native_setup") {
         return Err("SESSION_SETUP_COMMAND_DENIED");
     }
     let dir = host.bob_data_dir().map_err(|_| "LOCAL_STORE_UNAVAILABLE")?;

@@ -1352,6 +1352,53 @@ def read_session_page(cfg, sid):
     ra = {t for r, t, _ in ev if r == 'assistant'}
     rec_model = None
     rec_effort = None
+    def _split_norm_paras(txt):
+        return [re.sub(r'\s+', ' ', p).strip() for p in re.split(r'\n\s*\n', str(txt or '')) if p.strip()]
+
+    def _ordered_para_subseq(needle, haystack):
+        if not needle or len(needle) > len(haystack):
+            return False
+        pos = 0
+        for item in needle:
+            found = -1
+            for i in range(pos, len(haystack)):
+                if haystack[i] == item:
+                    found = i
+                    break
+            if found < 0:
+                return False
+            pos = found + 1
+        return True
+
+    def _turn_asst_paras(events, user_text, started_ts, ended_ts):
+        user_indices = [i for i, (role, _, _) in enumerate(events) if role == 'user']
+        target_u = None
+        if user_text:
+            matches = [i for i in user_indices if events[i][1] == user_text]
+            if matches:
+                if started_ts:
+                    close = [i for i in matches if events[i][2] and abs(events[i][2] - started_ts) <= 120000]
+                    if close:
+                        target_u = min(close, key=lambda i: abs(events[i][2] - started_ts))
+                elif len(matches) == 1:
+                    target_u = matches[0]
+        if target_u is None and user_indices:
+            ref_ts = started_ts or ended_ts
+            if ref_ts:
+                prior = [i for i in user_indices if events[i][2] and 0 <= (ref_ts - events[i][2]) <= 120000]
+                if prior:
+                    target_u = prior[-1]
+        if target_u is None:
+            return []
+        start_i = target_u + 1
+        next_users = [i for i in user_indices if i > target_u]
+        end_i = next_users[0] if next_users else len(events)
+        out_paras = []
+        for role, text, _ in events[start_i:end_i]:
+            if role == 'assistant' and text:
+                out_paras.extend(_split_norm_paras(text))
+        return out_paras
+
     for r in recs:
         rm = str(r.get('model_override') or r.get('model') or '').strip()
         if rm:
@@ -1371,10 +1418,22 @@ def read_session_page(cfg, sid):
             ev.insert(idx, ('user', ut, sat))
             ru.add(ut)
             if anchor:native_user_ids.add(anchor)
+        ended=int(r.get('ended_at') or sat)
         native_parts=codex_turn_texts.get(r.get('native_turn_id')) or []
-        native_reply_present=bool(native_parts) and '\n\n'.join(native_parts)==at
-        if at and r.get('execution_status') in ('completed','cancelled','error') and at not in ra and not native_reply_present and not (sid.startswith('claude-jsonl:') and ev and at.startswith('Execution error:')):
-            ended=int(r.get('ended_at') or sat)
+        at_paras=_split_norm_paras(at)
+        native_reply_present=False
+        if native_parts and at_paras:
+            nat_paras=[]
+            for np in native_parts:
+                nat_paras.extend(_split_norm_paras(np))
+            if '\n\n'.join(native_parts)==at or _ordered_para_subseq(at_paras, nat_paras) or (' '.join(at_paras)==' '.join(nat_paras)):
+                native_reply_present=True
+        if not native_reply_present and at_paras:
+            # Restrict fallback deduplication to the corresponding user-bounded turn using exact ordered paragraphs
+            turn_paras=_turn_asst_paras(ev, ut, sat, ended)
+            if turn_paras and (_ordered_para_subseq(at_paras, turn_paras) or (' '.join(at_paras)==' '.join(turn_paras))):
+                native_reply_present=True
+        if at and r.get('execution_status') in ('completed','cancelled','error') and not native_reply_present and not (sid.startswith('claude-jsonl:') and ev and at.startswith('Execution error:')):
             idx=next((i for i,(_,_,ets) in enumerate(ev) if ended and ets and ets>ended),len(ev))
             ev.insert(idx,('assistant',at,ended))
             ra.add(at)

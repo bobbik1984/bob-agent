@@ -938,6 +938,24 @@ impl BobToolBus {
         );
 
         self.specs.insert(
+            "project_create".to_string(),
+            ToolSpec {
+                name: "project_create".to_string(),
+                description: "Creates (or idempotently reuses by case-insensitive title) a formal Bob project entry in the shared project catalog so subsequent node sessions and todos stay organized under one project across PC, Web, and mobile."
+                    .to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string", "description": "Human-readable project name (e.g. 'Urban Commons' or 'Smart Retail')" },
+                        "project_id": { "type": "string", "description": "Optional explicit safe project ID; auto-generated if omitted" }
+                    },
+                    "required": ["title"]
+                }),
+                risk_level: ActionRiskLevel::PersonalWrite,
+            },
+        );
+
+        self.specs.insert(
             "node_bootstrap_workspace".to_string(),
             ToolSpec {
                 name: "node_bootstrap_workspace".to_string(),
@@ -1014,21 +1032,21 @@ impl BobToolBus {
             "offload_compute_job".to_string(),
             ToolSpec {
                 name: "offload_compute_job".to_string(),
-                description: "Starts an asynchronous stateless compute offload job without full Git sync: either 'webgl_verify' (serves a read-only nonce-guarded preview from the project's source node over Tailscale and runs hardware GPU FPS + screenshots + animation frames on target_connection_id='auto' best online GPU node, with honest CPU fallback if offline) or 'colab_batch' (runs a <=100KB Python script on Google Colab GPU with per-session teardown via `stop -s`). For webgl_verify you may simply pass `project` (e.g. 'Urban Commons') and omit source_connection_id / source_workspace — Bob resolves the project's node and last preview directory automatically."
+                description: "Starts an asynchronous stateless compute offload job without full Git sync: 'webgl_verify' (hardware GPU WebGL FPS + screenshots + MP4), 'blender_render' (GPU Cycles/OptiX Blender render, Python script, or GLB export), 'godot_run' (Godot 4.x scene run, viewport screenshots, and FPS profiling), or 'colab_batch' (<=100KB Python script on Google Colab GPU with per-session teardown). Pass `project` (e.g. 'Urban Commons') to auto-resolve source_connection_id and source_workspace."
                     .to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "job_type": { "type": "string", "enum": ["webgl_verify", "colab_batch"], "description": "Stateless offload runner type" },
-                        "project": { "type": "string", "description": "Optional project name or ID; auto-resolves source_connection_id and source_workspace (last preview dir or project workspace) for webgl_verify" },
+                        "job_type": { "type": "string", "enum": ["webgl_verify", "blender_render", "godot_run", "colab_batch"], "description": "Stateless offload runner type" },
+                        "project": { "type": "string", "description": "Optional project name or ID; auto-resolves source_connection_id and source_workspace" },
                         "conversation_id": { "type": "string", "description": "Optional conversation ID where the completed result card should be posted" },
-                        "source_connection_id": { "type": "string", "description": "Optional node ID or label hosting the static preview workspace for webgl_verify (auto-resolved from `project` if omitted)" },
-                        "source_workspace": { "type": "string", "description": "Optional authorized directory to serve read-only for webgl_verify (auto-resolved from `project` if omitted)" },
-                        "target_connection_id": { "type": "string", "description": "Target GPU executor node ('auto' picks best online GPU node, or explicit node id/label)" },
+                        "source_connection_id": { "type": "string", "description": "Optional node ID or label hosting the workspace (auto-resolved from `project` if omitted)" },
+                        "source_workspace": { "type": "string", "description": "Optional authorized directory to serve/bundle read-only (auto-resolved from `project` if omitted)" },
+                        "target_connection_id": { "type": "string", "description": "Target GPU executor node ('auto' picks best online GPU/tool node, or explicit node id/label)" },
                         "allow_fallback": { "type": "boolean", "description": "If target GPU node is offline, degrade honestly to CPU fallback with fps_valid=false (default true)" },
-                        "entry_path": { "type": "string", "description": "Entry HTML path relative to source_workspace (default 'index.html')" },
-                        "width": { "type": "integer", "description": "Viewport width (default 1280)" },
-                        "height": { "type": "integer", "description": "Viewport height (default 720)" },
+                        "entry_path": { "type": "string", "description": "Entry HTML path relative to source_workspace for webgl_verify (default 'index.html')" },
+                        "width": { "type": "integer", "description": "Viewport / render width (default 1280)" },
+                        "height": { "type": "integer", "description": "Viewport / render height (default 720)" },
                         "views": {
                             "type": "array",
                             "items": {
@@ -1042,11 +1060,25 @@ impl BobToolBus {
                                     "capture_frames": { "type": "integer" }
                                 }
                             },
-                            "description": "List of scene views/hashes to verify (aggregate capture_frames capped at 30)"
+                            "description": "List of scene views/hashes to verify for webgl_verify"
                         },
+                        "mode": { "type": "string", "enum": ["render", "script", "export_glb"], "description": "Blender execution mode for blender_render (default 'render')" },
+                        "blend_file": { "type": "string", "description": "Workspace-relative .blend file for blender_render" },
+                        "script_path": { "type": "string", "description": "Workspace-relative script path for blender_render or res:// GDScript for godot_run" },
+                        "frames": { "type": "string", "description": "Frame spec for blender_render e.g. '1', '1,30', '1..8'" },
+                        "samples": { "type": "integer", "description": "Cycles samples override for blender_render" },
+                        "engine": { "type": "string", "description": "Blender render engine ('CYCLES' | 'BLENDER_EEVEE_NEXT')" },
+                        "camera": { "type": "string", "description": "Optional camera object name for blender_render" },
+                        "export_name": { "type": "string", "description": "Output .glb filename for blender_render export_glb mode" },
+                        "project_subdir": { "type": "string", "description": "Optional relative subdirectory containing project.godot for godot_run (auto-detects root or godot/)" },
+                        "scene": { "type": "string", "description": "Optional res:// scene path for godot_run" },
+                        "warmup_frames": { "type": "integer", "description": "Warmup frames before FPS sampling for godot_run (default 20)" },
+                        "sample_frames": { "type": "integer", "description": "Measured frames for godot_run (default 60)" },
+                        "capture_count": { "type": "integer", "description": "Viewport screenshots to capture for godot_run (0..8, default 1)" },
+                        "headless": { "type": "boolean", "description": "Force headless logic-only run for godot_run (fps_valid=false)" },
                         "gpu_tier": { "type": "string", "enum": ["T4", "L4", "A100", "G4", "H100", "CPU"], "description": "Colab GPU tier for colab_batch (default 'T4')" },
                         "high_mem": { "type": "boolean", "description": "Request high-memory Colab runtime (default true)" },
-                        "script_content": { "type": "string", "description": "Python script <=100KB to run for colab_batch" },
+                        "script_content": { "type": "string", "description": "Inline Python script for colab_batch (<=100KB) or blender_render (<=256KB)" },
                         "output_paths": { "type": "array", "items": { "type": "string" }, "description": "Remote /content/... output file paths to download for colab_batch" }
                     },
                     "required": ["job_type"]
@@ -2640,6 +2672,62 @@ impl BobToolBus {
                     card: None,
                 })
             }
+            "project_create" => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "PROJECT_TITLE_REQUIRED".to_string())?;
+                if let Ok(Some(existing)) = app.find_active_project_by_title(title) {
+                    return Ok(ToolBusOutcome::Executed {
+                        output: json!({
+                            "ok": true,
+                            "existed": true,
+                            "project_id": existing.id,
+                            "title": existing.title,
+                        }),
+                        card: None,
+                    });
+                }
+                let explicit_id = args
+                    .get("project_id")
+                    .or_else(|| args.get("projectId"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let pid = if let Some(eid) = explicit_id {
+                    eid.to_string()
+                } else {
+                    let slug: String = title
+                        .to_ascii_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                        .collect::<String>()
+                        .trim_matches('-')
+                        .chars()
+                        .take(32)
+                        .collect();
+                    let suffix = (crate::now_millis() as u64) & 0xfffff;
+                    if slug.len() >= 2 {
+                        format!("proj-{slug}-{suffix:05x}")
+                    } else {
+                        format!("proj-{suffix:05x}")
+                    }
+                };
+                let created = app
+                    .create_project(&pid, title, crate::now_millis())
+                    .map_err(|e| format!("PROJECT_CREATE_FAILED: {e:?}"))?;
+                Ok(ToolBusOutcome::Executed {
+                    output: json!({
+                        "ok": true,
+                        "existed": false,
+                        "project_id": created.id,
+                        "title": created.title,
+                    }),
+                    card: None,
+                })
+            }
             "node_bootstrap_workspace" => {
                 let dir = self.data_dir.as_deref().unwrap_or_else(|| Path::new("."));
                 let conn_id = args
@@ -3314,24 +3402,83 @@ impl BobToolBus {
                 }
             }
             "offload_compute_job" => {
-                let jt = args.get("job_type").and_then(Value::as_str).unwrap_or("webgl_verify");
+                let jt = args
+                    .get("job_type")
+                    .or_else(|| args.get("jobType"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("webgl_verify");
                 let proj = args
                     .get("project")
                     .or_else(|| args.get("project_id"))
+                    .or_else(|| args.get("projectId"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let src = args
                     .get("source_connection_id")
+                    .or_else(|| args.get("sourceConnectionId"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .or(proj)
                     .unwrap_or("auto-project");
-                let tgt = args.get("target_connection_id").and_then(Value::as_str).unwrap_or("auto");
+                let tgt = args
+                    .get("target_connection_id")
+                    .or_else(|| args.get("targetConnectionId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("auto");
+                let mut details: Vec<String> = Vec::new();
+                if let Some(m) = args.get("mode").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    details.push(format!("mode={m}"));
+                }
+                if let Some(bf) = args
+                    .get("blend_file")
+                    .or_else(|| args.get("blendFile"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    details.push(format!("blend={bf}"));
+                }
+                if let Some(sc) = args.get("scene").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    details.push(format!("scene={sc}"));
+                }
+                if let Some(en) = args
+                    .get("export_name")
+                    .or_else(|| args.get("exportName"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    details.push(format!("export={en}"));
+                }
+                let has_inline_script = args
+                    .get("script_content")
+                    .or_else(|| args.get("scriptContent"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                let script_path = args
+                    .get("script_path")
+                    .or_else(|| args.get("scriptPath"))
+                    .or_else(|| args.get("script"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if has_inline_script {
+                    details.push("EXECUTES INLINE SCRIPT ON WORKER".to_string());
+                } else if let Some(sp) = script_path {
+                    details.push(format!("EXECUTES SCRIPT '{sp}' ON WORKER"));
+                } else if jt == "godot_run" {
+                    details.push("EXECUTES GODOT PROJECT ON WORKER".to_string());
+                }
+                let detail_str = if details.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", details.join(", "))
+                };
                 format!(
-                    "Requesting authorization to run stateless '{}' offload (source '{}', target '{}')",
-                    jt, src, tgt
+                    "Requesting authorization to run stateless '{}' offload (source '{}', target '{}'){}",
+                    jt, src, tgt, detail_str
                 )
             }
             "mcp_add" => {

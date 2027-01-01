@@ -485,6 +485,7 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
         }],
     };
 
+    let run_project_id = run.project_id.clone();
     let mut store = OrchestrationStore::open(data_dir).map_err(|e| e.to_string())?;
     store.upsert_run(run).map_err(|e| e.to_string())?;
 
@@ -501,6 +502,9 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
         "autonomy_mode": autonomy_mode.label(),
         "max_auto_rounds": max_auto_rounds,
     });
+    if let Some(ref pid) = run_project_id {
+        result["project_id"] = json!(pid);
+    }
     if let Some(m) = model {
         result["model"] = json!(m);
     }
@@ -509,12 +513,56 @@ pub fn execute_dispatch_to_node_session(data_dir: &Path, args: &Value) -> Result
 
 /// Registers real node-orchestration tool handlers on `BobToolBus` (replacing the stub).
 pub fn register_orchestration_tools(tool_bus: &mut BobToolBus, data_dir: &Path) {
-    // 1. Real dispatch_to_node_session
+    // 1. Real dispatch_to_node_session (automatically binds created session to project_session_links)
     if let Some(spec) = tool_bus.get_spec("dispatch_to_node_session").cloned() {
         let dir = data_dir.to_path_buf();
         tool_bus.register_custom_tool(
             spec,
-            Arc::new(move |args, _app| execute_dispatch_to_node_session(&dir, args)),
+            Arc::new(move |args, app| {
+                let mut res = execute_dispatch_to_node_session(&dir, args)?;
+                let mut pid = res
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                if pid.is_none() {
+                    if let Some(pq) = args
+                        .get("project")
+                        .or_else(|| args.get("project_id"))
+                        .or_else(|| args.get("projectId"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if let Ok(Some(found)) = app.find_active_project_by_title(pq) {
+                            pid = Some(found.id);
+                        }
+                    }
+                }
+                if let (Some(pid_str), Some(conn), Some(har), Some(sid)) = (
+                    pid.as_deref(),
+                    res.get("connection_id").and_then(Value::as_str),
+                    res.get("harness").and_then(Value::as_str),
+                    res.get("session_id").and_then(Value::as_str),
+                ) {
+                    if let Ok(linked) = app.link_remote_session_to_project_if_unlinked(
+                        conn,
+                        har,
+                        sid,
+                        pid_str,
+                        now_millis(),
+                    ) {
+                        if linked {
+                            res["project_id"] = json!(pid_str);
+                            res["project_linked"] = json!(true);
+                        } else {
+                            res["project_linked"] = json!(false);
+                        }
+                    }
+                }
+                Ok(res)
+            }),
         );
     }
 

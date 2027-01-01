@@ -835,6 +835,112 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
             ctx.sync_catalog_into_online_store();
             catalog_snapshot_json(ctx)
         }
+        "app_project_rename" => {
+            let project_id = args
+                .get("projectId")
+                .or_else(|| args.get("project_id"))
+                .and_then(Value::as_str)
+                .ok_or("PROJECT_RENAME_FAILED")?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .ok_or("PROJECT_RENAME_FAILED")?;
+            let expected_version = args
+                .get("expectedVersion")
+                .or_else(|| args.get("expected_version"))
+                .and_then(Value::as_i64);
+            ctx.app
+                .rename_project(project_id, title, expected_version, at)
+                .map_err(|e| match e {
+                    bob_kernel::outbox::Error::IdentityConflict => "PROJECT_VERSION_CONFLICT",
+                    _ => "PROJECT_RENAME_FAILED",
+                })?;
+            ctx.sync_catalog_into_online_store();
+            catalog_snapshot_json(ctx)
+        }
+        "app_project_archive" => {
+            let project_id = args
+                .get("projectId")
+                .or_else(|| args.get("project_id"))
+                .and_then(Value::as_str)
+                .ok_or("PROJECT_ARCHIVE_FAILED")?;
+            let archived = args
+                .get("archived")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let expected_version = args
+                .get("expectedVersion")
+                .or_else(|| args.get("expected_version"))
+                .and_then(Value::as_i64);
+            ctx.app
+                .set_project_archived(project_id, archived, expected_version, at)
+                .map_err(|e| match e {
+                    bob_kernel::outbox::Error::IdentityConflict => "PROJECT_VERSION_CONFLICT",
+                    _ => "PROJECT_ARCHIVE_FAILED",
+                })?;
+            ctx.sync_catalog_into_online_store();
+            catalog_snapshot_json(ctx)
+        }
+        "app_project_delete" => {
+            let project_id = args
+                .get("projectId")
+                .or_else(|| args.get("project_id"))
+                .and_then(Value::as_str)
+                .ok_or("PROJECT_DELETE_FAILED")?;
+            let expected_version = args
+                .get("expectedVersion")
+                .or_else(|| args.get("expected_version"))
+                .and_then(Value::as_i64);
+            ctx.app
+                .delete_project(project_id, expected_version, at)
+                .map_err(|e| match e {
+                    bob_kernel::outbox::Error::IdentityConflict => "PROJECT_VERSION_CONFLICT",
+                    _ => "PROJECT_DELETE_FAILED",
+                })?;
+            ctx.sync_catalog_into_online_store();
+            catalog_snapshot_json(ctx)
+        }
+        "app_project_merge" => {
+            let source_id = args
+                .get("sourceProjectId")
+                .or_else(|| args.get("source_project_id"))
+                .and_then(Value::as_str)
+                .ok_or("PROJECT_MERGE_FAILED")?;
+            let target_id = args
+                .get("targetProjectId")
+                .or_else(|| args.get("target_project_id"))
+                .and_then(Value::as_str)
+                .ok_or("PROJECT_MERGE_FAILED")?;
+            let expected_source_version = args
+                .get("expectedSourceVersion")
+                .or_else(|| args.get("expected_source_version"))
+                .and_then(Value::as_i64);
+            let expected_target_version = args
+                .get("expectedTargetVersion")
+                .or_else(|| args.get("expected_target_version"))
+                .and_then(Value::as_i64);
+            ctx.app
+                .merge_projects(
+                    source_id,
+                    target_id,
+                    expected_source_version,
+                    expected_target_version,
+                    at,
+                )
+                .map_err(|e| match e {
+                    bob_kernel::outbox::Error::IdentityConflict => "PROJECT_VERSION_CONFLICT",
+                    _ => "PROJECT_MERGE_FAILED",
+                })?;
+            ctx.sync_catalog_into_online_store();
+            catalog_snapshot_json(ctx)
+        }
+        "app_project_archived_list" => {
+            let archived = ctx
+                .app
+                .list_archived_projects()
+                .map_err(|_| "CATALOG_READ_FAILED")?;
+            Ok(json!({ "projects": archived }))
+        }
         "app_conversation_create" => {
             let conversation_id = args
                 .get("conversationId")
@@ -3360,6 +3466,8 @@ fn is_offload_or_status_cmd(cmd: &str) -> bool {
             | "app_node_offload_preview_start"
             | "app_node_offload_preview_stop"
             | "app_node_offload_webgl_worker"
+            | "app_node_offload_blender_worker"
+            | "app_node_offload_godot_worker"
             | "app_offload_run"
             | "app_offload_list"
             | "app_offload_get"
@@ -3468,8 +3576,8 @@ fn execute_unlocked_harness_rpc_inner(
             }
         }
     }
-    if command.starts_with("app_dsh_") || matches!(command, "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_node_bootstrap_workspace" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker") {
-        let connection = if matches!(command, "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker") {
+    if command.starts_with("app_dsh_") || matches!(command, "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_node_bootstrap_workspace" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_node_offload_blender_worker" | "app_node_offload_godot_worker") {
+        let connection = if matches!(command, "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_node_offload_blender_worker" | "app_node_offload_godot_worker") {
             args.get("connectionId")
                 .or_else(|| args.get("connection_id"))
                 .and_then(Value::as_str)
@@ -3524,6 +3632,18 @@ fn execute_unlocked_harness_rpc_inner(
             }
             offload::rpc_webgl_worker(args)
         }
+        "app_node_offload_blender_worker" => {
+            if args.get("connectionId").and_then(Value::as_str).unwrap_or("local") != "local" {
+                return Err("NODE_NOT_PAIRED_BOB_NODE");
+            }
+            offload::rpc_blender_worker(args)
+        }
+        "app_node_offload_godot_worker" => {
+            if args.get("connectionId").and_then(Value::as_str).unwrap_or("local") != "local" {
+                return Err("NODE_NOT_PAIRED_BOB_NODE");
+            }
+            offload::rpc_godot_worker(args)
+        }
         "app_offload_run" => {
             if !allow_remote_hop {
                 return Err("NODE_SCOPE_DENIED");
@@ -3543,6 +3663,17 @@ fn execute_unlocked_harness_rpc_inner(
                     "OFFLOAD_PREVIEW_LIMIT" => "OFFLOAD_PREVIEW_LIMIT",
                     "OFFLOAD_BUSY" => "OFFLOAD_BUSY",
                     "OFFLOAD_BROWSER_NOT_FOUND" => "OFFLOAD_BROWSER_NOT_FOUND",
+                    "OFFLOAD_BLENDER_NOT_FOUND" => "OFFLOAD_BLENDER_NOT_FOUND",
+                    "OFFLOAD_GODOT_NOT_FOUND" => "OFFLOAD_GODOT_NOT_FOUND",
+                    "OFFLOAD_GODOT_PROJECT_NOT_FOUND" => "OFFLOAD_GODOT_PROJECT_NOT_FOUND",
+                    "OFFLOAD_GODOT_IMPORT_FAILED" => "OFFLOAD_GODOT_IMPORT_FAILED",
+                    "OFFLOAD_GODOT_CAPTURE_FAILED" => "OFFLOAD_GODOT_CAPTURE_FAILED",
+                    "OFFLOAD_EXPORT_NAME_INVALID" => "OFFLOAD_EXPORT_NAME_INVALID",
+                    "OFFLOAD_DELIVERABLE_MISSING" => "OFFLOAD_DELIVERABLE_MISSING",
+                    "OFFLOAD_HARDWARE_GPU_REQUIRED" => "OFFLOAD_HARDWARE_GPU_REQUIRED",
+                    "NODE_COMPUTE_WORKER_NOT_ENABLED" => "NODE_COMPUTE_WORKER_NOT_ENABLED",
+                    "OFFLOAD_BUNDLE_TOO_LARGE" => "OFFLOAD_BUNDLE_TOO_LARGE",
+                    "OFFLOAD_BUNDLE_FAILED" => "OFFLOAD_BUNDLE_FAILED",
                     "OFFLOAD_PYTHON_UNAVAILABLE" => "OFFLOAD_PYTHON_UNAVAILABLE",
                     "OFFLOAD_WORKER_TIMEOUT" => "OFFLOAD_WORKER_TIMEOUT",
                     "HOST_DIR_NOT_FOUND" => "HOST_DIR_NOT_FOUND",
@@ -4675,7 +4806,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path == "/api/dsh/file" || path.starts_with("/api/session-archive/media/") || path.starts_with("/api/offload/media/") || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
                     "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|"app_cancel"|
                     "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_catalog_sync_settings_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
-                    "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_node_bootstrap_workspace"|"app_cluster_compute_status"|"app_node_project_status"|"app_node_offload_preview_start"|"app_node_offload_preview_stop"|"app_node_offload_webgl_worker"|"app_offload_list"|"app_offload_get"|"app_offload_media"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
+                    "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_node_bootstrap_workspace"|"app_cluster_compute_status"|"app_node_project_status"|"app_node_offload_preview_start"|"app_node_offload_preview_stop"|"app_node_offload_webgl_worker"|"app_node_offload_blender_worker"|"app_node_offload_godot_worker"|"app_offload_list"|"app_offload_get"|"app_offload_media"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
                     "app_harness_discover"|"app_harness_check_auth"|"app_harness_verify_capabilities"|
                     "app_jarvis_chat"|"app_jarvis_approve"|"app_jarvis_reject"|"app_jarvis_approvals_list"|"app_jarvis_budget_get"|"app_jarvis_budget_set"|"app_jarvis_worker_tasks"|"app_jarvis_worker_cancel"|"app_chief_orders_list"|"app_chief_order_complete"|"app_model_presets_list"|
                     "app_features_list"|"app_feature_keep"|"app_feature_rollback"|"app_feature_toggle"|"app_feature_call"|"app_feature_storage_save"|"app_feature_report_error"|
@@ -4686,7 +4817,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     "app_inbox_list"|"app_inbox_capture"|"app_inbox_triage_set"|"app_inbox_triage_close"|"app_inbox_resolution_set"|"app_inbox_update_content"|"app_inbox_triage_draft"|"app_inbox_check_implemented"|"app_link_triage"|
                     "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")
                     || cmd.starts_with("app_assistant_")
-                    || cmd.starts_with("app_project_")
+                    || matches!(cmd, "app_project_create" | "app_project_links" | "app_project_link_set" | "app_project_rename" | "app_project_archive" | "app_project_archived_list")
                     || cmd.starts_with("app_session_archive_")
                     || cmd.starts_with("app_html_review_")
                     || cmd.starts_with("app_plugin")
@@ -4705,6 +4836,14 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             };
             if scope.as_deref() == Ok("device") {
                 allow_remote_hop = false;
+                if matches!(
+                    path.strip_prefix("/api/rpc/"),
+                    Some("app_node_offload_blender_worker" | "app_node_offload_godot_worker")
+                ) && !bob_runtime::offload::compute_workers_enabled_for_dir(&access_dir)
+                {
+                    write_json_response(&mut stream, 403, r#"{"error":"NODE_COMPUTE_WORKER_NOT_ENABLED"}"#);
+                    return;
+                }
                 let remote_target = norm_args
                     .get("connectionId")
                     .or_else(|| norm_args.get("connection_id"))
@@ -5073,8 +5212,13 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             parsed_body
         };
         let mut guard = lock_node_state(&state);
+        let cmd_trimmed = command.trim();
+        let is_privileged_project_cmd = matches!(
+            cmd_trimmed,
+            "app_project_delete" | "app_project_merge" | "app_project_rename" | "app_project_archive"
+        );
         if !node_access::enabled(&access_dir)
-            && ((is_offload_or_status_cmd(command.trim())
+            && (((is_offload_or_status_cmd(cmd_trimmed) || is_privileged_project_cmd)
                 && !is_caddy_loopback_gateway_auth(&stream, auth_header.as_deref()))
                 || auth_header
                     .as_deref()
@@ -5085,6 +5229,17 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 write_json_response(&mut stream, status, &body);
                 return;
             }
+        }
+        if !node_access::enabled(&access_dir)
+            && matches!(
+                cmd_trimmed,
+                "app_node_offload_blender_worker" | "app_node_offload_godot_worker"
+            )
+            && !bob_runtime::offload::compute_workers_enabled_for_dir(&access_dir)
+        {
+            drop(guard);
+            write_json_response(&mut stream, 403, r#"{"error":"NODE_COMPUTE_WORKER_NOT_ENABLED"}"#);
+            return;
         }
         if command.trim() == "app_inbox_triage_draft" {
             drop(guard);
@@ -5253,7 +5408,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         }
         if matches!(
             command.trim(),
-            "app_dsh_tool_policy_apply" | "app_dsh_tool_policy_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_node_bootstrap_workspace" | "app_cluster_compute_status" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_offload_run" | "app_offload_list" | "app_offload_get" | "app_offload_media" | "app_dsh_live" | "app_dsh_create" | "app_dsh_cancel" | "app_dsh_answer" | "app_dsh_permission_set" | "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_dsh_receipt"
+            "app_dsh_tool_policy_apply" | "app_dsh_tool_policy_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_node_bootstrap_workspace" | "app_cluster_compute_status" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_node_offload_blender_worker" | "app_node_offload_godot_worker" | "app_offload_run" | "app_offload_list" | "app_offload_get" | "app_offload_media" | "app_dsh_live" | "app_dsh_create" | "app_dsh_cancel" | "app_dsh_answer" | "app_dsh_permission_set" | "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_dsh_receipt"
                 | "app_dsh_page"
                 | "app_dsh_preview"
                 | "app_dsh_list"

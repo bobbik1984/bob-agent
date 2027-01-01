@@ -11,11 +11,17 @@ use serde_json::json;
 
 const MIGRATION_0005: &str = include_str!("../migrations/0005.sql");
 
+fn default_project_version() -> i64 {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectItem {
     pub id: String,
     pub title: String,
     pub status: String,
+    #[serde(default = "default_project_version")]
+    pub version: i64,
     pub conversation_count: i64,
     pub unread_count: i64,
     pub updated_at: i64,
@@ -265,6 +271,393 @@ impl LocalApp {
             .ok_or(Error::InvalidTransition)
     }
 
+    pub fn find_active_project_by_title(&self, title: &str) -> Result<Option<ProjectItem>> {
+        let needle = title.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return Ok(None);
+        }
+        let snapshot = self.catalog_snapshot()?;
+        Ok(snapshot
+            .projects
+            .into_iter()
+            .find(|p| p.title.trim().to_ascii_lowercase() == needle))
+    }
+
+    fn ensure_project_tombstones_table(conn: &rusqlite::Connection) -> Result<()> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS project_tombstones (
+                project_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK(kind IN ('deleted','merged')),
+                target_project_id TEXT,
+                tombstoned_at INTEGER NOT NULL
+            );",
+        )?;
+        Ok(())
+    }
+
+    pub fn list_archived_projects(&self) -> Result<Vec<ProjectItem>> {
+        let db = &self.store.db;
+        let has_tombstones: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_tombstones')",
+            [],
+            |r| r.get(0),
+        )?;
+        let sql = if has_tombstones {
+            "SELECT id, title, status, version, updated_at
+             FROM projects
+             WHERE status = 'archived'
+               AND id != '__bob_test_archive__'
+               AND id NOT LIKE 'local-project:%'
+               AND id NOT LIKE 'direct-project:%'
+               AND id NOT IN (SELECT project_id FROM project_tombstones)
+             ORDER BY updated_at DESC, rowid ASC"
+        } else {
+            "SELECT id, title, status, version, updated_at
+             FROM projects
+             WHERE status = 'archived'
+               AND id != '__bob_test_archive__'
+               AND id NOT LIKE 'local-project:%'
+               AND id NOT LIKE 'direct-project:%'
+             ORDER BY updated_at DESC, rowid ASC"
+        };
+        let mut stmt = db.prepare(sql)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ProjectItem {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    status: r.get(2)?,
+                    version: r.get(3)?,
+                    conversation_count: 0,
+                    unread_count: 0,
+                    updated_at: r.get(4)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn rename_project(
+        &mut self,
+        project_id: &str,
+        new_title: &str,
+        expected_version: Option<i64>,
+        now: i64,
+    ) -> Result<ProjectItem> {
+        let title = new_title.trim();
+        if !valid_id(project_id)
+            || project_id.starts_with("local-project:")
+            || project_id.starts_with("direct-project:")
+            || project_id == crate::project_links::TEST_ARCHIVE_PROJECT_ID
+            || title.is_empty()
+            || title.len() > 256
+        {
+            return Err(Error::InvalidTransition);
+        }
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cur: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT status, version FROM projects WHERE id=?1",
+                [project_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (status, cur_ver) = cur.ok_or(Error::InvalidTransition)?;
+        if status == "archived" {
+            return Err(Error::InvalidTransition);
+        }
+        if let Some(ev) = expected_version {
+            if cur_ver != ev {
+                return Err(Error::IdentityConflict);
+            }
+        }
+        tx.execute(
+            "UPDATE projects SET title=?2, acceptance='local', version=version+1, updated_at=?3
+             WHERE id=?1",
+            params![project_id, title, now],
+        )?;
+        tx.commit()?;
+        let snapshot = self.catalog_snapshot()?;
+        snapshot
+            .projects
+            .into_iter()
+            .find(|p| p.id == project_id)
+            .ok_or(Error::InvalidTransition)
+    }
+
+    pub fn set_project_archived(
+        &mut self,
+        project_id: &str,
+        archived: bool,
+        expected_version: Option<i64>,
+        now: i64,
+    ) -> Result<()> {
+        if !valid_id(project_id)
+            || project_id.starts_with("local-project:")
+            || project_id.starts_with("direct-project:")
+            || project_id == crate::project_links::TEST_ARCHIVE_PROJECT_ID
+        {
+            return Err(Error::InvalidTransition);
+        }
+        let next_status = if archived { "archived" } else { "active" };
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::ensure_project_tombstones_table(&tx)?;
+        if !archived {
+            let tombstoned: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM project_tombstones WHERE project_id=?1)",
+                [project_id],
+                |r| r.get(0),
+            )?;
+            if tombstoned {
+                return Err(Error::InvalidTransition);
+            }
+        }
+        let cur_ver: i64 = tx
+            .query_row(
+                "SELECT version FROM projects WHERE id=?1",
+                [project_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::InvalidTransition)?;
+        if let Some(ev) = expected_version {
+            if cur_ver != ev {
+                return Err(Error::IdentityConflict);
+            }
+        }
+        tx.execute(
+            "UPDATE projects SET status=?2, acceptance='local', version=version+1, updated_at=?3
+             WHERE id=?1",
+            params![project_id, next_status, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Safely deletes a project grouping without destroying conversations, messages, or remote
+    /// workspace files, and without broadening previously project-scoped notes or captures into
+    /// global-unassigned retrieval. Records an irreversible tombstone in `project_tombstones` so
+    /// deleted projects cannot be restored or resurrected by formal registry sync.
+    pub fn delete_project(
+        &mut self,
+        project_id: &str,
+        expected_version: Option<i64>,
+        now: i64,
+    ) -> Result<()> {
+        if !valid_id(project_id)
+            || project_id.starts_with("local-project:")
+            || project_id.starts_with("direct-project:")
+            || project_id == crate::project_links::TEST_ARCHIVE_PROJECT_ID
+        {
+            return Err(Error::InvalidTransition);
+        }
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::ensure_project_tombstones_table(&tx)?;
+        let cur_ver: i64 = tx
+            .query_row(
+                "SELECT version FROM projects WHERE id=?1",
+                [project_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::InvalidTransition)?;
+        if let Some(ev) = expected_version {
+            if cur_ver != ev {
+                return Err(Error::IdentityConflict);
+            }
+        }
+        // Unlink conversations, remote session links, and schedule items so chats stay visible
+        // in Ungrouped. Deliberately keep project-scoped notes & capture_project_links bound to
+        // the tombstoned project_id so private project knowledge NEVER leaks to global retrieval.
+        tx.execute(
+            "UPDATE conversations SET project_id=NULL, version=version+1 WHERE project_id=?1",
+            [project_id],
+        )?;
+        tx.execute(
+            "UPDATE project_session_links SET project_id=NULL, version=version+1, updated_at=?2 WHERE project_id=?1",
+            params![project_id, now],
+        )?;
+        tx.execute(
+            "UPDATE schedule_items SET project_id=NULL, version=version+1, updated_at=?2 WHERE project_id=?1",
+            params![project_id, now],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO project_tombstones(project_id, kind, target_project_id, tombstoned_at)
+             VALUES(?1, 'deleted', NULL, ?2)",
+            params![project_id, now],
+        )?;
+        tx.execute(
+            "UPDATE projects SET status='archived', acceptance='local', version=version+1, updated_at=?2 WHERE id=?1",
+            params![project_id, now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Merges `source_project_id` into `target_project_id`, migrating all local conversations,
+    /// remote session links, notes, schedules, capture links, and workspace bindings before
+    /// irreversibly tombstoning `source_project_id` in `project_tombstones`.
+    pub fn merge_projects(
+        &mut self,
+        source_project_id: &str,
+        target_project_id: &str,
+        expected_source_version: Option<i64>,
+        expected_target_version: Option<i64>,
+        now: i64,
+    ) -> Result<ProjectItem> {
+        if !valid_id(source_project_id)
+            || !valid_id(target_project_id)
+            || source_project_id == target_project_id
+            || source_project_id.starts_with("local-project:")
+            || source_project_id.starts_with("direct-project:")
+            || source_project_id == crate::project_links::TEST_ARCHIVE_PROJECT_ID
+            || target_project_id.starts_with("local-project:")
+            || target_project_id.starts_with("direct-project:")
+            || target_project_id == crate::project_links::TEST_ARCHIVE_PROJECT_ID
+        {
+            return Err(Error::InvalidTransition);
+        }
+        let tx = self
+            .store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::ensure_project_tombstones_table(&tx)?;
+        let src_ver: i64 = tx
+            .query_row(
+                "SELECT version FROM projects WHERE id=?1 AND status != 'archived'",
+                [source_project_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::InvalidTransition)?;
+        let tgt_ver: i64 = tx
+            .query_row(
+                "SELECT version FROM projects WHERE id=?1 AND status != 'archived'",
+                [target_project_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(Error::InvalidTransition)?;
+        if let Some(ev) = expected_source_version {
+            if src_ver != ev {
+                return Err(Error::IdentityConflict);
+            }
+        }
+        if let Some(ev) = expected_target_version {
+            if tgt_ver != ev {
+                return Err(Error::IdentityConflict);
+            }
+        }
+        tx.execute(
+            "UPDATE conversations SET project_id=?2, version=version+1 WHERE project_id=?1",
+            params![source_project_id, target_project_id],
+        )?;
+        tx.execute(
+            "UPDATE project_session_links SET project_id=?2, version=version+1, updated_at=?3 WHERE project_id=?1",
+            params![source_project_id, target_project_id, now],
+        )?;
+        tx.execute(
+            "UPDATE notes SET project_id=?2, version=version+1, updated_at=?3 WHERE project_id=?1",
+            params![source_project_id, target_project_id, now],
+        )?;
+        tx.execute(
+            "UPDATE schedule_items SET project_id=?2, version=version+1, updated_at=?3 WHERE project_id=?1",
+            params![source_project_id, target_project_id, now],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO project_workspaces(project_id, workspace_id)
+             SELECT ?2, workspace_id FROM project_workspaces WHERE project_id=?1",
+            params![source_project_id, target_project_id],
+        )?;
+        let has_capture_links: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='capture_project_links')",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_capture_links {
+            tx.execute(
+                "UPDATE capture_project_links SET project_id=?2 WHERE project_id=?1",
+                params![source_project_id, target_project_id],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO project_tombstones(project_id, kind, target_project_id, tombstoned_at)
+             VALUES(?1, 'merged', ?2, ?3)",
+            params![source_project_id, target_project_id, now],
+        )?;
+        tx.execute(
+            "UPDATE projects SET acceptance='local', version=version+1, updated_at=?2 WHERE id=?1",
+            params![target_project_id, now],
+        )?;
+        tx.execute(
+            "UPDATE projects SET status='archived', acceptance='local', version=version+1, updated_at=?2 WHERE id=?1",
+            params![source_project_id, now],
+        )?;
+        tx.commit()?;
+        let snapshot = self.catalog_snapshot()?;
+        snapshot
+            .projects
+            .into_iter()
+            .find(|p| p.id == target_project_id)
+            .ok_or(Error::InvalidTransition)
+    }
+
+    /// Ensures a remote `(connection, harness, session)` is linked to `project_id` when not yet
+    /// linked to another project. Returns `Ok(true)` only when the session is confirmed bound to
+    /// `project_id`, and `Ok(false)` when it is already bound to a different project.
+    pub fn link_remote_session_to_project_if_unlinked(
+        &mut self,
+        connection: &str,
+        harness: &str,
+        session: &str,
+        project_id: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let existing: Option<(i64, Option<String>)> = self
+            .store
+            .db
+            .query_row(
+                "SELECT version, project_id FROM project_session_links WHERE connection_id=?1 AND harness=?2 AND native_session_id=?3",
+                params![connection, harness, session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match existing {
+            Some((_, Some(existing_pid))) => Ok(existing_pid == project_id),
+            Some((ver, None)) => {
+                let _ = self.set_project_session_link(
+                    connection,
+                    harness,
+                    session,
+                    Some(project_id),
+                    ver,
+                    now,
+                )?;
+                Ok(true)
+            }
+            None => {
+                let _ = self.set_project_session_link(
+                    connection,
+                    harness,
+                    session,
+                    Some(project_id),
+                    0,
+                    now,
+                )?;
+                Ok(true)
+            }
+        }
+    }
+
     /// Idempotently upsert a formal project entry or tombstone (`status = "archived"`).
     /// Bumps `version` only when `title` or `status` changes so sync order stays stable.
     pub fn upsert_formal_project(
@@ -289,6 +682,16 @@ impl LocalApp {
             .store
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::ensure_project_tombstones_table(&tx)?;
+        let tombstoned: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_tombstones WHERE project_id=?1)",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        if tombstoned {
+            tx.commit()?;
+            return Ok(());
+        }
         let existing: Option<(String, String, i64)> = tx
             .query_row(
                 "SELECT title, status, version FROM projects WHERE id=?1",
@@ -298,10 +701,18 @@ impl LocalApp {
             .optional()?;
         match existing {
             Some((old_title, old_status, cur_ver)) => {
-                if old_title != title || old_status != status {
+                // Never overwrite user-renamed or user-archived formal projects (`version > 1`)
+                // unless explicitly archiving via registry exclusion.
+                let user_customized = cur_ver > 1;
+                if !user_customized && (old_title != title || old_status != status) {
                     tx.execute(
                         "UPDATE projects SET title=?2, acceptance='local', status=?3, version=?4, updated_at=?5 WHERE id=?1",
                         params![project_id, title, status, cur_ver.max(1) + 1, now],
+                    )?;
+                } else if status == "archived" && old_status != "archived" {
+                    tx.execute(
+                        "UPDATE projects SET status='archived', acceptance='local', version=?2, updated_at=?3 WHERE id=?1",
+                        params![project_id, cur_ver.max(1) + 1, now],
                     )?;
                 }
             }
@@ -1040,17 +1451,17 @@ impl LocalApp {
         }
 
         let mut proj_stmt = db.prepare(
-            "SELECT id, title, status, updated_at
+            "SELECT id, title, status, version, updated_at
              FROM projects
              WHERE id NOT LIKE 'local-project:%' AND id NOT LIKE 'direct-project:%' AND status != 'archived'
              ORDER BY updated_at DESC, rowid ASC",
         )?;
-        let raw_projects: Vec<(String, String, String, i64)> = proj_stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        let raw_projects: Vec<(String, String, String, i64, i64)> = proj_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
         let mut projects = Vec::with_capacity(raw_projects.len());
-        for (pid, title, status, proj_updated_at) in raw_projects {
+        for (pid, title, status, version, proj_updated_at) in raw_projects {
             let proj_convs: Vec<&ConversationItem> = conversations
                 .iter()
                 .filter(|c| c.project_id.as_deref() == Some(pid.as_str()))
@@ -1066,6 +1477,7 @@ impl LocalApp {
                 id: pid,
                 title,
                 status,
+                version,
                 conversation_count,
                 unread_count,
                 updated_at,

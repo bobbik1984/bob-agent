@@ -99,6 +99,20 @@ export function createKernelBridge(invoke, isAvailable) {
     assistantPoll: sessionId => call('app_assistant_poll', {sessionId}),
     catalog: () => call('app_catalog'),
     createProject: (projectId, title) => call('app_project_create', { projectId, title }),
+    renameProject: (projectId, title, expectedVersion = null) =>
+      call('app_project_rename', { projectId, title, ...(expectedVersion != null ? { expectedVersion } : {}) }),
+    archiveProject: (projectId, archived = true, expectedVersion = null) =>
+      call('app_project_archive', { projectId, archived, ...(expectedVersion != null ? { expectedVersion } : {}) }),
+    deleteProject: (projectId, expectedVersion = null) =>
+      call('app_project_delete', { projectId, ...(expectedVersion != null ? { expectedVersion } : {}) }),
+    mergeProjects: (sourceProjectId, targetProjectId, expectedSourceVersion = null, expectedTargetVersion = null) =>
+      call('app_project_merge', {
+        sourceProjectId,
+        targetProjectId,
+        ...(expectedSourceVersion != null ? { expectedSourceVersion } : {}),
+        ...(expectedTargetVersion != null ? { expectedTargetVersion } : {}),
+      }),
+    archivedProjects: () => call('app_project_archived_list', {}),
     createConversation: (conversationId, projectId, title) =>
       call('app_conversation_create', {
         conversationId,
