@@ -22,10 +22,16 @@ test('Stage 2: DshSessions voice dictation and session archive noise reduction',
   assert.match(dshSource, /dsh-archived-group/);
 });
 
-test('Stage 2: DshArtifactLink supported document types include PDF and HTML', () => {
+test('Stage 2: DshArtifactLink opens universal artifacts and DshFilePreview supports PDF, HTML, video, audio, and download cards', () => {
   const linkSource = readFileSync(new URL('../src/components/DshArtifactLink.vue', import.meta.url), 'utf8');
-  assert.match(linkSource, /pdf/);
-  assert.match(linkSource, /html/);
+  assert.match(linkSource, /@click="open\(path,messageSequence\)"/);
+  assert.match(linkSource, /const autoPrefetch=image;/);
+  const previewSource = readFileSync(new URL('../src/components/DshFilePreview.vue', import.meta.url), 'utf8');
+  assert.match(previewSource, /pdf/);
+  assert.match(previewSource, /html/);
+  assert.match(previewSource, /<video/);
+  assert.match(previewSource, /<audio/);
+  assert.match(previewSource, /artifact-download-card/);
 });
 
 test('Stage 2: Locale coverage for voice input and session archive', () => {
