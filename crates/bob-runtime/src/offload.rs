@@ -665,12 +665,17 @@ pub fn resolve_connection_alias(data_dir: &Path, raw: &str) -> String {
     if let Some((id, _, _, _)) = nodes.iter().find(|(id, _, _, _)| id == trimmed) {
         return id.clone();
     }
-    if let Some((id, _, _, _)) = nodes.iter().find(|(_, label, name, enabled)| {
+    // Require unique exact case-insensitive label/name match among enabled nodes (reject ambiguous labels)
+    let mut exact_matches = nodes.iter().filter(|(_, label, name, enabled)| {
         *enabled
             && ((!label.is_empty() && label.eq_ignore_ascii_case(trimmed))
                 || (!name.is_empty() && name.eq_ignore_ascii_case(trimmed)))
-    }) {
-        return id.clone();
+    });
+    if let Some((first_id, _, _, _)) = exact_matches.next() {
+        if exact_matches.next().is_none() {
+            return first_id.clone();
+        }
+        return trimmed.to_string();
     }
     let norm = normalize_project_key(trimmed);
     if !norm.is_empty() {
@@ -714,7 +719,7 @@ fn node_label_for(nodes: &[(String, String, String, bool)], conn_id: &str) -> St
     conn_id.chars().take(12).collect()
 }
 
-fn collect_cached_session_workspaces(data_dir: &Path) -> HashMap<String, String> {
+fn collect_cached_session_workspaces(data_dir: &Path) -> HashMap<(String, String), String> {
     let mut map = HashMap::new();
     let Ok(entries) = std::fs::read_dir(data_dir) else {
         return map;
@@ -732,13 +737,17 @@ fn collect_cached_session_workspaces(data_dir: &Path) -> HashMap<String, String>
             continue;
         };
         let pg = &v["page"];
+        let cid = pg["address"]["connection_id"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("");
         let sid = pg["address"]["session_id"]
             .as_str()
             .map(str::trim)
             .unwrap_or("");
         let ws = pg["workspace"].as_str().map(str::trim).unwrap_or("");
-        if !sid.is_empty() && !ws.is_empty() {
-            map.insert(sid.to_string(), ws.to_string());
+        if !cid.is_empty() && !sid.is_empty() && !ws.is_empty() {
+            map.insert((cid.to_string(), sid.to_string()), ws.to_string());
         }
     }
     map
@@ -818,13 +827,6 @@ pub fn build_project_routes(
                 if !cid.is_empty() && !node_ids_seen.iter().any(|x| x == cid) {
                     node_ids_seen.push(cid.to_string());
                 }
-                if workspace_path.is_none() {
-                    if let Some(sid) = link["session_id"].as_str().map(str::trim) {
-                        if let Some(ws) = cached_ws.get(sid) {
-                            workspace_path = Some(ws.clone());
-                        }
-                    }
-                }
             }
             if let Some(top) = sorted.first() {
                 let cid = top["connection_id"].as_str().unwrap_or("").trim();
@@ -842,14 +844,24 @@ pub fn build_project_routes(
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string);
                 latest_updated_at = top["updated_at"].as_i64().unwrap_or(0);
+                // Bind workspace strictly to the SAME connection_id + session_id tuple
+                if let (Some(p_cid), Some(p_sid)) =
+                    (primary_connection_id.as_deref(), latest_session_id.as_deref())
+                {
+                    if let Some(ws) = cached_ws.get(&(p_cid.to_string(), p_sid.to_string())) {
+                        workspace_path = Some(ws.clone());
+                    }
+                }
             }
         }
 
         for run in &orch_runs {
-            let matches_proj = run.project_id.as_deref().is_some_and(|rp| {
+            // Never override an explicit project_id on a run via workspace-segment matching
+            let matches_proj = if let Some(rp) = run.project_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 rp == pid || (!keys.is_empty() && keys.contains(&normalize_project_key(rp)))
-            }) || (!run.workspace.is_empty()
-                && path_matches_project_keys(&run.workspace, &keys));
+            } else {
+                !run.workspace.is_empty() && path_matches_project_keys(&run.workspace, &keys)
+            };
             if !matches_proj {
                 continue;
             }
@@ -866,9 +878,14 @@ pub fn build_project_routes(
                 if !run.harness.is_empty() {
                     latest_harness = Some(run.harness.clone());
                 }
+                if !run.workspace.is_empty() {
+                    workspace_path = Some(run.workspace.clone());
+                }
                 latest_updated_at = run.updated_at;
-            }
-            if workspace_path.is_none() && !run.workspace.is_empty() {
+            } else if workspace_path.is_none()
+                && !run.workspace.is_empty()
+                && primary_connection_id.as_deref() == Some(run.connection_id.as_str())
+            {
                 workspace_path = Some(run.workspace.clone());
             }
         }
@@ -878,18 +895,26 @@ pub fn build_project_routes(
             if ak.is_empty() || !keys.contains(&ak) {
                 continue;
             }
-            if workspace_path.is_none() {
-                if let Some(ws) = arc.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    workspace_path = Some(ws.to_string());
+            let arc_conn = if !arc.node_name.trim().is_empty() {
+                let resolved = resolve_connection_alias(data_dir, &arc.node_name);
+                if !resolved.is_empty() { Some(resolved) } else { None }
+            } else {
+                None
+            };
+            if primary_connection_id.is_none() {
+                if let Some(cid) = arc_conn.clone() {
+                    primary_connection_id = Some(cid.clone());
+                    if !node_ids_seen.iter().any(|x| x == &cid) {
+                        node_ids_seen.push(cid);
+                    }
                 }
             }
-            if primary_connection_id.is_none() && !arc.node_name.trim().is_empty() {
-                let resolved = resolve_connection_alias(data_dir, &arc.node_name);
-                if !resolved.is_empty() {
-                    primary_connection_id = Some(resolved.clone());
-                    if !node_ids_seen.iter().any(|x| x == &resolved) {
-                        node_ids_seen.push(resolved);
-                    }
+            // Only inherit archive workspace when it matches primary_connection_id
+            if workspace_path.is_none()
+                && (arc_conn.is_none() || arc_conn.as_deref() == primary_connection_id.as_deref())
+            {
+                if let Some(ws) = arc.workspace.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    workspace_path = Some(ws.to_string());
                 }
             }
         }
@@ -906,15 +931,19 @@ pub fn build_project_routes(
             if !path_matches_project_keys(sw, &keys) {
                 continue;
             }
-            if mf.job_type == OffloadJobType::WebglVerify && last_preview_workspace.is_none() {
-                last_preview_workspace = Some(sw.to_string());
-            }
-            if primary_connection_id.is_none() && !mf.source_connection_id.trim().is_empty() {
-                let cid = mf.source_connection_id.trim().to_string();
-                primary_connection_id = Some(cid.clone());
-                if !node_ids_seen.iter().any(|x| x == &cid) {
-                    node_ids_seen.push(cid);
+            let mf_conn = mf.source_connection_id.trim();
+            if primary_connection_id.is_none() && !mf_conn.is_empty() {
+                primary_connection_id = Some(mf_conn.to_string());
+                if !node_ids_seen.iter().any(|x| x == mf_conn) {
+                    node_ids_seen.push(mf_conn.to_string());
                 }
+            }
+            // Bind last_preview_workspace strictly to the SAME source node as primary_connection_id
+            if mf.job_type == OffloadJobType::WebglVerify
+                && last_preview_workspace.is_none()
+                && primary_connection_id.as_deref() == Some(mf_conn)
+            {
+                last_preview_workspace = Some(sw.to_string());
             }
         }
 
@@ -955,8 +984,10 @@ pub fn build_project_routes(
 }
 
 /// Resolves a project query (exact id, exact title, or normalized key like `"Urban Commons"` /
-/// `"urban-commons"`) against precomputed `ProjectRouteSummary` entries, preferring routed entries
-/// when duplicate project rows share the same normalized name.
+/// `"urban-commons"`) against precomputed `ProjectRouteSummary` entries.
+/// - Exact `project_id` match ALWAYS takes unconditional precedence.
+/// - Normalized match selects the unique routed project; rejects ambiguous multi-project collisions
+///   by returning `None` so callers ask the user instead of silently picking the wrong destination.
 pub fn match_project_route<'a>(
     routes: &'a [ProjectRouteSummary],
     query: &str,
@@ -965,35 +996,93 @@ pub fn match_project_route<'a>(
     if trimmed.is_empty() {
         return None;
     }
-    let key = normalize_project_key(trimmed);
-    if let Some(r) = routes
-        .iter()
-        .find(|r| r.project_id == trimmed && r.primary_connection_id.is_some())
-    {
+    // 1. Exact project_id always wins unconditionally
+    if let Some(r) = routes.iter().find(|r| r.project_id == trimmed) {
         return Some(r);
     }
-    if !key.is_empty() {
-        if let Some(r) = routes.iter().find(|r| {
+    let key = normalize_project_key(trimmed);
+    if key.is_empty() {
+        return None;
+    }
+    // 2. Unique session-backed routed match by normalized project_id or title
+    //    (prevents empty 0-session stub duplicates from blocking the real active project,
+    //     while still rejecting genuine ambiguity between two active session-backed projects)
+    let active_routed: Vec<&ProjectRouteSummary> = routes
+        .iter()
+        .filter(|r| {
+            r.session_count > 0
+                && r.primary_connection_id.is_some()
+                && (normalize_project_key(&r.project_id) == key
+                    || normalize_project_key(&r.title) == key)
+        })
+        .collect();
+    if active_routed.len() == 1 {
+        return Some(active_routed[0]);
+    }
+    if active_routed.len() > 1 {
+        return None;
+    }
+    // 3. Unique routed match by normalized project_id or title
+    let routed_matches: Vec<&ProjectRouteSummary> = routes
+        .iter()
+        .filter(|r| {
             r.primary_connection_id.is_some()
                 && (normalize_project_key(&r.project_id) == key
                     || normalize_project_key(&r.title) == key)
-        }) {
-            return Some(r);
+        })
+        .collect();
+    if routed_matches.len() == 1 {
+        return Some(routed_matches[0]);
+    }
+    if routed_matches.len() > 1 {
+        return None;
+    }
+    // 3. Unique unrouted match by normalized title/id
+    let all_matches: Vec<&ProjectRouteSummary> = routes
+        .iter()
+        .filter(|r| {
+            normalize_project_key(&r.project_id) == key
+                || normalize_project_key(&r.title) == key
+        })
+        .collect();
+    if all_matches.len() == 1 {
+        Some(all_matches[0])
+    } else {
+        None
+    }
+}
+
+/// Downscales an image file on disk to a bounded JPEG (`<= max_width` px, `<= max_bytes`)
+/// and returns its standard base64 string for multimodal LLM visual review.
+pub fn encode_bounded_jpeg_base64(path: &Path, max_width: u32, max_bytes: usize) -> Option<String> {
+    use base64::Engine;
+    use image::codecs::jpeg::JpegEncoder;
+    use image::imageops::FilterType;
+    use std::io::Cursor;
+
+    let img = image::open(path).ok()?;
+    let resized = if img.width() > max_width && max_width >= 64 {
+        let ratio = (max_width as f64) / (img.width() as f64);
+        let new_h = ((img.height() as f64) * ratio).round().max(1.0) as u32;
+        img.resize(max_width, new_h, FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgb = resized.to_rgb8();
+    for quality in [78u8, 60u8, 45u8] {
+        let mut out = Vec::new();
+        let mut cursor = Cursor::new(&mut out);
+        let mut enc = JpegEncoder::new_with_quality(&mut cursor, quality);
+        if enc
+            .encode(&rgb, rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8)
+            .is_ok()
+            && !out.is_empty()
+            && out.len() <= max_bytes
+        {
+            return Some(base64::engine::general_purpose::STANDARD.encode(&out));
         }
     }
-    routes
-        .iter()
-        .find(|r| r.project_id == trimmed)
-        .or_else(|| {
-            if key.is_empty() {
-                None
-            } else {
-                routes.iter().find(|r| {
-                    normalize_project_key(&r.project_id) == key
-                        || normalize_project_key(&r.title) == key
-                })
-            }
-        })
+    None
 }
 
 // ---------------------------------------------------------------------------

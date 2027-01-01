@@ -49,10 +49,16 @@ pub const HARD_MAX_AUTO_ROUNDS: u32 = 6;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OrchestrationArtifact {
     pub label: String,
-    pub kind: String, // "image" | "apk" | "link" | "file"
+    pub kind: String, // "image" | "video" | "apk" | "link" | "file"
     pub path_or_url: String,
     pub connection_id: String,
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offload_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -146,6 +152,9 @@ pub fn extract_child_artifacts(
             path_or_url: target_norm.to_string(),
             connection_id: connection_id.to_string(),
             session_id: session_id.to_string(),
+            offload_run_id: None,
+            filename: None,
+            mime: None,
         });
     };
 
@@ -472,6 +481,7 @@ pub enum OrchestrationStatus {
     Dispatching,
     Dispatched,
     Running,
+    Verifying,
     WaitingNodeOnline,
     AwaitingReview,
     AutoRetrying,
@@ -483,8 +493,218 @@ pub enum OrchestrationStatus {
     Cancelled,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Optional post-coding stateless GPU offload & multimodal visual verification gate
+/// attached to an `OrchestrationRun` (Phase 3 closed-loop workflow chain).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VerifyOffloadConfig {
+    #[serde(default = "default_verify_job_type")]
+    pub job_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u64>,
+    #[serde(default)]
+    pub views: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_fps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_rubric: Option<String>,
+    #[serde(default = "default_true")]
+    pub allow_fallback: bool,
+}
+
+fn default_verify_job_type() -> String {
+    "webgl_verify".to_string()
+}
+
+pub fn parse_verify_offload_config(
+    args: &Value,
+) -> Result<Option<VerifyOffloadConfig>, &'static str> {
+    let Some(raw) = args
+        .get("verify_offload")
+        .or_else(|| args.get("verifyOffload"))
+    else {
+        return Ok(None);
+    };
+    if raw.is_null() || raw.as_bool() == Some(false) {
+        return Ok(None);
+    }
+    let cfg = if raw.as_bool() == Some(true) {
+        VerifyOffloadConfig {
+            job_type: default_verify_job_type(),
+            source_workspace: None,
+            target_connection_id: Some("auto".to_string()),
+            entry_path: None,
+            width: None,
+            height: None,
+            views: Vec::new(),
+            min_fps: None,
+            visual_rubric: None,
+            allow_fallback: true,
+        }
+    } else if raw.is_object() {
+        serde_json::from_value::<VerifyOffloadConfig>(raw.clone())
+            .map_err(|_| "VERIFY_OFFLOAD_CONFIG_INVALID")?
+    } else {
+        return Err("VERIFY_OFFLOAD_CONFIG_INVALID");
+    };
+    if cfg.job_type.trim() != "webgl_verify" {
+        return Err("VERIFY_OFFLOAD_JOB_TYPE_UNSUPPORTED");
+    }
+    if let Some(fps) = cfg.min_fps {
+        if !fps.is_finite() || fps <= 0.0 || fps > 240.0 {
+            return Err("VERIFY_OFFLOAD_CONFIG_INVALID");
+        }
+    }
+    Ok(Some(cfg))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OffloadObjectiveGate {
+    pub passed: bool,
+    pub summary: String,
+    pub issues: Vec<String>,
+    pub failure_signature: Option<String>,
+}
+
+/// Deterministically evaluates an `OffloadManifest` against `VerifyOffloadConfig`
+/// BEFORE multimodal visual review so console errors, unverified views, or low hardware FPS
+/// can never be smoothed over by an LLM reviewer.
+pub fn evaluate_offload_objective_gate(
+    manifest: &crate::offload::OffloadManifest,
+    cfg: &VerifyOffloadConfig,
+) -> OffloadObjectiveGate {
+    let mut issues: Vec<String> = Vec::new();
+    let mut failure_sig: Option<String> = None;
+
+    let status_ok = matches!(manifest.status.as_str(), "completed" | "completed_fallback");
+    if !status_ok {
+        let code = manifest.error.as_deref().unwrap_or("offload_failed");
+        issues.push(format!("GPU verification run failed: {code}"));
+        failure_sig = Some(format!("offload:status:{code}"));
+    }
+
+    if !cfg.allow_fallback && (!manifest.is_hardware_gpu || manifest.fallback_used) {
+        issues.push("Hardware GPU required (allow_fallback=false), but no hardware GPU executed.".to_string());
+        if failure_sig.is_none() {
+            failure_sig = Some("offload:no_hardware_gpu".to_string());
+        }
+    }
+
+    let mut view_summaries: Vec<String> = Vec::new();
+    match manifest.metrics.get("views").and_then(Value::as_array) {
+        Some(views) if !views.is_empty() => {
+            if cfg.min_fps.is_some() && !(manifest.is_hardware_gpu && manifest.fps_valid) {
+                issues.push(
+                    "min_fps threshold configured, but verified hardware GPU FPS is unavailable."
+                        .to_string(),
+                );
+                if failure_sig.is_none() {
+                    failure_sig = Some("offload:hardware_fps_unavailable".to_string());
+                }
+            }
+            for v in views {
+                let vname = v["name"].as_str().unwrap_or("view");
+                let fps_opt = v.get("fps").and_then(Value::as_f64);
+                let low1 = v.get("low_1pct_fps").and_then(Value::as_f64).unwrap_or(0.0);
+                let errs_opt = v.get("error_count").and_then(Value::as_u64);
+                let verified_opt = v.get("verified").and_then(Value::as_bool);
+                let ready = v["ready_state"].as_str().unwrap_or("");
+
+                let (Some(fps), Some(errs), Some(verified)) = (fps_opt, errs_opt, verified_opt) else {
+                    issues.push(format!(
+                        "View '{vname}' returned incomplete objective metrics (missing fps/error_count/verified)."
+                    ));
+                    if failure_sig.is_none() {
+                        failure_sig = Some(format!("offload:incomplete_metrics:{vname}"));
+                    }
+                    continue;
+                };
+                view_summaries.push(format!("{vname} {fps:.1} FPS (1%low {low1:.1}, {errs} err)"));
+
+                if !verified {
+                    issues.push(format!(
+                        "View '{vname}' failed verification (ready_state='{ready}', errors={errs})."
+                    ));
+                    if failure_sig.is_none() {
+                        failure_sig = Some(format!("offload:unverified:{vname}"));
+                    }
+                }
+                if errs > 0 {
+                    let sample = v["error_samples"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                        .unwrap_or("console/runtime error");
+                    issues.push(format!(
+                        "View '{vname}' reported {errs} runtime/console error(s): {sample}"
+                    ));
+                    if failure_sig.is_none() {
+                        failure_sig = Some(format!("offload:view_error:{vname}"));
+                    }
+                }
+                if let Some(min_fps) = cfg.min_fps {
+                    if manifest.is_hardware_gpu && manifest.fps_valid && fps < min_fps {
+                        issues.push(format!(
+                            "View '{vname}' hardware FPS {fps:.1} is below target min_fps {min_fps:.1}."
+                        ));
+                        if failure_sig.is_none() {
+                            failure_sig = Some(format!("offload:low_fps:{vname}"));
+                        }
+                    }
+                }
+            }
+        }
+        _ if cfg.job_type == "webgl_verify" => {
+            issues.push("WebGL verification returned no view metrics.".to_string());
+            if failure_sig.is_none() {
+                failure_sig = Some("offload:missing_views".to_string());
+            }
+        }
+        _ => {}
+    }
+
+    let gpu_label = manifest
+        .gpu_used
+        .as_deref()
+        .unwrap_or("CPU / Software");
+    let summary = if view_summaries.is_empty() {
+        format!("{gpu_label} · status={}", manifest.status)
+    } else {
+        format!("{gpu_label} · {}", view_summaries.join(" · "))
+    };
+    let passed = issues.is_empty();
+    OffloadObjectiveGate {
+        passed,
+        summary,
+        issues,
+        failure_signature: failure_sig,
+    }
+}
+
 impl OrchestrationStatus {
     pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Dispatched
+                | Self::Running
+                | Self::Verifying
+                | Self::AutoRetrying
+                | Self::WaitingNodeOnline
+        )
+    }
+
+    pub fn is_pollable(self) -> bool {
         matches!(
             self,
             Self::Dispatched | Self::Running | Self::AutoRetrying | Self::WaitingNodeOnline
@@ -580,6 +800,12 @@ pub struct OrchestrationRun {
     pub review_card_id: Option<String>,
     #[serde(default)]
     pub artifacts: Vec<OrchestrationArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_offload: Option<VerifyOffloadConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_offload_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_offload_summary: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default)]
@@ -745,6 +971,16 @@ impl OrchestrationStore {
                 run.updated_at = now;
                 run.review_summary = Some(
                     "Recovered interrupted dispatch after restart; verify child execution before retrying."
+                        .to_string(),
+                );
+                reconciled += 1;
+            } else if run.status == OrchestrationStatus::Verifying {
+                run.status = OrchestrationStatus::AwaitingReview;
+                run.active_request_id = None;
+                run.revision = run.revision.saturating_add(1);
+                run.updated_at = now;
+                run.review_summary = Some(
+                    "Post-coding GPU verification was interrupted by service restart; re-run verification or review coding output."
                         .to_string(),
                 );
                 reconciled += 1;
@@ -1277,9 +1513,42 @@ pub fn build_review_card(run: &OrchestrationRun, now_ms: i64) -> StructuredCard 
         "dod_satisfied": run.dod_satisfied,
         "suggested_next_prompt": run.suggested_next_prompt,
         "artifacts": run.artifacts,
+        "last_offload_run_id": run.last_offload_run_id,
+        "last_offload_summary": run.last_offload_summary,
         "can_accept": run.status.is_reviewable(),
         "can_continue": run.status.is_reviewable(),
     });
+
+    let mut fields = vec![
+        CardField {
+            label: "Node".to_string(),
+            value: format!("{} ({})", run.connection_id, run.harness),
+        },
+        CardField {
+            label: "Stage / Round".to_string(),
+            value: format!(
+                "{} · {}/{} ({})",
+                run.stage.label(),
+                run.current_round,
+                run.max_auto_rounds,
+                run.autonomy_mode.label()
+            ),
+        },
+        CardField {
+            label: "Workspace".to_string(),
+            value: run.workspace.clone(),
+        },
+    ];
+    if let Some(off_sum) = run
+        .last_offload_summary
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        fields.push(CardField {
+            label: "GPU / Visual Verify".to_string(),
+            value: off_sum.to_string(),
+        });
+    }
 
     StructuredCard {
         id: format!("orch-review-{}-r{}-{}", run.run_id, run.current_round, now_ms),
@@ -1288,26 +1557,7 @@ pub fn build_review_card(run: &OrchestrationRun, now_ms: i64) -> StructuredCard 
         title: format!("{} · {}", run.title, dod_badge),
         summary,
         risk_level: ActionRiskLevel::ReadOnly,
-        fields: vec![
-            CardField {
-                label: "Node".to_string(),
-                value: format!("{} ({})", run.connection_id, run.harness),
-            },
-            CardField {
-                label: "Stage / Round".to_string(),
-                value: format!(
-                    "{} · {}/{} ({})",
-                    run.stage.label(),
-                    run.current_round,
-                    run.max_auto_rounds,
-                    run.autonomy_mode.label()
-                ),
-            },
-            CardField {
-                label: "Workspace".to_string(),
-                value: run.workspace.clone(),
-            },
-        ],
+        fields,
         items,
         status: Some(status_text.to_string()),
         technical_detail: Some(meta.to_string()),
@@ -1354,6 +1604,9 @@ mod tests {
             dod_satisfied: false,
             review_card_id: None,
             artifacts: vec![],
+            verify_offload: None,
+            last_offload_run_id: None,
+            last_offload_summary: None,
             created_at: 1000,
             updated_at: 1000,
             rounds: vec![],
@@ -1618,5 +1871,118 @@ mod tests {
             .filter_map(Result::ok)
             .any(|e| e.file_name().to_string_lossy().contains("orchestration_runs.json.corrupt."));
         assert!(has_backup);
+    }
+
+    #[test]
+    fn evaluate_offload_objective_gate_enforces_errors_min_fps_and_verifying_reconcile() {
+        use crate::offload::{OffloadJobType, OffloadManifest};
+        let base_manifest = OffloadManifest {
+            run_id: "offload-g-1".to_string(),
+            job_type: OffloadJobType::WebglVerify,
+            status: "completed".to_string(),
+            source_connection_id: "vps3".to_string(),
+            source_workspace: Some("/srv/game".to_string()),
+            target_connection_id: "auto".to_string(),
+            executor_node: "gpu-pc".to_string(),
+            gpu_used: Some("NVIDIA GTX 1660 Ti".to_string()),
+            is_hardware_gpu: true,
+            fallback_used: false,
+            fps_valid: true,
+            started_at: 10,
+            finished_at: 20,
+            duration_ms: 10,
+            metrics: json!({
+                "views": [
+                    {"name": "lunch", "fps": 60.1, "low_1pct_fps": 59.5, "error_count": 0, "verified": true, "ready_state": "complete"}
+                ]
+            }),
+            artifacts: vec![],
+            cleaned_up: true,
+            colab_receipt: None,
+            error: None,
+        };
+        let cfg = parse_verify_offload_config(&json!({
+            "verify_offload": {
+                "job_type": "webgl_verify",
+                "min_fps": 45.0,
+                "allow_fallback": false,
+                "visual_rubric": "Check no clipping"
+            }
+        }))
+        .unwrap()
+        .unwrap();
+
+        // Malformed verify_offload config must return Err (never silently disable gate)
+        assert!(parse_verify_offload_config(&json!({ "verify_offload": "bad" })).is_err());
+        assert!(parse_verify_offload_config(&json!({ "verify_offload": { "job_type": "colab_batch" } })).is_err());
+        assert!(parse_verify_offload_config(&json!({ "verify_offload": { "min_fps": -5.0 } })).is_err());
+        assert!(parse_verify_offload_config(&json!({})).unwrap().is_none());
+
+        let pass = evaluate_offload_objective_gate(&base_manifest, &cfg);
+        assert!(pass.passed);
+        assert!(pass.failure_signature.is_none());
+        assert!(pass.summary.contains("60.1 FPS"));
+
+        // Empty views array MUST fail (never silently pass)
+        let mut empty_mf = base_manifest.clone();
+        empty_mf.metrics = json!({ "views": [] });
+        let empty_gate = evaluate_offload_objective_gate(&empty_mf, &cfg);
+        assert!(!empty_gate.passed);
+        assert_eq!(empty_gate.failure_signature.as_deref(), Some("offload:missing_views"));
+
+        // Missing error_count MUST fail (never default to 0)
+        let mut incomplete_mf = base_manifest.clone();
+        incomplete_mf.metrics = json!({ "views": [{"name": "lunch", "fps": 60.0, "verified": true}] });
+        let inc_gate = evaluate_offload_objective_gate(&incomplete_mf, &cfg);
+        assert!(!inc_gate.passed);
+        assert_eq!(inc_gate.failure_signature.as_deref(), Some("offload:incomplete_metrics:lunch"));
+
+        // Software fallback with min_fps configured MUST fail hardware FPS requirement
+        let mut fb_cfg = cfg.clone();
+        fb_cfg.allow_fallback = true;
+        let mut fb_mf = base_manifest.clone();
+        fb_mf.is_hardware_gpu = false;
+        fb_mf.fallback_used = true;
+        fb_mf.fps_valid = false;
+        fb_mf.status = "completed_fallback".to_string();
+        let fb_gate = evaluate_offload_objective_gate(&fb_mf, &fb_cfg);
+        assert!(!fb_gate.passed);
+        assert_eq!(fb_gate.failure_signature.as_deref(), Some("offload:hardware_fps_unavailable"));
+
+        let mut slow = base_manifest.clone();
+        slow.metrics = json!({
+            "views": [
+                {"name": "lunch", "fps": 22.0, "low_1pct_fps": 14.0, "error_count": 0, "verified": true, "ready_state": "complete"}
+            ]
+        });
+        let slow_gate = evaluate_offload_objective_gate(&slow, &cfg);
+        assert!(!slow_gate.passed);
+        assert_eq!(slow_gate.failure_signature.as_deref(), Some("offload:low_fps:lunch"));
+
+        let mut err_mf = base_manifest.clone();
+        err_mf.metrics = json!({
+            "views": [
+                {"name": "lunch", "fps": 60.0, "low_1pct_fps": 59.0, "error_count": 2, "error_samples": ["TypeError: x"], "verified": false, "ready_state": "complete"}
+            ]
+        });
+        let err_gate = evaluate_offload_objective_gate(&err_mf, &cfg);
+        assert!(!err_gate.passed);
+        assert!(err_gate.issues.iter().any(|i| i.contains("TypeError: x")));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = OrchestrationStore::open(tmp.path()).unwrap();
+        let mut vrun = sample_run(AutonomyMode::L2BoundedLoop, OrchestrationStage::Execute, 1);
+        vrun.status = OrchestrationStatus::Verifying;
+        vrun.verify_offload = Some(cfg);
+        vrun.last_offload_summary = Some(pass.summary.clone());
+        store.upsert_run(vrun).unwrap();
+        assert_eq!(OrchestrationStore::reconcile_on_startup(tmp.path()), 1);
+        let recovered = OrchestrationStore::open(tmp.path())
+            .unwrap()
+            .get_run("orch-test-1")
+            .unwrap();
+        assert_eq!(recovered.status, OrchestrationStatus::AwaitingReview);
+        let card = build_review_card(&recovered, 3000);
+        assert!(card.fields.iter().any(|f| f.label == "GPU / Visual Verify"));
     }
 }

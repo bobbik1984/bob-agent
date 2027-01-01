@@ -547,13 +547,20 @@ pub fn dispatch_runtime_rpc(
                 .or_else(|| args.get("run_id"))
                 .and_then(Value::as_str)
                 .ok_or("ORCHESTRATION_RUN_ID_REQUIRED")?;
-            let mut store = crate::orchestrator::OrchestrationStore::open(data_dir)?;
+            let store = crate::orchestrator::OrchestrationStore::open(data_dir)?;
             let mut run = store.get_run(run_id).ok_or("ORCHESTRATION_RUN_NOT_FOUND")?;
+            if !run.status.is_reviewable() {
+                return Err("ORCHESTRATION_NOT_REVIEWABLE");
+            }
+            let expected_rev = run.revision;
             run.status = crate::orchestrator::OrchestrationStatus::Completed;
-            run.dod_satisfied = true;
             run.active_request_id = None;
             run.updated_at = crate::now_millis();
-            let saved = store.upsert_run(run)?;
+            let saved = crate::orchestrator::OrchestrationStore::cas_update_run(
+                data_dir,
+                expected_rev,
+                run,
+            )?;
             Ok(json!({ "ok": true, "run": saved }))
         }
         "app_orchestration_cancel" => {
@@ -562,12 +569,17 @@ pub fn dispatch_runtime_rpc(
                 .or_else(|| args.get("run_id"))
                 .and_then(Value::as_str)
                 .ok_or("ORCHESTRATION_RUN_ID_REQUIRED")?;
-            let mut store = crate::orchestrator::OrchestrationStore::open(data_dir)?;
+            let store = crate::orchestrator::OrchestrationStore::open(data_dir)?;
             let mut run = store.get_run(run_id).ok_or("ORCHESTRATION_RUN_NOT_FOUND")?;
+            let expected_rev = run.revision;
             run.status = crate::orchestrator::OrchestrationStatus::Cancelled;
             run.active_request_id = None;
             run.updated_at = crate::now_millis();
-            let saved = store.upsert_run(run)?;
+            let saved = crate::orchestrator::OrchestrationStore::cas_update_run(
+                data_dir,
+                expected_rev,
+                run,
+            )?;
             Ok(json!({ "ok": true, "run": saved }))
         }
         "app_orchestration_continue" => Err("ORCHESTRATION_HOST_NODE_REQUIRED"),

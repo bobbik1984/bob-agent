@@ -914,6 +914,20 @@ impl BobToolBus {
                         "stage": { "type": "string", "enum": ["plan", "execute", "verify", "release"], "description": "Workflow stage gate (plan/release always pause for user review)" },
                         "autonomy_mode": { "type": "string", "enum": ["L1", "L2", "L3"], "description": "L1 (default): pause after 1 round with Review Card; L2: bounded auto-retry up to max_auto_rounds on objective errors with no-progress breaker" },
                         "max_auto_rounds": { "type": "integer", "description": "Max autonomous rounds for L2/L3 (default 3, hard cap 6)" },
+                        "verify_offload": {
+                            "type": "object",
+                            "description": "Optional Phase-3 post-coding GPU verification & multimodal visual review chain. When provided, Bob automatically triggers stateless GPU WebGL verification after each coding round, runs multimodal vision review on the rendered screenshots, auto-fixes objective issues in L2 mode, and delivers screenshots + playable MP4 + FPS in the unified Review Card.",
+                            "properties": {
+                                "job_type": { "type": "string", "enum": ["webgl_verify"], "description": "Offload runner (default 'webgl_verify')" },
+                                "source_workspace": { "type": "string", "description": "Optional preview directory (auto-resolved from project's last_preview_workspace or workspace if omitted)" },
+                                "target_connection_id": { "type": "string", "description": "Target GPU node (default 'auto')" },
+                                "entry_path": { "type": "string", "description": "Entry HTML relative path (default 'index.html')" },
+                                "min_fps": { "type": "number", "description": "Optional minimum hardware FPS threshold (e.g. 45)" },
+                                "visual_rubric": { "type": "string", "description": "Visual quality criteria for multimodal screenshot review (e.g. 'no clipping/floating figures, crisp tree shadows, clean HUD')" },
+                                "views": { "type": "array", "items": { "type": "object" }, "description": "Optional scene views to render & capture" },
+                                "allow_fallback": { "type": "boolean", "description": "Allow honest CPU fallback if GPU node offline (default true)" }
+                            }
+                        },
                         "project_id": { "type": "string", "description": "Optional associated project ID" },
                         "conversation_id": { "type": "string", "description": "Main conversation ID where the Review Card should be posted" }
                     },
@@ -3261,22 +3275,31 @@ impl BobToolBus {
                     .filter(|s| !s.trim().is_empty());
                 let harness = args.get("harness").and_then(Value::as_str).unwrap_or("codex");
                 let mode = args.get("autonomy_mode").and_then(Value::as_str).unwrap_or("L1");
+                let verify_suffix = if args
+                    .get("verify_offload")
+                    .or_else(|| args.get("verifyOffload"))
+                    .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+                {
+                    " + auto GPU render & visual review"
+                } else {
+                    ""
+                };
                 if let Some(s) = sess {
                     format!(
-                        "Requesting authorization to dispatch prompt to {} (session '{}', mode {})",
-                        target_desc, s, mode
+                        "Requesting authorization to dispatch prompt to {} (session '{}', mode {}{})",
+                        target_desc, s, mode, verify_suffix
                     )
                 } else {
                     let ws = args.get("workspace").and_then(Value::as_str).unwrap_or("");
                     if ws.is_empty() {
                         format!(
-                            "Requesting authorization to run {} task for {} (mode {})",
-                            harness, target_desc, mode
+                            "Requesting authorization to run {} task for {} (mode {}{})",
+                            harness, target_desc, mode, verify_suffix
                         )
                     } else {
                         format!(
-                            "Requesting authorization to start new {} session for {} in '{}' (mode {})",
-                            harness, target_desc, ws, mode
+                            "Requesting authorization to start new {} session for {} in '{}' (mode {}{})",
+                            harness, target_desc, ws, mode, verify_suffix
                         )
                     }
                 }
