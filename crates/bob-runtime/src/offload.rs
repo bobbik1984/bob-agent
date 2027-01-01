@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 pub const MAX_COLAB_SCRIPT_BYTES: usize = 100 * 1024;
 pub const MAX_OFFLOAD_VIEWS: usize = 8;
 pub const MAX_TOTAL_CAPTURE_FRAMES: u32 = 30;
-pub const DEFAULT_PREVIEW_TTL_SECS: u64 = 300;
-pub const MAX_PREVIEW_TTL_SECS: u64 = 420;
+pub const DEFAULT_PREVIEW_TTL_SECS: u64 = 420;
+pub const MAX_PREVIEW_TTL_SECS: u64 = 600;
 pub const MAX_OFFLOAD_MEDIA_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_DOC_EXCERPT_FILE_BYTES: u64 = 256 * 1024;
 pub const VALID_COLAB_GPU_TIERS: [&str; 6] = ["CPU", "T4", "L4", "A100", "G4", "H100"];
@@ -1439,9 +1439,9 @@ def run_job(spec):
                 continue
 
             # Wait until document.readyState === 'complete' (handles multi-MB 3D bundles over cross-WAN Tailscale)
-            load_timeout = float(spec.get("load_timeout_secs") or 150.0)
+            load_timeout = float(spec.get("load_timeout_secs") or 210.0)
             load_start = time.monotonic()
-            load_deadline = load_start + max(15.0, min(210.0, load_timeout))
+            load_deadline = load_start + max(15.0, min(240.0, load_timeout))
             ready_state = ""
             while time.monotonic() < load_deadline:
                 ws.drain(0.35)

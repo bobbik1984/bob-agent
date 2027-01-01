@@ -816,7 +816,29 @@ fn find_python_bin() -> Option<&'static str> {
     None
 }
 
-pub fn rpc_webgl_worker(args: &Value) -> Result<Value, &'static str> {
+enum WorkerJobState {
+    Running { started_at: Instant },
+    Completed { result: Value, finished_at: Instant },
+    Failed { error: &'static str, finished_at: Instant },
+}
+
+const MAX_ACTIVE_WORKER_JOBS: usize = 2;
+
+fn worker_job_registry() -> &'static Mutex<HashMap<String, WorkerJobState>> {
+    static REG: OnceLock<Mutex<HashMap<String, WorkerJobState>>> = OnceLock::new();
+    REG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn prune_finished_worker_jobs(map: &mut HashMap<String, WorkerJobState>) {
+    let now = Instant::now();
+    map.retain(|_, st| match st {
+        WorkerJobState::Running { started_at } => now.duration_since(*started_at) < Duration::from_secs(600),
+        WorkerJobState::Completed { finished_at, .. }
+        | WorkerJobState::Failed { finished_at, .. } => now.duration_since(*finished_at) < Duration::from_secs(300),
+    });
+}
+
+fn run_webgl_worker_sync(args: &Value) -> Result<Value, &'static str> {
     let raw_url = args
         .get("preview_url")
         .or_else(|| args.get("previewUrl"))
@@ -879,8 +901,8 @@ pub fn rpc_webgl_worker(args: &Value) -> Result<Value, &'static str> {
     let timeout_secs = args
         .get("timeout_secs")
         .and_then(Value::as_u64)
-        .unwrap_or(240)
-        .clamp(30, 300);
+        .unwrap_or(270)
+        .clamp(30, 360);
     let mut cmd = Command::new(python_bin);
     cmd.arg("-X")
         .arg("utf8")
@@ -906,6 +928,98 @@ pub fn rpc_webgl_worker(args: &Value) -> Result<Value, &'static str> {
         obj.insert("host_gpus".to_string(), json!(probe_local_gpus()));
     }
     Ok(parsed)
+}
+
+pub fn rpc_webgl_worker(args: &Value) -> Result<Value, &'static str> {
+    // Poll mode: short-poll an async worker job (prevents Cloudflare/reverse-proxy 100s timeouts)
+    if let Some(poll_id) = args
+        .get("poll_job_id")
+        .or_else(|| args.get("pollJobId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut reg = worker_job_registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        prune_finished_worker_jobs(&mut reg);
+        match reg.get(poll_id) {
+            None => return Err("OFFLOAD_RUN_NOT_FOUND"),
+            Some(WorkerJobState::Running { .. }) => {
+                return Ok(json!({ "ok": true, "status": "running", "job_id": poll_id }));
+            }
+            Some(WorkerJobState::Completed { .. }) | Some(WorkerJobState::Failed { .. }) => {}
+        }
+        return match reg.remove(poll_id) {
+            Some(WorkerJobState::Completed { result, .. }) => {
+                Ok(json!({ "ok": true, "status": "completed", "job_id": poll_id, "result": result }))
+            }
+            Some(WorkerJobState::Failed { error, .. }) => Err(error),
+            _ => Err("OFFLOAD_RUN_NOT_FOUND"),
+        };
+    }
+
+    if args.get("async").and_then(Value::as_bool).unwrap_or(false) {
+        let raw_url = args
+            .get("preview_url")
+            .or_else(|| args.get("previewUrl"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let _ = validate_internal_preview_url(raw_url)?;
+        let _ = find_python_bin().ok_or("OFFLOAD_PYTHON_UNAVAILABLE")?;
+
+        let job_id = format!("wjob-{}", random_hex(8));
+        {
+            let mut reg = worker_job_registry()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            prune_finished_worker_jobs(&mut reg);
+            let running = reg
+                .values()
+                .filter(|s| matches!(s, WorkerJobState::Running { .. }))
+                .count();
+            if running >= MAX_ACTIVE_WORKER_JOBS {
+                return Err("OFFLOAD_BUSY");
+            }
+            reg.insert(
+                job_id.clone(),
+                WorkerJobState::Running {
+                    started_at: Instant::now(),
+                },
+            );
+        }
+        let bg_id = job_id.clone();
+        let bg_args = args.clone();
+        std::thread::spawn(move || {
+            let outcome = run_webgl_worker_sync(&bg_args);
+            let mut reg = worker_job_registry()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match outcome {
+                Ok(result) => {
+                    reg.insert(
+                        bg_id,
+                        WorkerJobState::Completed {
+                            result,
+                            finished_at: Instant::now(),
+                        },
+                    );
+                }
+                Err(error) => {
+                    reg.insert(
+                        bg_id,
+                        WorkerJobState::Failed {
+                            error,
+                            finished_at: Instant::now(),
+                        },
+                    );
+                }
+            }
+        });
+        return Ok(json!({ "ok": true, "status": "running", "job_id": job_id }));
+    }
+
+    run_webgl_worker_sync(args)
 }
 
 // ---------------------------------------------------------------------------
@@ -1069,6 +1183,35 @@ fn execute_webgl_verify_job_with_id(
     let views = sanitize_webgl_views(args);
 
     let mut executor_node = target_conn.clone();
+    let invoke_worker = |node: &str, mut w_args: Value| -> Result<Value, String> {
+        if let Some(obj) = w_args.as_object_mut() {
+            obj.insert("async".to_string(), json!(true));
+        }
+        let started = route_peer_rpc(data_dir, node, "app_node_offload_webgl_worker", &w_args)?;
+        if started["status"].as_str() == Some("running") {
+            let job_id = started["job_id"]
+                .as_str()
+                .ok_or_else(|| "OFFLOAD_WORKER_EXEC_FAILED".to_string())?
+                .to_string();
+            let poll_deadline = Instant::now() + Duration::from_secs(340);
+            while Instant::now() < poll_deadline {
+                std::thread::sleep(Duration::from_secs(3));
+                let polled = route_peer_rpc(
+                    data_dir,
+                    node,
+                    "app_node_offload_webgl_worker",
+                    &json!({ "poll_job_id": job_id }),
+                )?;
+                match polled["status"].as_str() {
+                    Some("running") => continue,
+                    Some("completed") => return Ok(polled["result"].clone()),
+                    _ => return Err("OFFLOAD_WORKER_EXEC_FAILED".to_string()),
+                }
+            }
+            return Err("OFFLOAD_WORKER_TIMEOUT".to_string());
+        }
+        Ok(started)
+    };
     let worker_args = json!({
         "preview_url": preview_url,
         "entry_path": entry_path,
@@ -1077,12 +1220,7 @@ fn execute_webgl_verify_job_with_id(
         "views": views,
         "software_fallback": fallback_used,
     });
-    let worker_res = match route_peer_rpc(
-        data_dir,
-        &executor_node,
-        "app_node_offload_webgl_worker",
-        &worker_args,
-    ) {
+    let worker_res = match invoke_worker(&executor_node, worker_args) {
         Ok(v) => v,
         Err(first_err) => {
             if allow_fallback && executor_node != source_conn {
@@ -1116,13 +1254,8 @@ fn execute_webgl_verify_job_with_id(
                     "views": views,
                     "software_fallback": true,
                 });
-                route_peer_rpc(
-                    data_dir,
-                    &executor_node,
-                    "app_node_offload_webgl_worker",
-                    &fb_args,
-                )
-                .map_err(|fb_err| format!("{first_err}; fallback_failed: {fb_err}"))?
+                invoke_worker(&executor_node, fb_args)
+                    .map_err(|fb_err| format!("{first_err}; fallback_failed: {fb_err}"))?
             } else {
                 return Err(first_err);
             }
