@@ -1426,6 +1426,20 @@ def run_job(spec):
                 )
                 continue
 
+            # Wait until document.readyState === 'complete' (handles large 3D bundles over Tailscale)
+            load_deadline = time.monotonic() + 60.0
+            ready_state = ""
+            while time.monotonic() < load_deadline:
+                ws.drain(0.35)
+                rs_res = ws.call(
+                    "Runtime.evaluate",
+                    {"expression": "document.readyState", "returnByValue": True},
+                    timeout=10.0,
+                )
+                ready_state = str((rs_res.get("result") or {}).get("value") or "")
+                if ready_state == "complete":
+                    break
+
             ws.drain(max(0.5, warmup_ms / 1000.0))
 
             perf_expr = f"""new Promise(resolve => {{
@@ -1546,8 +1560,10 @@ def run_job(spec):
                     )
 
             frames_sampled = int(perf_val.get("frames") or 0)
+            final_ready_state = str(perf_val.get("readyState") or ready_state)
             view_verified = (
                 http_status_ok
+                and final_ready_state == "complete"
                 and frames_sampled >= 5
                 and err_count == 0
                 and shot_ok

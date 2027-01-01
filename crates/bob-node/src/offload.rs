@@ -294,6 +294,7 @@ pub fn execute_cluster_compute_status(data_dir: &Path) -> Result<Value, String> 
     let local_res = probe_host_resources(data_dir);
     let local_colab = find_colab_cli_path();
 
+    let mut local_label = "local".to_string();
     let mut remote_specs: Vec<(String, String, String)> = Vec::new();
     if let Ok(raw) = std::fs::read(data_dir.join("model_hub_state.json")) {
         if let Ok(hub) = serde_json::from_slice::<Value>(&raw) {
@@ -309,6 +310,12 @@ pub fn execute_cluster_compute_status(data_dir: &Path) -> Result<Value, String> 
                         .unwrap_or(&id)
                         .trim()
                         .to_string();
+                    if id == "local" {
+                        if !label.is_empty() {
+                            local_label = label;
+                        }
+                        continue;
+                    }
                     let url = n["url"]
                         .as_str()
                         .or_else(|| n["baseUrl"].as_str())
@@ -335,7 +342,7 @@ pub fn execute_cluster_compute_status(data_dir: &Path) -> Result<Value, String> 
     let mut nodes: Vec<Value> = Vec::new();
     nodes.push(json!({
         "id": "local",
-        "label": "local",
+        "label": local_label,
         "online": true,
         "latency_ms": 0,
         "gpus": local_gpus,
@@ -523,9 +530,9 @@ fn handle_preview_http_conn(
     nonce: &str,
     _conn_guard: ActiveConnGuard,
 ) {
-    let req_deadline = Instant::now() + Duration::from_secs(15);
+    let req_deadline = Instant::now() + Duration::from_secs(60);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let mut buf = [0u8; 8192];
     let Ok(n) = stream.read(&mut buf) else {
         return;
@@ -608,7 +615,7 @@ fn handle_preview_http_conn(
     }
     let mime = guess_static_mime(&canon);
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {file_len}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {file_len}\r\nCache-Control: private, max-age=120\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     );
     if stream.write_all(header.as_bytes()).is_err() || method == "HEAD" {
         return;
