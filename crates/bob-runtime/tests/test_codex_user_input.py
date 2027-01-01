@@ -37,8 +37,11 @@ def run_tests():
         probe._pid_has_cmdline_tokens = lambda pid, tokens: True
         try:
             assert probe._is_codex_user_input_method("item/tool/requestUserInput")
-            assert probe._is_codex_user_input_method("mcp/elicitation")
+            assert not probe._is_codex_user_input_method("mcp/elicitation")
+            assert probe._is_codex_elicitation_method("mcp/elicitation")
+            assert probe._is_codex_elicitation_method("mcpServer/elicitation/request")
             assert not probe._is_codex_user_input_method("item/commandExecution/requestApproval")
+            assert not probe._is_codex_elicitation_method("item/commandExecution/requestApproval")
 
             frame = {
                 "id": 77,
@@ -136,6 +139,96 @@ def run_tests():
             )
             probe._flush_native_permissions(cfg, FakePipe())
             assert sent[2] == {"id": 79, "result": {"answers": {}}}
+
+            # 4. MCP tool call elicitation (e.g., GitHub connector github.update_file)
+            mcp_frame = {
+                "id": 90,
+                "method": "mcpServer/elicitation/request",
+                "params": {
+                    "threadId": "thr-1",
+                    "turnId": "turn-1",
+                    "serverName": "codex_apps",
+                    "mode": "form",
+                    "message": 'Allow GitHub to run tool "github.update_file"?',
+                    "requestedSchema": {"type": "object", "properties": {}},
+                    "_meta": {
+                        "codex_approval_kind": "mcp_tool_call",
+                        "persist": ["session", "always"],
+                        "tool_name": "github.update_file",
+                        "connector_name": "GitHub",
+                        "tool_annotations": {
+                            "readOnlyHint": False,
+                            "destructiveHint": True,
+                            "openWorldHint": True,
+                        },
+                        "tool_params": {
+                            "repository_full_name": "bobbik1984/star-tracker",
+                            "branch": "main",
+                            "path": ".github/workflows/android.yml",
+                            "content": "x" * 24000,  # Large payload must NOT truncate allow_once buttons
+                        },
+                    },
+                },
+            }
+            assert probe._is_codex_mcp_tool_approval(mcp_frame)
+            assert not probe._is_catastrophic_mcp_tool_call(mcp_frame)
+            # Auto-accepted in full_auto, NOT auto-accepted in workspace_auto/interactive
+            assert probe._should_auto_accept_codex_elicitation("full_auto", mcp_frame) is True
+            assert probe._should_auto_accept_codex_elicitation("workspace_auto", mcp_frame) is False
+            assert probe._should_auto_accept_codex_elicitation("interactive", mcp_frame) is False
+
+            # Read-only MCP tool IS auto-accepted in workspace_auto
+            ro_frame = json.loads(json.dumps(mcp_frame))
+            ro_frame["params"]["_meta"]["tool_name"] = "github.get_file"
+            ro_frame["params"]["_meta"]["tool_annotations"] = {"readOnlyHint": True, "destructiveHint": False}
+            assert probe._should_auto_accept_codex_elicitation("workspace_auto", ro_frame) is True
+
+            # Catastrophic MCP tool (delete_repository) is NEVER auto-accepted even in full_auto
+            cat_frame = json.loads(json.dumps(mcp_frame))
+            cat_frame["id"] = 91
+            cat_frame["params"]["_meta"]["tool_name"] = "github.delete_repository"
+            assert probe._is_catastrophic_mcp_tool_call(cat_frame) is True
+            assert probe._should_auto_accept_codex_elicitation("full_auto", cat_frame) is False
+            cat_norm = probe._normalize_codex_elicitation("thr-1", cat_frame)
+            assert [o["optionId"] for o in cat_norm["params"]["options"]] == ["allow_once", "reject_once"]
+
+            # Normalized interactive MCP approval has BOTH allow_once + allow_session + reject_once
+            mcp_norm = probe._normalize_codex_elicitation("thr-1", mcp_frame)
+            assert [o["optionId"] for o in mcp_norm["params"]["options"]] == [
+                "allow_once",
+                "allow_session",
+                "reject_once",
+            ]
+            assert len(json.dumps(mcp_norm["params"]["toolCall"], ensure_ascii=False)) < 2048
+            assert probe._open_native_permission(cfg, mcp_norm, 4) is True
+            with probe.closing(probe._stream_db()) as db:
+                pid4 = db.execute("SELECT id FROM native_permissions ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+                row_body = json.loads(
+                    db.execute("SELECT body FROM native_permissions WHERE id=?", (pid4,)).fetchone()[0]
+                )
+                assert any(o["id"] == "allow_once" and o["kind"] == "allow_once" for o in row_body["options"])
+                assert any(o["id"] == "allow_session" and o["kind"] == "allow_once" for o in row_body["options"])
+
+            # Approving with allow_session emits official McpServerElicitationRequestResponse with _meta.persist
+            probe.submit_native_permission(
+                {"sessionId": "codex:thr-1", "requestId": "req-1", "permissionId": pid4, "optionId": "allow_session"}
+            )
+            probe._flush_native_permissions(cfg, FakePipe())
+            assert sent[3] == {
+                "id": 90,
+                "result": {"action": "accept", "content": {}, "_meta": {"persist": "session"}},
+            }
+
+            # Declining an MCP elicitation emits {"action": "decline"}
+            mcp_frame_dec = dict(mcp_frame, id=92)
+            assert probe._open_native_permission(cfg, probe._normalize_codex_elicitation("thr-1", mcp_frame_dec), 5) is True
+            with probe.closing(probe._stream_db()) as db:
+                pid5 = db.execute("SELECT id FROM native_permissions ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+            probe.submit_native_permission(
+                {"sessionId": "codex:thr-1", "requestId": "req-1", "permissionId": pid5, "optionId": None}
+            )
+            probe._flush_native_permissions(cfg, FakePipe())
+            assert sent[4] == {"id": 92, "result": {"action": "decline"}}
         finally:
             probe._stream_db = orig_stream_db
             probe._permission_owner_alive = orig_alive

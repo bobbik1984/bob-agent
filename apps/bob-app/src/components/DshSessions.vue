@@ -1312,6 +1312,11 @@ function formatBarApprovalDetail(approval){
    const body=String(q0.question||q0.prompt||'').trim();
    return head&&body&&!body.startsWith(head)?`${head}：${body}`:(body||head);
   }
+  if(typeof parsed?.message==='string'&&parsed.message.trim()){
+   const msg=parsed.message.trim();
+   const sum=typeof parsed?.summary==='string'?parsed.summary.trim():'';
+   return sum?`${msg} · ${sum}`:msg;
+  }
   if(typeof parsed?.command==='string'&&parsed.command.trim())return parsed.command.trim();
   if(typeof parsed?.file_path==='string'&&parsed.file_path.trim())return parsed.file_path.trim();
   if(typeof parsed?.filePath==='string'&&parsed.filePath.trim())return parsed.filePath.trim();
@@ -1334,7 +1339,10 @@ function remainingBarMinutes(approval){
  return Math.max(1,Math.ceil(left/60000));
 }
 function barApprovalOptionLabel(option){
+ const id=String(option?.id||'').trim();
  const label=String(option?.label||'').trim();
+ if(id==='allow_session'||label==='allow_session')return t('nativeApproveSession');
+ if(id==='allow_once'&&(!label||label==='allow_once'||label==='Allow once'))return t('nativeApproveOnce');
  if(label&&label!=='allow_once'&&label!=='reject_once')return label;
  return t('nativeApproveOnce');
 }

@@ -19,6 +19,12 @@ function formatApprovalDetail(approval) {
     if (approval?.title === 'AskUserQuestion' && Array.isArray(parsed?.questions) && parsed.questions.length > 0) {
       return parsed.questions.map(q => String(q?.question || q?.header || '').trim()).filter(Boolean).join('\n');
     }
+    if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+      const msg = parsed.message.trim();
+      const summary = typeof parsed?.summary === 'string' ? parsed.summary.trim() : '';
+      const url = typeof parsed?.url === 'string' ? parsed.url.trim() : '';
+      return [msg, summary, url].filter(Boolean).join('\n');
+    }
     if (typeof parsed?.command === 'string' && parsed.command.trim()) {
       return parsed.command.trim();
     }
@@ -41,7 +47,14 @@ function remainingMinutes(approval) {
   return Math.max(1, Math.ceil(leftMs / 60000));
 }
 function optionButtonLabel(option) {
+  const id = String(option?.id || '').trim();
   const label = String(option?.label || '').trim();
+  if (id === 'allow_session' || label === 'allow_session') {
+    return t('nativeApproveSession');
+  }
+  if (id === 'allow_once' && (!label || label === 'allow_once' || label === 'Allow once')) {
+    return t('nativeApproveOnce');
+  }
   if (label && label !== 'allow_once' && label !== 'reject_once') {
     return label;
   }

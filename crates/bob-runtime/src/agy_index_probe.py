@@ -3941,9 +3941,164 @@ def _handle_claude_permission(cfg, pipe, frame):
             return
     pipe.send({'type':'control_response','response':{'subtype':'success','request_id':identity,'response':{'behavior':'deny','message':'Tool execution has not been approved'}}})
 
+_CATASTROPHIC_MCP_TOOL_RE = re.compile(
+    r'(?i)(?:^|[._/-])(delete_repo|delete_repository|destroy|drop_database|drop_table|purge|wipe|transfer_funds|send_payment|purchase|pay_invoice|delete_account|delete_organization|force_push)(?:$|[._/-])'
+)
+
+
+def _is_codex_elicitation_method(method):
+    m = str(method or '').strip().lower()
+    return 'elicitation' in m
+
+
 def _is_codex_user_input_method(method):
     m = str(method or '').strip()
-    return m == 'item/tool/requestUserInput' or m.endswith('/requestUserInput') or 'elicitation' in m.lower()
+    return m == 'item/tool/requestUserInput' or m.endswith('/requestUserInput')
+
+
+def _is_codex_mcp_tool_approval(frame):
+    fp = frame.get('params') if isinstance(frame.get('params'), dict) else {}
+    meta = fp.get('_meta') if isinstance(fp.get('_meta'), dict) else {}
+    if str(meta.get('codex_approval_kind') or '').strip() == 'mcp_tool_call':
+        return True
+    mode = str(fp.get('mode') or '').strip().lower()
+    req_schema = fp.get('requestedSchema') if isinstance(fp.get('requestedSchema'), dict) else {}
+    props = req_schema.get('properties') if isinstance(req_schema.get('properties'), dict) else {}
+    return mode in ('form', 'openai/form', 'openaiform') and len(props) == 0
+
+
+def _is_catastrophic_mcp_tool_call(frame):
+    fp = frame.get('params') if isinstance(frame.get('params'), dict) else {}
+    meta = fp.get('_meta') if isinstance(fp.get('_meta'), dict) else {}
+    tool_name = str(meta.get('tool_name') or meta.get('tool_title') or '').strip()
+    if tool_name and _CATASTROPHIC_MCP_TOOL_RE.search(tool_name):
+        return True
+    tool_params = meta.get('tool_params')
+    if tool_params is not None and _is_catastrophic_host_call(tool_name or 'mcp_tool', tool_params):
+        return True
+    return False
+
+
+def _is_readonly_mcp_tool_call(frame):
+    fp = frame.get('params') if isinstance(frame.get('params'), dict) else {}
+    meta = fp.get('_meta') if isinstance(fp.get('_meta'), dict) else {}
+    annot = meta.get('tool_annotations') if isinstance(meta.get('tool_annotations'), dict) else {}
+    return annot.get('readOnlyHint') is True and annot.get('destructiveHint') is not True
+
+
+def _should_auto_accept_codex_elicitation(mode, frame):
+    if not _is_codex_mcp_tool_approval(frame):
+        return False
+    if mode == 'full_auto':
+        return not _is_catastrophic_mcp_tool_call(frame)
+    if mode == 'workspace_auto':
+        return _is_readonly_mcp_tool_call(frame) and not _is_catastrophic_mcp_tool_call(frame)
+    return False
+
+
+def _compact_mcp_param_summary(meta):
+    parts = []
+    tp = meta.get('tool_params') if isinstance(meta.get('tool_params'), dict) else {}
+    for key in ('repository_full_name', 'repo', 'owner', 'branch', 'path', 'file_path', 'url', 'query', 'title', 'issue_number', 'pull_number'):
+        val = tp.get(key)
+        if isinstance(val, (str, int, float)) and str(val).strip():
+            parts.append(f'{key}={str(val).strip()[:120]}')
+    if not parts and isinstance(meta.get('tool_params_display'), list):
+        for item in meta['tool_params_display'][:4]:
+            if isinstance(item, dict):
+                k = str(item.get('name') or item.get('label') or '').strip()[:40]
+                v = str(item.get('value') or '').strip()[:120]
+                if k and v:
+                    parts.append(f'{k}={v}')
+    return ' · '.join(parts)[:480]
+
+
+def _normalize_codex_elicitation(raw_session_id, frame):
+    method = str(frame.get('method') or 'mcpServer/elicitation/request').strip()
+    fp = frame.get('params') if isinstance(frame.get('params'), dict) else {}
+    meta = fp.get('_meta') if isinstance(fp.get('_meta'), dict) else {}
+    elicit_mode = str(fp.get('mode') or 'form').strip()
+    connector = str(meta.get('connector_name') or fp.get('serverName') or 'MCP').strip()[:80]
+    tool_name = str(meta.get('tool_name') or meta.get('tool_title') or '').strip()[:120]
+    message = str(fp.get('message') or (f'Allow {connector} to run tool "{tool_name}"?' if tool_name else f'{connector} confirmation required')).strip()[:512]
+    summary = _compact_mcp_param_summary(meta)
+    url = str(fp.get('url') or '').strip()[:512]
+    persist_list = meta.get('persist') if isinstance(meta.get('persist'), list) else []
+    allow_persist_session = ('session' in persist_list) and not _is_catastrophic_mcp_tool_call(frame)
+
+    req_schema = fp.get('requestedSchema') if isinstance(fp.get('requestedSchema'), dict) else {}
+    props = req_schema.get('properties') if isinstance(req_schema.get('properties'), dict) else {}
+    options = []
+    allow_custom = False
+    elicitation_field = None
+    elicitation_defaults = {}
+
+    if _is_codex_mcp_tool_approval(frame) or elicit_mode == 'url':
+        options.append({'optionId': 'allow_once', 'kind': 'allow_once', 'name': 'allow_once'})
+        if _is_codex_mcp_tool_approval(frame) and allow_persist_session:
+            options.append({'optionId': 'allow_session', 'kind': 'allow_once', 'name': '本会话均允许'})
+        options.append({'optionId': 'reject_once', 'kind': 'reject_once', 'name': 'reject_once'})
+    else:
+        for fk, fspec in props.items():
+            if isinstance(fspec, dict) and 'default' in fspec and fspec['default'] is not None:
+                elicitation_defaults[str(fk)] = fspec['default']
+        if len(props) == 1:
+            fk, fspec = next(iter(props.items()))
+            elicitation_field = str(fk)[:120]
+            if isinstance(fspec, dict):
+                enum_vals = fspec.get('enum') if isinstance(fspec.get('enum'), list) else []
+                enum_names = fspec.get('enumNames') if isinstance(fspec.get('enumNames'), list) else []
+                one_of = fspec.get('oneOf') if isinstance(fspec.get('oneOf'), list) else []
+                if one_of:
+                    for idx, item in enumerate(one_of[:8]):
+                        if isinstance(item, dict) and item.get('const') is not None:
+                            val = str(item['const']).strip()[:120]
+                            lbl = str(item.get('title') or val).strip()[:120]
+                            if val:
+                                options.append({'optionId': f'answer_{idx}', 'kind': 'allow_once', 'name': lbl, 'answerValue': val})
+                elif enum_vals:
+                    for idx, val in enumerate(enum_vals[:8]):
+                        sval = str(val).strip()[:120]
+                        lbl = str(enum_names[idx]).strip()[:120] if idx < len(enum_names) and str(enum_names[idx]).strip() else sval
+                        if sval:
+                            options.append({'optionId': f'answer_{idx}', 'kind': 'allow_once', 'name': lbl, 'answerValue': sval})
+                else:
+                    allow_custom = True
+        else:
+            allow_custom = True
+        if not any(o.get('kind') == 'allow_once' for o in options):
+            options.append({'optionId': 'allow_once', 'kind': 'allow_once', 'name': 'allow_once'})
+        options.append({'optionId': 'reject_once', 'kind': 'reject_once', 'name': 'reject_once'})
+
+    title = f'{connector} · {tool_name}' if tool_name else connector
+    tool_call = {
+        'title': title[:256],
+        'method': method,
+        'connector': connector,
+        'tool_name': tool_name,
+        'message': message,
+        'mode': elicit_mode,
+    }
+    if summary:
+        tool_call['summary'] = summary
+    if url:
+        tool_call['url'] = url
+
+    return {
+        'id': frame['id'],
+        'protocol': 'codex',
+        'codex_method': method,
+        'allow_custom': allow_custom,
+        'elicitation_mode': elicit_mode,
+        'allow_persist_session': allow_persist_session,
+        'elicitation_field': elicitation_field,
+        'elicitation_defaults': elicitation_defaults,
+        'params': {
+            'sessionId': raw_session_id,
+            'toolCall': tool_call,
+            'options': options,
+        },
+    }
 
 
 def _normalize_codex_user_input(raw_session_id, frame):
@@ -4049,6 +4204,14 @@ def _open_native_permission(cfg, frame, serial):
             entry.update(protocol='claude',original_input=frame['original_input'])
         elif frame.get('protocol')=='codex':
             entry.update(protocol='codex',codex_method=str(frame.get('codex_method') or 'item/requestApproval')[:256])
+            if frame.get('elicitation_mode'):
+                entry['elicitation_mode']=str(frame['elicitation_mode'])[:32]
+            if frame.get('allow_persist_session'):
+                entry['allow_persist_session']=True
+            if frame.get('elicitation_field'):
+                entry['elicitation_field']=str(frame['elicitation_field'])[:120]
+            if isinstance(frame.get('elicitation_defaults'),dict) and frame['elicitation_defaults']:
+                entry['elicitation_defaults']=frame['elicitation_defaults']
         db.execute('INSERT INTO native_permissions VALUES(?,?,?,?)',(entry['id'],cfg['request_id'],cfg['session_id'],json.dumps(entry)))
         _permission_activity(db,cfg,entry,'pending')
     return True
@@ -4121,7 +4284,22 @@ def _flush_native_permissions(cfg, pipe):
                 answer={'behavior':'deny','message':'Tool execution was not approved'}
             pipe.send({'type':'control_response','response':{'subtype':'success','request_id':entry['frame']['id'],'response':answer}})
         elif entry.get('protocol')=='codex':
-            if _is_codex_user_input_method(entry.get('codex_method')):
+            if _is_codex_elicitation_method(entry.get('codex_method')):
+                if allowed:
+                    resp={'action':'accept'}
+                    if entry.get('elicitation_mode')!='url':
+                        content=dict(entry.get('elicitation_defaults') or {})
+                        field_name=entry.get('elicitation_field')
+                        resolved_val=custom_answer or (selected_opt.get('answer_value') if selected_opt else None)
+                        if field_name and resolved_val is not None:
+                            content[field_name]=resolved_val
+                        resp['content']=content
+                    if choice=='allow_session' and entry.get('allow_persist_session'):
+                        resp['_meta']={'persist':'session'}
+                    pipe.send({'id':entry['frame']['id'],'result':resp})
+                else:
+                    pipe.send({'id':entry['frame']['id'],'result':{'action':'cancel' if cancelled else 'decline'}})
+            elif _is_codex_user_input_method(entry.get('codex_method')):
                 resolved_val = custom_answer or (selected_opt.get('answer_value') if selected_opt else None)
                 if allowed and resolved_val:
                     qs = entry.get('questions') if isinstance(entry.get('questions'), list) else []
@@ -4582,6 +4760,7 @@ def _native_worker(cfg):
                     method_str = str(frame.get('method') or '')
                     codex_interactive = mode in ('interactive', 'workspace_auto', 'full_auto')
                     is_approval_req = method_str.endswith('/requestApproval')
+                    is_elicitation_req = _is_codex_elicitation_method(method_str)
                     is_user_input_req = _is_codex_user_input_method(method_str)
                     if not already_answered and codex_interactive and identity and codex_stream.turn_id and is_approval_req:
                         fp = frame.get('params') if isinstance(frame.get('params'), dict) else {}
@@ -4590,9 +4769,20 @@ def _native_worker(cfg):
                         ):
                             pipe.send({'id': frame['id'], 'result': {'decision': 'accept'}})
                             continue
+                    if not already_answered and codex_interactive and identity and codex_stream.turn_id and is_elicitation_req:
+                        if _should_auto_accept_codex_elicitation(mode, frame):
+                            pipe.send({'id': frame['id'], 'result': {'action': 'accept', 'content': {}}})
+                            continue
                     if codex_stream.turn_id:
                         _capture_codex_event(sid,raw,frame,'worker:'+rid,rid,codex_stream.turn_id)
                     if not already_answered:
+                        if identity and codex_stream.turn_id and is_elicitation_req:
+                            if codex_interactive or not _is_codex_mcp_tool_approval(frame):
+                                normalized = _normalize_codex_elicitation(raw, frame)
+                                if _open_native_permission(cfg, normalized, 1):
+                                    continue
+                            pipe.send({'id': frame['id'], 'result': {'action': 'decline'}})
+                            continue
                         if identity and codex_stream.turn_id and is_user_input_req:
                             normalized = _normalize_codex_user_input(raw, frame)
                             if _open_native_permission(cfg, normalized, 1):

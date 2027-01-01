@@ -901,6 +901,7 @@
   "nativeApprovalQueued": "正在提交选择",
   "nativeApprovalApproved": "本端已批准本次操作",
   "nativeApproveOnce": "仅允许本次",
+  "nativeApproveSession": "本会话均允许",
   "nativeRejectOnce": "拒绝",
   "nativeApprovalUnconfirmed": "尚未确认审批结果，请勿重复操作",
   "nativeApprovalCleared": "请求已结束",

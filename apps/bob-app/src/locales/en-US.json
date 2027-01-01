@@ -901,6 +901,7 @@
   "nativeApprovalQueued": "Submitting choice",
   "nativeApprovalApproved": "Allowed once by this client",
   "nativeApproveOnce": "Allow once",
+  "nativeApproveSession": "Allow for session",
   "nativeRejectOnce": "Decline",
   "nativeApprovalUnconfirmed": "Approval result unconfirmed; do not repeat the action",
   "nativeApprovalCleared": "Request closed",
