@@ -1522,6 +1522,133 @@ pub fn forward_dsh_rpc_to_remote_node(
     Err(primary_err.or(relay_err).unwrap_or("DSH_UNAVAILABLE"))
 }
 
+pub struct RemoteFileStreamResponse {
+    pub status: u16,
+    pub content_type: String,
+    pub content_range: Option<String>,
+    pub content_disposition: Option<String>,
+    pub accept_ranges: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// Relay an authenticated `GET /api/dsh/file` request (including optional `Range` header)
+/// to the target remote `bob-node` so video/audio/large deliverables stream cleanly across nodes.
+pub fn forward_dsh_file_stream_to_remote_node(
+    runtime: &ModelHubRuntime,
+    connection_id: &str,
+    session_id: &str,
+    path: &str,
+    download: bool,
+    range_header: Option<&str>,
+) -> Result<RemoteFileStreamResponse, &'static str> {
+    let hub = runtime.load_hub_state();
+    let nodes = hub["remoteNodes"]
+        .as_array()
+        .ok_or("DSH_CONNECTION_NOT_FOUND")?;
+    let node = nodes
+        .iter()
+        .find(|n| {
+            n["id"].as_str() == Some(connection_id)
+                && n.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+        })
+        .ok_or("DSH_CONNECTION_NOT_FOUND")?;
+    let raw_url = node
+        .get("url")
+        .or_else(|| node.get("baseUrl"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .trim_end_matches('/');
+    if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
+        return Err("DSH_ADDRESS_INVALID");
+    }
+    let mut url = reqwest::Url::parse(&format!("{raw_url}/api/dsh/file"))
+        .map_err(|_| "DSH_ADDRESS_INVALID")?;
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("connectionId", "local");
+        qp.append_pair("sessionId", session_id);
+        qp.append_pair("path", path);
+        if download {
+            qp.append_pair("download", "1");
+        }
+    }
+    let token = runtime
+        .secrets
+        .get(&remote_node_token_slot(connection_id))
+        .ok();
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|_| "DSH_UNAVAILABLE")?;
+    let mut req = client.get(url);
+    if let Some(tok) = token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {tok}"));
+    }
+    if let Some(rng) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("Range", rng);
+    }
+    let resp = req.send().map_err(|e| {
+        if e.is_timeout() {
+            "DSH_FILE_TIMEOUT"
+        } else {
+            "DSH_UNAVAILABLE"
+        }
+    })?;
+    let status = resp.status().as_u16();
+    if status != 200 && status != 206 {
+        let err_body: Value = resp.json().unwrap_or_else(|_| json!({}));
+        let mapped = forwarded_rpc_error(&err_body);
+        return Err(if mapped == "DSH_UNAVAILABLE" && status == 401 {
+            "NODE_AUTH_REQUIRED"
+        } else if mapped == "DSH_UNAVAILABLE" && status == 404 {
+            "DSH_FILE_NOT_FOUND"
+        } else {
+            mapped
+        });
+    }
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let content_range = resp
+        .headers()
+        .get("content-range")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let content_disposition = resp
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let accept_ranges = resp
+        .headers()
+        .get("accept-ranges")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    use std::io::Read as _;
+    let mut body = Vec::new();
+    const MAX_RELAY_BYTES: u64 = 128 * 1024 * 1024;
+    resp.take(MAX_RELAY_BYTES + 1)
+        .read_to_end(&mut body)
+        .map_err(|_| "DSH_FILE_UNAVAILABLE")?;
+    if body.len() as u64 > MAX_RELAY_BYTES {
+        return Err("DSH_FILE_TOO_LARGE");
+    }
+    Ok(RemoteFileStreamResponse {
+        status,
+        content_type,
+        content_range,
+        content_disposition,
+        accept_ranges,
+        body,
+    })
+}
+
 // ============================================================================
 // Pure-Rust ISO/IEC 18004 QR Code (Byte mode, EC Level L, Versions 1..10)
 // and Unicode Half-Block Terminal Renderer

@@ -4027,6 +4027,208 @@ fn handle_session_archive_rpc(
     bob_runtime::runtime_rpc::dispatch_runtime_rpc(data_dir, cmd, args)
 }
 
+fn query_param_decoded(query: &str, key: &str) -> Option<String> {
+    let url = bob_runtime::reqwest::Url::parse(&format!("http://localhost/?{query}")).ok()?;
+    for (k, v) in url.query_pairs() {
+        if k == key {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn parse_single_byte_range(range_header: Option<&str>, total_len: u64) -> Option<(u64, u64)> {
+    let raw = range_header?.trim();
+    let spec = raw.strip_prefix("bytes=")?.split(',').next()?.trim();
+    let (start_s, end_s) = spec.split_once('-')?;
+    if total_len == 0 {
+        return None;
+    }
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.trim().parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+    let start: u64 = start_s.trim().parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_s.trim().is_empty() {
+        // Bound open-ended streaming chunks to 8 MiB per range response for snappy scrubbing
+        (start + 8 * 1024 * 1024 - 1).min(total_len - 1)
+    } else {
+        let parsed_end: u64 = end_s.trim().parse().ok()?;
+        parsed_end.min(total_len - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn handle_dsh_file_stream_http(
+    mut stream: TcpStream,
+    data_dir: &Path,
+    query: &str,
+    range_header: Option<&str>,
+) {
+    let connection = query_param_decoded(query, "connectionId").unwrap_or_else(|| "local".to_owned());
+    let Some(session_id) = query_param_decoded(query, "sessionId") else {
+        write_json_response(&mut stream, 400, r#"{"ok":false,"error":"DSH_SESSION_REQUIRED"}"#);
+        return;
+    };
+    let Some(path) = query_param_decoded(query, "path") else {
+        write_json_response(&mut stream, 400, r#"{"ok":false,"error":"DSH_FILE_PATH_REJECTED"}"#);
+        return;
+    };
+    let download = query_param_decoded(query, "download").as_deref() == Some("1");
+    if bob_browser::assert_profile_download_forbidden(Path::new(&path)).is_err() {
+        write_json_response(&mut stream, 400, r#"{"ok":false,"error":"BROWSER_PROFILE_FORBIDDEN"}"#);
+        return;
+    }
+
+    if connection != "local" {
+        let runtime = match bob_runtime::FileVaultSecretStore::open(data_dir) {
+            Ok(store) => ModelHubRuntime::new(data_dir.to_path_buf(), Box::new(store)),
+            Err(_) => {
+                write_json_response(&mut stream, 500, r#"{"ok":false,"error":"SECRET_STORE_UNAVAILABLE"}"#);
+                return;
+            }
+        };
+        match bob_runtime::node_pairing::forward_dsh_file_stream_to_remote_node(
+            &runtime,
+            &connection,
+            &session_id,
+            &path,
+            download,
+            range_header,
+        ) {
+            Ok(resp) => {
+                let status_line = if resp.status == 206 { "206 Partial Content" } else { "200 OK" };
+                let mut header = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Ranges: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: private, max-age=60\r\n",
+                    resp.content_type,
+                    resp.body.len(),
+                    resp.accept_ranges.as_deref().unwrap_or("bytes"),
+                );
+                if let Some(cr) = resp.content_range {
+                    header.push_str(&format!("Content-Range: {cr}\r\n"));
+                }
+                if let Some(cd) = resp.content_disposition {
+                    header.push_str(&format!("Content-Disposition: {cd}\r\n"));
+                }
+                header.push_str("Connection: close\r\n\r\n");
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&resp.body);
+            }
+            Err(code) => {
+                let status = if code == "DSH_FILE_NOT_FOUND" { 404 } else if code == "NODE_AUTH_REQUIRED" { 401 } else { 400 };
+                let body = json!({ "ok": false, "error": code }).to_string();
+                write_json_response(&mut stream, status, &body);
+            }
+        }
+        return;
+    }
+
+    let resolved = match bob_runtime::agy_directory::resolve_native_file_for_stream(
+        data_dir,
+        &connection,
+        &session_id,
+        &path,
+    ) {
+        Ok(v) => v,
+        Err(code) => {
+            let status = if code == "DSH_FILE_NOT_FOUND" { 404 } else { 400 };
+            let body = json!({ "ok": false, "error": code }).to_string();
+            write_json_response(&mut stream, status, &body);
+            return;
+        }
+    };
+
+    let Some(abs_path) = resolved["resolved_abs_path"].as_str() else {
+        write_json_response(&mut stream, 404, r#"{"ok":false,"error":"DSH_FILE_NOT_FOUND"}"#);
+        return;
+    };
+    if bob_browser::assert_profile_download_forbidden(Path::new(abs_path)).is_err() {
+        write_json_response(&mut stream, 400, r#"{"ok":false,"error":"BROWSER_PROFILE_FORBIDDEN"}"#);
+        return;
+    }
+    let mime = resolved["mime"].as_str().unwrap_or("application/octet-stream");
+    let filename = resolved["filename"]
+        .as_str()
+        .unwrap_or("artifact")
+        .replace(['"', '\r', '\n', '\\'], "_");
+
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(abs_path) else {
+        write_json_response(&mut stream, 404, r#"{"ok":false,"error":"DSH_FILE_NOT_FOUND"}"#);
+        return;
+    };
+    let Ok(meta) = file.metadata() else {
+        write_json_response(&mut stream, 500, r#"{"ok":false,"error":"DSH_FILE_UNAVAILABLE"}"#);
+        return;
+    };
+    let total_len = meta.len();
+    const MAX_STREAM_BYTES: u64 = 128 * 1024 * 1024;
+    if total_len > MAX_STREAM_BYTES {
+        write_json_response(&mut stream, 413, r#"{"ok":false,"error":"DSH_FILE_TOO_LARGE"}"#);
+        return;
+    }
+    let disposition = if download || mime.starts_with("text/html") || mime == "image/svg+xml" {
+        format!("Content-Disposition: attachment; filename=\"{filename}\"\r\n")
+    } else {
+        String::new()
+    };
+
+    if range_header.is_some() {
+        let Some((start, end)) = parse_single_byte_range(range_header, total_len) else {
+            let header = format!(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total_len}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(header.as_bytes());
+            return;
+        };
+        let len = end - start + 1;
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            write_json_response(&mut stream, 500, r#"{"ok":false,"error":"DSH_FILE_UNAVAILABLE"}"#);
+            return;
+        }
+        let mut buf = vec![0u8; len as usize];
+        if file.read_exact(&mut buf).is_err() {
+            write_json_response(&mut stream, 500, r#"{"ok":false,"error":"DSH_FILE_UNAVAILABLE"}"#);
+            return;
+        }
+        let header = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Length: {len}\r\nContent-Range: bytes {start}-{end}/{total_len}\r\nAccept-Ranges: bytes\r\n{disposition}X-Content-Type-Options: nosniff\r\nCache-Control: private, max-age=60\r\nConnection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(header.as_bytes());
+        let _ = stream.write_all(&buf);
+        return;
+    }
+
+    let mut buf = Vec::new();
+    if file.take(MAX_STREAM_BYTES + 1).read_to_end(&mut buf).is_err() {
+        write_json_response(&mut stream, 500, r#"{"ok":false,"error":"DSH_FILE_UNAVAILABLE"}"#);
+        return;
+    }
+    if buf.len() as u64 > MAX_STREAM_BYTES {
+        write_json_response(&mut stream, 413, r#"{"ok":false,"error":"DSH_FILE_TOO_LARGE"}"#);
+        return;
+    }
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n{disposition}X-Content-Type-Options: nosniff\r\nCache-Control: private, max-age=60\r\nConnection: close\r\n\r\n",
+        buf.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(&buf);
+}
+
 fn handle_session_archive_media_http(
     mut stream: TcpStream,
     data_dir: &Path,
@@ -4470,7 +4672,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let scope=node_access::authorize(&access_dir,auth_header.as_deref(),now_millis());
             let allowed=match scope {
                 Ok(ref role) if role=="owner" => !path.starts_with("/api/client/v1/"),
-                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path.starts_with("/api/session-archive/media/") || path.starts_with("/api/offload/media/") || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
+                Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path == "/api/dsh/file" || path.starts_with("/api/session-archive/media/") || path.starts_with("/api/offload/media/") || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
                     "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|"app_cancel"|
                     "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_catalog_sync_settings_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
                     "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_node_bootstrap_workspace"|"app_cluster_compute_status"|"app_node_project_status"|"app_node_offload_preview_start"|"app_node_offload_preview_stop"|"app_node_offload_webgl_worker"|"app_offload_list"|"app_offload_get"|"app_offload_media"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
@@ -4601,6 +4803,25 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         }
         let conn_id = query_param(query, "connectionId");
         handle_session_archive_media_http(stream, &access_dir, filename, conn_id.as_deref());
+        return;
+    }
+
+    if path == "/api/dsh/file" {
+        if method != "GET" {
+            write_json_response(&mut stream, 405, r#"{"error":"METHOD_NOT_ALLOWED"}"#);
+            return;
+        }
+        if !node_access::enabled(&access_dir)
+            && !is_caddy_loopback_gateway_auth(&stream, auth_header.as_deref())
+        {
+            let guard = lock_node_state(&state);
+            if let Err((status, code)) = verify_bearer_token(&guard, auth_header.as_deref()) {
+                let body = json!({ "ok": false, "error": code }).to_string();
+                write_json_response(&mut stream, status, &body);
+                return;
+            }
+        }
+        handle_dsh_file_stream_http(stream, &access_dir, query, range_header.as_deref());
         return;
     }
 

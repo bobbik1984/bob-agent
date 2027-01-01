@@ -941,7 +941,7 @@ def _native_file_references(message):
     # Scan whole tokens, not substrings of URLs or longer filenames. This also
     # recognizes paths inside tool calls such as view_image({path:"/work/a.png"}).
     for token in re.findall(r'[^\s`"\'<>()[\]{},;=]+',body):
-        if re.search(r'\.(?:png|jpe?g|webp|html|pdf|csv)$',token,re.I):refs.add(token)
+        if re.search(r'\.(?:png|jpe?g|webp|gif|svg|avif|mp4|webm|mov|m4v|mp3|wav|ogg|m4a|html?|pdf|docx?|xlsx?|pptx?|csv|tsv|json|ya?ml|md|txt|glb|gltf|zip)$',token,re.I):refs.add(token)
     from urllib.parse import urlsplit, unquote
     normalized=set()
     for reference in tuple(refs):
@@ -1479,6 +1479,8 @@ MAX_HTML_TARGET_BYTES = 2 * 1024 * 1024
 MAX_HTML_READ_BYTES = 24 * 1024 * 1024
 MAX_IMAGE_READ_BYTES = 16 * 1024 * 1024
 MAX_ORIGINAL_READ_BYTES = 16 * 1024 * 1024
+MAX_INLINE_MEDIA_BYTES = 16 * 1024 * 1024
+MAX_STREAM_ARTIFACT_BYTES = 128 * 1024 * 1024
 MAX_HTML_BUNDLE_BUDGET = 4 * 1024 * 1024
 DEFAULT_READ_BYTES = 2 * 1024 * 1024
 
@@ -1584,16 +1586,59 @@ def _compress_html_preview(data, target_bytes=MAX_HTML_TARGET_BYTES, max_bytes=M
     raise ValueError('DSH_FILE_TOO_LARGE')
 
 
-_SAFE_PREVIEW_DOT_DIRS = frozenset({
-    '.bob_attachments',
-    '.local',
-    '.artifacts',
-    '.preview',
-    '.previews',
-    '.review',
-    '.reviews',
+_BLOCKED_SECRET_DIRS = frozenset({
+    '.git', '.hg', '.svn',
+    '.ssh', '.gnupg', '.gpg',
+    '.aws', '.azure', '.gcloud', '.kube', '.docker',
+    '.npm', '.cargo', '.config',
+    '.vault', 'vault', '.secrets', 'secrets', 'private_keys',
 })
 _BLOCKED_LOCAL_SUBDIRS = frozenset({'share', 'state', 'bin', 'lib', 'etc'})
+_BLOCKED_SECRET_FILENAMES = frozenset({
+    '.env', '.npmrc', '.netrc', '.pypirc', '.git-credentials', '.htpasswd',
+    '.dockercfg', '.pgpass', '.my.cnf', '.aws_credentials',
+    'authorized_keys', 'known_hosts',
+    'credentials.json', 'secrets.json', 'secrets.yaml', 'secrets.yml',
+    'secrets.toml', 'secrets.ini', 'auth.json', 'token.json',
+})
+_BLOCKED_SECRET_EXTS = frozenset({
+    'env', 'pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'kdbx',
+    'ovpn', 'ppk', 'age', 'gpg', 'asc',
+    'sqlite', 'sqlite3', 'db', 'ldb', 'wal', 'shm',
+})
+_IMAGE_MIMES = {
+    'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
+    'webp': 'image/webp', 'gif': 'image/gif', 'svg': 'image/svg+xml',
+    'bmp': 'image/bmp', 'avif': 'image/avif', 'ico': 'image/x-icon',
+}
+_VIDEO_MIMES = {
+    'mp4': 'video/mp4', 'webm': 'video/webm', 'mov': 'video/quicktime',
+    'm4v': 'video/x-m4v', 'ogv': 'video/ogg',
+}
+_AUDIO_MIMES = {
+    'mp3': 'audio/mpeg', 'wav': 'audio/wav', 'ogg': 'audio/ogg',
+    'm4a': 'audio/mp4', 'flac': 'audio/flac', 'aac': 'audio/aac', 'opus': 'audio/opus',
+}
+_DOCUMENT_MIMES = {
+    'pdf': 'application/pdf',
+    'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'doc': 'application/msword', 'xls': 'application/vnd.ms-excel',
+    'ppt': 'application/vnd.ms-powerpoint',
+    'odt': 'application/vnd.oasis.opendocument.text',
+    'ods': 'application/vnd.oasis.opendocument.spreadsheet',
+    'odp': 'application/vnd.oasis.opendocument.presentation',
+}
+_TEXT_EXTS = frozenset({
+    'md', 'markdown', 'txt', 'csv', 'tsv', 'log', 'json', 'jsonl', 'yaml', 'yml',
+    'toml', 'ini', 'cfg', 'conf', 'xml', 'gd', 'tscn', 'tres',
+    'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'vue', 'svelte', 'css', 'scss', 'less',
+    'py', 'rs', 'go', 'sh', 'bash', 'zsh', 'ps1', 'bat', 'cmd', 'sql',
+    'c', 'cpp', 'cc', 'cxx', 'h', 'hpp', 'java', 'kt', 'swift', 'rb', 'php', 'r', 'lua', 'zig',
+    'gradle', 'cmake', 'proto', 'graphql', 'gql', 'glsl', 'wgsl', 'frag', 'vert', 'shader',
+    'diff', 'patch',
+})
 
 
 def _is_safe_preview_relative(relative):
@@ -1604,12 +1649,174 @@ def _is_safe_preview_relative(relative):
     for idx, part in enumerate(parts):
         if not part or part in ('.', '..'):
             return False
-        if part.startswith('.'):
-            if idx == last_idx or part not in _SAFE_PREVIEW_DOT_DIRS:
+        low = part.lower()
+        if idx < last_idx:
+            if low in _BLOCKED_SECRET_DIRS:
                 return False
-    if len(parts) >= 2 and parts[0] == '.local' and parts[1] in _BLOCKED_LOCAL_SUBDIRS:
+        else:
+            if low.startswith('.'):
+                return False
+            if low in _BLOCKED_SECRET_FILENAMES:
+                return False
+            if low.startswith(('id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', 'service-account')):
+                return False
+            if '.env.' in low or low.endswith('.env') or '-sa-' in low and low.endswith('.json'):
+                return False
+            ext = Path(low).suffix.lstrip('.')
+            if ext in _BLOCKED_SECRET_EXTS:
+                return False
+    if len(parts) >= 2 and parts[0].lower() == '.local' and parts[1].lower() in _BLOCKED_LOCAL_SUBDIRS:
         return False
     return True
+
+
+def _classify_preview_artifact(ext, sample_bytes=None):
+    import mimetypes
+    ext = (ext or '').lower().lstrip('.')
+    if ext in _IMAGE_MIMES:
+        return 'image', _IMAGE_MIMES[ext]
+    if ext in _VIDEO_MIMES:
+        return 'video', _VIDEO_MIMES[ext]
+    if ext in _AUDIO_MIMES:
+        return 'audio', _AUDIO_MIMES[ext]
+    if ext in ('html', 'htm'):
+        return 'html', 'text/html;charset=utf-8'
+    if ext in _DOCUMENT_MIMES:
+        return 'document', _DOCUMENT_MIMES[ext]
+    if ext in _TEXT_EXTS:
+        return 'text', 'text/plain;charset=utf-8'
+    if sample_bytes is not None and len(sample_bytes) <= DEFAULT_READ_BYTES and b'\x00' not in sample_bytes[:8192]:
+        try:
+            sample_bytes[:8192].decode('utf-8')
+            sample_bytes.decode('utf-8')
+            return 'text', 'text/plain;charset=utf-8'
+        except UnicodeDecodeError:
+            pass
+    guessed, _ = mimetypes.guess_type('artifact.' + ext) if ext else (None, None)
+    return 'download', guessed or 'application/octet-stream'
+
+
+def _stat_artifact_safe(root, relative, max_bytes=MAX_STREAM_ARTIFACT_BYTES):
+    """Validate symlink-free regular file inside workspace and return (abs_path, stat_result)."""
+    if os.name == 'nt':
+        root_resolved = Path(root).resolve(strict=True)
+        cur = root_resolved
+        try:
+            for part in relative.parts:
+                cur = cur / part
+                st = os.lstat(cur)
+                if stat.S_ISLNK(st.st_mode) or bool(getattr(st, 'st_file_attributes', 0) & 0x400):
+                    raise ValueError('DSH_FILE_PATH_REJECTED')
+            target_resolved = cur.resolve(strict=True)
+            root_norm = os.path.normcase(str(root_resolved)).rstrip('\\/')
+            target_norm = os.path.normcase(str(target_resolved))
+            if not target_norm.startswith(root_norm + os.sep):
+                raise ValueError('DSH_FILE_OUTSIDE_WORKSPACE')
+            st = os.stat(target_resolved)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError('DSH_FILE_PATH_REJECTED')
+            if st.st_size > max_bytes:
+                raise ValueError('DSH_FILE_TOO_LARGE')
+            return str(target_resolved), st
+        except ValueError:
+            raise
+        except FileNotFoundError:
+            raise ValueError('DSH_FILE_NOT_FOUND')
+        except OSError:
+            raise ValueError('DSH_FILE_UNAVAILABLE')
+    if not hasattr(os, 'O_NOFOLLOW') or os.open not in os.supports_dir_fd:
+        raise ValueError('DSH_PREVIEW_UNAVAILABLE')
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in relative.parts[:-1]:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        target = os.open(relative.parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            st = os.fstat(target)
+        finally:
+            os.close(target)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError('DSH_FILE_PATH_REJECTED')
+        if st.st_size > max_bytes:
+            raise ValueError('DSH_FILE_TOO_LARGE')
+        return str((root / relative).resolve(strict=True)), st
+    except FileNotFoundError:
+        raise ValueError('DSH_FILE_NOT_FOUND')
+    except OSError:
+        raise ValueError('DSH_FILE_UNAVAILABLE')
+    finally:
+        os.close(fd)
+
+
+def _authorize_native_artifact(cfg):
+    sid, requested = cfg.get('sessionId', ''), cfg.get('path', '')
+    if not re.fullmatch(r'(codex|claude-jsonl|grok|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose):[A-Za-z0-9_-]{8,128}', sid):
+        raise ValueError('DSH_SESSION_NOT_FOUND')
+    norm_requested = _normalize_preview_path(requested)
+    if not norm_requested:
+        raise ValueError('DSH_FILE_PATH_REJECTED')
+    page = read_session_page(cfg, sid)
+    workspace = page.get('workspace')
+    if not workspace or not Path(workspace).is_absolute():
+        raise ValueError('DSH_FILE_OUTSIDE_WORKSPACE')
+    root = Path(workspace).resolve(strict=True)
+    candidate = Path(norm_requested)
+    if candidate.is_absolute():
+        if os.name == 'nt':
+            root_norm = os.path.normcase(str(root)).rstrip('\\/')
+            cand_norm = os.path.normcase(str(candidate))
+            if not cand_norm.startswith(root_norm + os.sep):
+                raise ValueError('DSH_FILE_OUTSIDE_WORKSPACE')
+            rel_str = str(candidate)[len(root_norm) + 1:].replace('\\', '/')
+            relative = Path(rel_str)
+        else:
+            try:
+                relative = candidate.relative_to(root)
+            except ValueError:
+                raise ValueError('DSH_FILE_OUTSIDE_WORKSPACE')
+    else:
+        relative = candidate
+    if not _is_safe_preview_relative(relative):
+        raise ValueError('DSH_FILE_PATH_REJECTED')
+    refs = set()
+    for message in page.get('messages', []):
+        refs.update(message.get('file_references') or [])
+        refs.update(_native_file_references(message))
+    if os.name == 'nt':
+        norm_refs = {str(r).replace('\\', '/').lower() for r in refs if isinstance(r, str)}
+        cand_keys = {
+            norm_requested.lower(),
+            relative.as_posix().lower(),
+            (root / relative).as_posix().lower(),
+        }
+        if not (norm_refs & cand_keys):
+            raise ValueError('DSH_FILE_NOT_REFERENCED')
+    else:
+        if requested not in refs and norm_requested not in refs and relative.as_posix() not in refs and str(root / relative) not in refs:
+            raise ValueError('DSH_FILE_NOT_REFERENCED')
+    return sid, requested, root, relative
+
+
+def resolve_native_file_for_stream(cfg):
+    sid, requested, root, relative = _authorize_native_artifact(cfg)
+    abs_path, st = _stat_artifact_safe(root, relative, max_bytes=MAX_STREAM_ARTIFACT_BYTES)
+    ext = relative.suffix.lower().lstrip('.')
+    kind, mime = _classify_preview_artifact(ext)
+    etag = hashlib.sha256(f'{abs_path}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}'.encode('utf-8')).hexdigest()[:32]
+    return {
+        'path': requested,
+        'resolved_abs_path': abs_path,
+        'resolved_path': relative.as_posix(),
+        'filename': relative.name,
+        'session_id': sid,
+        'extension': ext,
+        'preview_kind': kind,
+        'mime': mime,
+        'bytes': int(st.st_size),
+        'etag': etag,
+    }
 
 
 def _html_resource_bundle(root,relative,source,budget):
@@ -1779,70 +1986,56 @@ def _make_image_preview(data, ext, max_dim=1000, max_bytes=1024 * 1024):
         return data, None
 
 def preview_native_file(cfg):
-    sid, requested = cfg.get('sessionId', ''), cfg.get('path', '')
-    if not re.fullmatch(r'(codex|claude-jsonl|grok|agy|pi|copilot|kimi|qoder|zcode|workbuddy|goose):[A-Za-z0-9_-]{8,128}', sid):
-        raise ValueError('DSH_SESSION_NOT_FOUND')
-    norm_requested = _normalize_preview_path(requested)
-    if not norm_requested:
-        raise ValueError('DSH_FILE_PATH_REJECTED')
-    page=read_session_page(cfg,sid)
-    workspace=page.get('workspace')
-    if not workspace or not Path(workspace).is_absolute():raise ValueError('DSH_FILE_OUTSIDE_WORKSPACE')
-    root=Path(workspace).resolve(strict=True)
-    candidate=Path(norm_requested)
-    if candidate.is_absolute():
-        if os.name == 'nt':
-            root_norm = os.path.normcase(str(root)).rstrip('\\/')
-            cand_norm = os.path.normcase(str(candidate))
-            if not cand_norm.startswith(root_norm + os.sep):
-                raise ValueError('DSH_FILE_OUTSIDE_WORKSPACE')
-            rel_str = str(candidate)[len(root_norm) + 1:].replace('\\', '/')
-            relative = Path(rel_str)
-        else:
-            try:relative=candidate.relative_to(root)
-            except ValueError:raise ValueError('DSH_FILE_OUTSIDE_WORKSPACE')
-    else:
-        relative=candidate
-    if not _is_safe_preview_relative(relative):
-        raise ValueError('DSH_FILE_PATH_REJECTED')
-    ext=relative.suffix.lower().lstrip('.')
-    if ext not in (
-        'png','jpg','jpeg','webp','svg',
-        'md','txt','csv','tsv','log','json','yaml','yml','toml','ini','cfg','xml',
-        'gd','tscn','js','mjs','cjs','ts','tsx','jsx','vue','css','html','htm',
-        'py','rs','go','sh','ps1','sql','c','cpp','h','hpp',
-        'pdf','docx','xlsx','pptx','doc','xls','ppt','odt','ods','odp',
-    ):
-        raise ValueError('DSH_FILE_TYPE_UNSUPPORTED')
-    refs=set()
-    for message in page.get('messages',[]):
-        refs.update(message.get('file_references') or [])
-        refs.update(_native_file_references(message))
-    if os.name == 'nt':
-        norm_refs = {str(r).replace('\\', '/').lower() for r in refs if isinstance(r, str)}
-        cand_keys = {
-            norm_requested.lower(),
-            relative.as_posix().lower(),
-            (root / relative).as_posix().lower(),
-        }
-        if not (norm_refs & cand_keys):
-            raise ValueError('DSH_FILE_NOT_REFERENCED')
-    else:
-        if requested not in refs and norm_requested not in refs and relative.as_posix() not in refs and str(root/relative) not in refs:
-            raise ValueError('DSH_FILE_NOT_REFERENCED')
-    known=cfg.get('known') or {}
+    sid, requested, root, relative = _authorize_native_artifact(cfg)
+    ext = relative.suffix.lower().lstrip('.')
+    known = cfg.get('known') or {}
     want_original = bool(cfg.get('original') or known.get('original'))
+    abs_path, st = _stat_artifact_safe(root, relative, max_bytes=MAX_STREAM_ARTIFACT_BYTES)
+    pre_kind, pre_mime = _classify_preview_artifact(ext)
     if want_original:
         byte_limit = MAX_ORIGINAL_READ_BYTES
-    elif ext in ('png', 'jpg', 'jpeg', 'webp', 'pdf'):
+    elif ext in ('png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'bmp', 'avif', 'pdf'):
         byte_limit = MAX_IMAGE_READ_BYTES
     elif ext in ('html', 'htm'):
         byte_limit = MAX_HTML_READ_BYTES
+    elif pre_kind in ('video', 'audio', 'download', 'document'):
+        byte_limit = MAX_INLINE_MEDIA_BYTES
     else:
         byte_limit = DEFAULT_READ_BYTES
+
+    # Files larger than the inline JSON budget (up to MAX_STREAM_ARTIFACT_BYTES) are served
+    # via the authenticated HTTP Range streaming endpoint instead of failing or OOMing base64.
+    if st.st_size > byte_limit:
+        stream_ver = hashlib.sha256(f'stream:{abs_path}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}'.encode('utf-8')).hexdigest()
+        return {
+            'path': requested,
+            'resolved_path': relative.as_posix(),
+            'session_id': sid,
+            'extension': ext,
+            'preview_kind': pre_kind,
+            'preview_mime': pre_mime,
+            'bytes': int(st.st_size),
+            'version': stream_ver,
+            'sha256': stream_ver,
+            'source': 'current_workspace',
+            'stream_only': True,
+        }
+
     data = _read_artifact_bytes(root, relative, limit=byte_limit)
-    digest=hashlib.sha256(data).hexdigest()
-    result={'path':requested,'session_id':sid,'extension':ext,'bytes':len(data),'version':digest,'sha256':digest,'source':'current_workspace'}
+    kind, mime = _classify_preview_artifact(ext, sample_bytes=data)
+    digest = hashlib.sha256(data).hexdigest()
+    result = {
+        'path': requested,
+        'resolved_path': relative.as_posix(),
+        'session_id': sid,
+        'extension': ext,
+        'preview_kind': kind,
+        'preview_mime': mime,
+        'bytes': len(data),
+        'version': digest,
+        'sha256': digest,
+        'source': 'current_workspace',
+    }
     if ext in ('png', 'jpg', 'jpeg', 'webp') and not want_original:
         preview_data, preview_meta = _make_image_preview(data, ext)
         if preview_meta:
@@ -1858,22 +2051,24 @@ def preview_native_file(cfg):
                 result['bytes'] = len(preview_data)
                 data = preview_data
         if len(data) > MAX_PREVIEW_OUTPUT_BYTES:
-            raise ValueError('DSH_FILE_TOO_LARGE')
+            result['stream_only'] = True
+            return result
         bundle_budget = min(MAX_HTML_BUNDLE_BUDGET, max(0, MAX_PREVIEW_OUTPUT_BYTES - len(data)))
-        resources,omitted=_html_resource_bundle(root,relative,data.decode('utf-8', errors='replace'),bundle_budget)
-        result['resources']=resources;result['resources_unavailable']=omitted
-        html_tag=':html-preview-v1' if result.get('preview_compressed') else ''
-        result['version']=hashlib.sha256((digest+html_tag+json.dumps([(x['url'],x['source_sha256']) for x in resources])+json.dumps(omitted)).encode()).hexdigest()
-    if ext in ('pdf','docx','xlsx','pptx','doc','xls','ppt','odt','ods','odp'):
+        resources, omitted = _html_resource_bundle(root, relative, data.decode('utf-8', errors='replace'), bundle_budget)
+        result['resources'] = resources
+        result['resources_unavailable'] = omitted
+        html_tag = ':html-preview-v1' if result.get('preview_compressed') else ''
+        result['version'] = hashlib.sha256((digest + html_tag + json.dumps([(x['url'], x['source_sha256']) for x in resources]) + json.dumps(omitted)).encode()).hexdigest()
+    if ext in ('pdf', 'docx', 'xlsx', 'pptx', 'doc', 'xls', 'ppt', 'odt', 'ods', 'odp'):
         if ext == 'pdf':
-            rendered_version = hashlib.sha256((digest+':local-pdf-pages-v1').encode()).hexdigest()
-            raw_version = hashlib.sha256((digest+':raw-pdf-v1').encode()).hexdigest()
+            rendered_version = hashlib.sha256((digest + ':local-pdf-pages-v1').encode()).hexdigest()
+            raw_version = hashlib.sha256((digest + ':raw-pdf-v1').encode()).hexdigest()
             if known.get('version') in (rendered_version, raw_version) and known.get('bytes') == len(data):
                 result['version'] = known.get('version')
                 result['not_modified'] = True
                 return result
             try:
-                doc_budget = max(2*1024*1024, MAX_PREVIEW_OUTPUT_BYTES - len(data))
+                doc_budget = max(2 * 1024 * 1024, MAX_PREVIEW_OUTPUT_BYTES - len(data))
                 result['document'] = _document_preview(data, ext, doc_budget)
                 result['version'] = rendered_version
             except ValueError as doc_err:
@@ -1884,13 +2079,26 @@ def preview_native_file(cfg):
                 else:
                     raise
         else:
-            result['version']=hashlib.sha256((digest+':local-pdf-pages-v1').encode()).hexdigest()
-            if known.get('version')==result['version'] and known.get('bytes')==len(data):
-                result['not_modified']=True
+            rendered_version = hashlib.sha256((digest + ':local-pdf-pages-v1').encode()).hexdigest()
+            raw_version = hashlib.sha256((digest + ':raw-doc-v1').encode()).hexdigest()
+            if known.get('version') in (rendered_version, raw_version) and known.get('bytes') == len(data):
+                result['version'] = known.get('version')
+                result['not_modified'] = True
                 return result
-            result['document']=_document_preview(data,ext,2*1024*1024-len(data))
-    if known.get('version')==result['version'] and known.get('bytes')==len(data):result['not_modified']=True
-    else:result['data']=base64.b64encode(data).decode('ascii')
+            try:
+                result['document'] = _document_preview(data, ext, max(2 * 1024 * 1024, MAX_PREVIEW_OUTPUT_BYTES - len(data)))
+                result['version'] = rendered_version
+            except ValueError as doc_err:
+                if str(doc_err) in ('DSH_DOCUMENT_RENDERER_UNAVAILABLE', 'DSH_DOCUMENT_SANDBOX_UNAVAILABLE', 'DSH_DOCUMENT_PAGE_LIMIT', 'DSH_FILE_TOO_LARGE'):
+                    result['version'] = raw_version
+                    result['preview_kind'] = 'download'
+                    result['document_fallback'] = str(doc_err)
+                else:
+                    raise
+    if known.get('version') == result['version'] and known.get('bytes') == len(data):
+        result['not_modified'] = True
+    else:
+        result['data'] = base64.b64encode(data).decode('ascii')
     return result
 
 
@@ -5694,6 +5902,11 @@ if __name__ == '__main__':
                 print(json.dumps(prompt_session(cfg), ensure_ascii=False))
             elif m == 'preview':
                 try:print(json.dumps(preview_native_file(cfg), ensure_ascii=False))
+                except (ValueError,OSError) as exc:
+                    code=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r'DSH_[A-Z_]+',str(exc)) else 'DSH_PREVIEW_UNAVAILABLE'
+                    print(json.dumps({'error':code}))
+            elif m == 'preview_resolve':
+                try:print(json.dumps(resolve_native_file_for_stream(cfg), ensure_ascii=False))
                 except (ValueError,OSError) as exc:
                     code=str(exc) if isinstance(exc,ValueError) and re.fullmatch(r'DSH_[A-Z_]+',str(exc)) else 'DSH_PREVIEW_UNAVAILABLE'
                     print(json.dumps({'error':code}))

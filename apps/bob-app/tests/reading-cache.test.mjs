@@ -58,3 +58,23 @@ test('same session filename in different replies has separate persisted preview 
  assert.equal((await cache.peek({...a,messageSequence:20})).resolved_path,'project-20/README.md');
  await cache.get(a);assert.equal(calls,2);
 });
+
+test('stream_only large media bypasses inline base64 check and cache bloat', async () => {
+ const store = createReadingCache({ storage: null });
+ const cache = createPersistentPreviewCache(async a => ({
+  connection_id: a.connectionId,
+  session_id: a.sessionId,
+  path: a.path,
+  extension: 'mp4',
+  preview_kind: 'video',
+  preview_mime: 'video/mp4',
+  bytes: 28 * 1024 * 1024,
+  version: 'stream-v1',
+  stream_only: true,
+ }), { store });
+ const a = { connectionId: 'c', sessionId: 's', path: 'previews/Bryant-Park-V06.mp4', cursor: 1 };
+ const f = await cache.get(a);
+ assert.equal(f.stream_only, true);
+ assert.equal(f.preview_kind, 'video');
+ assert.equal(await cache.peek(a), null);
+});

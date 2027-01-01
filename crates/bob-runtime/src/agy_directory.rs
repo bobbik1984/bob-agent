@@ -884,8 +884,46 @@ pub(crate) fn preview_host_timeout_secs(path: &str) -> u64 {
     let ext=Path::new(path).extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
     // Office 45s + pdfinfo 10s + page rasterization 40s + process overhead.
     if ["pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"].contains(&ext.as_str()) {110}
+    else if matches!(ext.as_str(), "mp4" | "webm" | "mov" | "m4v" | "ogv" | "zip" | "glb" | "blend") {60}
     else if matches!(ext.as_str(), "html" | "htm") {45}
     else {35}
+}
+
+pub fn resolve_native_file_for_stream(data: &Path, connection: &str, session: &str, path: &str) -> Result<Value, &'static str> {
+    if !owns_readable_session(session) { return Err("DSH_SESSION_NOT_FOUND") }
+    let all = grants(data)?;
+    let g = all.iter().find(|g| g.connection_id == connection).ok_or("DSH_CONNECTION_REQUIRED")?;
+    let tool = if session.starts_with("claude-jsonl:") { "claude" } else { session.split(':').next().unwrap_or("") };
+    if !g.harnesses.iter().any(|h| h == tool) { return Err("HARNESS_TOOL_NOT_GRANTED") }
+    let args = json!({
+        "mode": "preview_resolve",
+        "sessionId": session,
+        "path": path,
+        "agyDataDir": g.agy_data_dir,
+        "claudeDataDir": g.claude_data_dir,
+        "grokDataDir": g.grok_data_dir,
+        "piDataDir": g.pi_data_dir,
+        "codexDataDir": g.codex_data_dir,
+        "copilotDataDir": g.copilot_data_dir
+    });
+    let bytes = run_ssh_python(&g.ssh_target, &args.to_string(), 30)
+        .map_err(|e| if e == "AGY_HOST_TIMEOUT" { "DSH_FILE_TIMEOUT" } else { e })?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "DSH_PREVIEW_UNAVAILABLE")?;
+    if let Some(error) = value["error"].as_str() {
+        return Err(match error {
+            "DSH_FILE_TOO_LARGE" => "DSH_FILE_TOO_LARGE",
+            "DSH_FILE_NOT_FOUND" => "DSH_FILE_NOT_FOUND",
+            "DSH_FILE_NOT_REFERENCED" => "DSH_FILE_NOT_REFERENCED",
+            "DSH_FILE_OUTSIDE_WORKSPACE" => "DSH_FILE_OUTSIDE_WORKSPACE",
+            "DSH_FILE_PATH_REJECTED" => "DSH_FILE_PATH_REJECTED",
+            "DSH_SESSION_NOT_FOUND" => "DSH_SESSION_NOT_FOUND",
+            _ => "DSH_PREVIEW_UNAVAILABLE",
+        });
+    }
+    if value["path"] != path || value["session_id"] != session {
+        return Err("DSH_IDENTITY_MISMATCH");
+    }
+    Ok(value)
 }
 
 pub fn preview_native_file(data: &Path, connection: &str, session: &str, path: &str, known: Option<&Value>) -> Result<Value, &'static str> {
@@ -909,6 +947,7 @@ pub fn preview_native_file(data: &Path, connection: &str, session: &str, path: &
             "DSH_DOCUMENT_PAGE_LIMIT"=>"DSH_DOCUMENT_PAGE_LIMIT",
 
             "DSH_FILE_CHANGED"=>"DSH_FILE_CHANGED",
+            "DSH_FILE_NOT_FOUND"=>"DSH_FILE_NOT_FOUND",
             "DSH_FILE_NOT_REFERENCED"=>"DSH_FILE_NOT_REFERENCED",
             "DSH_FILE_OUTSIDE_WORKSPACE"=>"DSH_FILE_OUTSIDE_WORKSPACE",
             "DSH_FILE_PATH_REJECTED"=>"DSH_FILE_PATH_REJECTED",

@@ -31,7 +31,7 @@ provide('dshOpenFile', null);
 const getFile = inject('dshPreviewGet', a => kernelBridge.dshPreview(a.connectionId, a.sessionId, a.path, null, a.messageSequence));
 
 // State
-const dialog = ref(null), busy = ref(true), error = ref(''), file = ref(null), url = ref(''), text = ref('');
+const dialog = ref(null), busy = ref(true), error = ref(''), file = ref(null), url = ref(''), downloadUrl = ref(''), text = ref(''), resolvedKind = ref('');
 const zoomed = ref(false), downloadingOriginal = ref(false), originalError = ref('');
 let alive = true, pushedStates = 0, ignoringPop = false, closingFromPop = false;
 const origin = globalThis.document?.activeElement || null;
@@ -48,7 +48,37 @@ const documentTypes = {
   ods: 'application/vnd.oasis.opendocument.spreadsheet',
   odp: 'application/vnd.oasis.opendocument.presentation'
 };
-const imageTypes = {png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', svg: 'image/svg+xml'};
+const imageTypes = {png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml', bmp: 'image/bmp', avif: 'image/avif'};
+const videoTypes = {mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', m4v: 'video/x-m4v', ogv: 'video/ogg'};
+const audioTypes = {mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', flac: 'audio/flac', aac: 'audio/aac', opus: 'audio/opus'};
+
+function buildStreamUrl(address, { download = false } = {}) {
+  if (!address) return '';
+  const qs = new URLSearchParams({
+    connectionId: address.connectionId || 'local',
+    sessionId: address.sessionId || '',
+    path: address.path || '',
+  });
+  if (download) qs.set('download', '1');
+  const ep = String(address.endpoint || '').trim().replace(/\/+$/, '');
+  if (ep && /^https?:\/\//i.test(ep)) return `${ep}/api/dsh/file?${qs.toString()}`;
+  const proto = globalThis.location?.protocol || '';
+  if (proto === 'http:' || proto === 'https:') return `/api/dsh/file?${qs.toString()}`;
+  return '';
+}
+
+function resolveKindForFile(f) {
+  const ext = String(f?.extension || '').toLowerCase();
+  const explicit = String(f?.preview_kind || '').toLowerCase();
+  if (explicit === 'image' || imageTypes[ext]) return 'image';
+  if (explicit === 'video' || videoTypes[ext]) return 'video';
+  if (explicit === 'audio' || audioTypes[ext]) return 'audio';
+  if (explicit === 'html' || ext === 'html' || ext === 'htm') return 'html';
+  if (f?.document || ext === 'pdf') return 'document';
+  if (explicit === 'download') return 'download';
+  if (documentTypes[ext]) return 'download';
+  return 'text';
+}
 
 // Image Inspector State
 const imgBgMode = ref('checkerboard'); // 'checkerboard' | 'dark' | 'light'
@@ -223,17 +253,36 @@ onMounted(async () => {
       if (f.path !== a.path || f.session_id !== a.sessionId || f.connection_id !== a.connectionId) {
         throw Error('DSH_IDENTITY_MISMATCH');
       }
+      if (url.value && url.value.startsWith('blob:')) URL.revokeObjectURL(url.value);
+      let kind = resolveKindForFile(f);
+      file.value = f;
+      csvTable.value = null;
+      text.value = '';
+      if (f.stream_only) {
+        const stream = buildStreamUrl(a, { download: false });
+        const dl = buildStreamUrl(a, { download: true });
+        url.value = stream;
+        downloadUrl.value = dl || stream;
+        resolvedKind.value = stream && (kind === 'video' || kind === 'audio' || kind === 'image' || kind === 'document') ? kind : 'download';
+        return;
+      }
       const bytes = Uint8Array.from(atob(f.data), c => c.charCodeAt(0));
       if (bytes.length !== f.bytes) throw Error('DSH_FILE_CHANGED');
-      if (url.value) URL.revokeObjectURL(url.value);
-      file.value = f;
-      url.value = URL.createObjectURL(new Blob([bytes], {type: f.preview_mime || imageTypes[f.extension] || documentTypes[f.extension] || 'text/plain;charset=utf-8'}));
-      if (!imageTypes[f.extension] && !documentTypes[f.extension]) {
-        text.value = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
-        csvTable.value = buildCsvTable(f.extension, text.value);
-      } else {
-        csvTable.value = null;
+      const mime = f.preview_mime || imageTypes[f.extension] || videoTypes[f.extension] || audioTypes[f.extension] || documentTypes[f.extension] || (kind === 'html' ? 'text/html;charset=utf-8' : kind === 'text' ? 'text/plain;charset=utf-8' : 'application/octet-stream');
+      const blobUrl = URL.createObjectURL(new Blob([bytes], {type: mime}));
+      url.value = blobUrl;
+      downloadUrl.value = blobUrl;
+      if (kind === 'html' || kind === 'text') {
+        try {
+          text.value = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+          csvTable.value = buildCsvTable(f.extension, text.value);
+        } catch {
+          kind = 'download';
+          text.value = '';
+          csvTable.value = null;
+        }
       }
+      resolvedKind.value = kind;
     };
     const f = await getFile(a, updated => {
       try { applyFile(updated); } catch {/* Keep verified preview on failure */}
@@ -250,7 +299,7 @@ onUnmounted(() => {
   alive = false;
   globalThis.window?.removeEventListener?.('popstate', onPopState);
   globalThis.document?.body?.classList?.remove?.('dsh-modal-blur-active');
-  if (url.value) URL.revokeObjectURL(url.value);
+  if (url.value && url.value.startsWith('blob:')) URL.revokeObjectURL(url.value);
   origin?.focus?.({preventScroll: true});
 });
 
@@ -395,10 +444,20 @@ async function downloadOriginal() {
     <!-- Legacy compatibility button (hidden if inspector is active, but present for backward-compatibility) -->
     <button v-if="imageTypes[file.extension]" type="button" class="legacy-zoom-btn" style="display:none;" @click="toggleZoom">{{ t(zoomed ? 'filePreviewFit' : 'filePreviewActual') }}</button>
 
-    <div class="dsh-preview-body" :class="{zoomed: zoomed, [`canvas-${imgBgMode}`]: imageTypes[file.extension]}">
+    <div class="dsh-preview-body" :class="{zoomed: zoomed, [`canvas-${imgBgMode}`]: resolvedKind === 'image'}">
       <!-- Image View -->
-      <div v-if="imageTypes[file.extension]" class="image-stage" :class="[`zoom-${zoomLevel}`]">
+      <div v-if="resolvedKind === 'image'" class="image-stage" :class="[`zoom-${zoomLevel}`]">
         <img :src="url" :alt="address.path" @load="onImgLoad"/>
+      </div>
+
+      <!-- Native Video Player -->
+      <div v-else-if="resolvedKind === 'video' && url" class="media-stage">
+        <video class="dsh-video-preview" :src="url" controls playsinline preload="metadata" />
+      </div>
+
+      <!-- Native Audio Player -->
+      <div v-else-if="resolvedKind === 'audio' && url" class="media-stage audio-stage">
+        <audio class="dsh-audio-preview" :src="url" controls preload="metadata" />
       </div>
 
       <!-- Document PDF Pages -->
@@ -415,10 +474,10 @@ async function downloadOriginal() {
       </div>
 
       <!-- Markdown Text -->
-      <MessageContent v-else-if="file.extension === 'md'" :content="text"/>
+      <MessageContent v-else-if="resolvedKind === 'text' && file.extension === 'md'" :content="text"/>
 
       <!-- CSV / TSV Table View -->
-      <div v-else-if="csvTable" class="csv-preview-wrap">
+      <div v-else-if="resolvedKind === 'text' && csvTable" class="csv-preview-wrap">
         <p v-if="csvTable.truncated" class="preview-status-line">{{ t('filePreviewCsvTruncated', { shown: csvTable.rows.length, total: csvTable.totalRows }) }}</p>
         <div class="csv-table-scroll">
           <table class="csv-preview-table">
@@ -437,7 +496,7 @@ async function downloadOriginal() {
       </div>
 
       <!-- Sandboxed HTML Prototype Viewport -->
-      <div v-else-if="file.extension === 'html' || file.extension === 'htm'" class="html-viewport-stage" :class="[viewportMode, {landscape: isLandscape}]">
+      <div v-else-if="resolvedKind === 'html'" class="html-viewport-stage" :class="[viewportMode, {landscape: isLandscape}]">
         <div class="html-device-frame" :style="getViewportDimensions() ? {width: `${getViewportDimensions().width}px`, height: `${getViewportDimensions().height}px`} : {}">
           <iframe
             :key="htmlReloadKey"
@@ -450,6 +509,22 @@ async function downloadOriginal() {
         </div>
       </div>
 
+      <!-- Universal Artifact Download Card (3D models, archives, binaries, Office fallback, large streams) -->
+      <div v-else-if="resolvedKind === 'download'" class="artifact-download-card">
+        <span class="artifact-download-badge">{{ (file.extension || 'FILE').toUpperCase().slice(0, 8) }}</span>
+        <strong class="artifact-download-name">{{ (address.path || '').split(/[\\/]/).pop() || file.resolved_path }}</strong>
+        <p class="artifact-download-desc">{{ t('filePreviewDownloadCardDesc') }}</p>
+        <div class="artifact-download-meta">
+          <span>{{ t('filePreviewFileSize') }}: {{ formatOriginalSize(file.bytes) }}</span>
+          <span v-if="file.preview_mime">{{ t('filePreviewMediaType') }}: {{ file.preview_mime }}</span>
+          <span v-if="file.sha256">SHA-256: {{ String(file.sha256).slice(0, 12) }}</span>
+        </div>
+        <div class="artifact-download-actions">
+          <a v-if="downloadUrl || url" class="artifact-download-primary" :href="downloadUrl || url" :download="(address.path || '').split(/[\\/]/).pop()">{{ t('filePreviewOpenOrDownload') }}</a>
+          <button type="button" class="toolbar-btn" @click="quoteForFeedback">{{ t('quoteFeedbackBtn') }}</button>
+        </div>
+      </div>
+
       <!-- Plain Text -->
       <pre v-else>{{ text }}</pre>
     </div>
@@ -459,9 +534,9 @@ async function downloadOriginal() {
       <button v-if="file?.preview_compressed" type="button" class="footer-quote-btn" :disabled="downloadingOriginal" @click="downloadOriginal">
         {{ downloadingOriginal ? t('filePreviewDownloadingOriginal') : t('filePreviewDownloadOriginal') }}
       </button>
-      <a v-else :href="url" :download="address.path.split('/').pop()">{{ t('filePreviewDownload') }}</a>
-      <span v-if="imgNatural.width > 0 && imageTypes[file.extension]" class="footer-spec">{{ imgNatural.width }} × {{ imgNatural.height }} px · </span>
-      <small :title="file.version">{{ Math.ceil(file.bytes / 1024) }} KB</small>
+      <a v-else-if="downloadUrl || url" :href="downloadUrl || url" :download="address.path.split('/').pop()">{{ t('filePreviewDownload') }}</a>
+      <span v-if="imgNatural.width > 0 && resolvedKind === 'image'" class="footer-spec">{{ imgNatural.width }} × {{ imgNatural.height }} px · </span>
+      <small :title="file.version">{{ formatOriginalSize(file.bytes) }}</small>
       <span v-if="originalError" class="error">{{ t(previewErrorKey(originalError)) }}</span>
     </footer>
   </template>
@@ -787,6 +862,88 @@ footer a {
 pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.media-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+.dsh-video-preview {
+  display: block;
+  width: 100%;
+  max-height: 70dvh;
+  border-radius: 6px;
+  background: var(--bg-primary);
+}
+.audio-stage {
+  padding: 28px 16px;
+}
+.dsh-audio-preview {
+  width: min(100%, 520px);
+}
+.artifact-download-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+}
+.artifact-download-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  color: var(--accent-primary);
+  border: 1px solid var(--border-color);
+}
+.artifact-download-name {
+  font-size: 15px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.artifact-download-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.artifact-download-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.artifact-download-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+.artifact-download-primary {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 14px;
+  border-radius: 8px;
+  background: var(--accent-primary);
+  color: var(--bg-primary);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+.artifact-download-primary:hover {
+  filter: brightness(1.08);
 }
 
 @media(max-width: 600px) {

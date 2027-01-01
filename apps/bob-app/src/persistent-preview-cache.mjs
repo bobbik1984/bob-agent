@@ -1,7 +1,9 @@
 import {readingCache,readingKey,singleFlight} from './reading-cache.mjs';
+const MAX_PREVIEW_BYTES = 128 * 1024 * 1024;
+const MAX_PERSIST_INLINE_BYTES = 4 * 1024 * 1024;
 export function createPersistentPreviewCache(fetchFile,{store=readingCache,now=()=>Date.now()}={}){
  const key=a=>readingKey(a.connectionId,'file',a.endpoint||'',a.sessionId,JSON.stringify([a.path,a.messageSequence??null]));
- function validate(f,a){if(f.connection_id!==a.connectionId||f.session_id!==a.sessionId||f.path!==a.path)throw Error('DSH_IDENTITY_MISMATCH');if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>6*1024*1024)throw Error('DSH_FILE_TOO_LARGE')}
+ function validate(f,a){if(f.connection_id!==a.connectionId||f.session_id!==a.sessionId||f.path!==a.path)throw Error('DSH_IDENTITY_MISMATCH');if(!Number.isSafeInteger(f.bytes)||f.bytes<0||f.bytes>MAX_PREVIEW_BYTES)throw Error('DSH_FILE_TOO_LARGE')}
  return {
   async peek(a){return (await store.get(key(a)))?.file||null},
   async get(a,{force=false}={}){return singleFlight(key(a),async()=>{const revision=store.revision();const saved=await store.get(key(a));
@@ -9,8 +11,10 @@ export function createPersistentPreviewCache(fetchFile,{store=readingCache,now=(
    const reply=await fetchFile(a,saved?{version:saved.file.version,bytes:saved.file.bytes,resolved_path:saved.file.resolved_path}:null);validate(reply,a);
    if(reply.not_modified&&!saved)throw Error('DSH_CACHE_MISSING');
    const file=reply.not_modified?saved.file:reply;
+   if(file.stream_only)return file;
    if(typeof file.data!=='string'||atob(file.data).length!==file.bytes)throw Error('DSH_FILE_CHANGED');
-   await store.put(key(a),{file,cursor:a.cursor,checked:now()},undefined,revision);return file;
+   if(file.bytes<=MAX_PERSIST_INLINE_BYTES){await store.put(key(a),{file,cursor:a.cursor,checked:now()},undefined,revision);}
+   return file;
   })},
   // Leaving a view releases its resources, not the bounded persisted downloads.
   clear(){}

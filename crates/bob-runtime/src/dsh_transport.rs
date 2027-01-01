@@ -454,12 +454,14 @@ impl DshClient {
   let (resolved,stat)=found.ok_or("DSH_FILE_NOT_FOUND")?;
   let expected=format!("{}/{}",root.trim_end_matches('/'),resolved);
   let args=json!({"workspaceFileScopeId":address.session_id,"path":resolved});
-  let max_size: u64 = if ext == "html" {
+  let max_size: u64 = if ext == "html" || ext == "htm" {
    6 * 1024 * 1024
-  } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+  } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "avif" | "pdf") {
    8 * 1024 * 1024
+  } else if matches!(ext.as_str(), "mp4" | "webm" | "mov" | "m4v" | "ogv" | "mp3" | "wav" | "ogg" | "m4a" | "flac" | "aac" | "glb" | "gltf" | "zip" | "blend" | "docx" | "xlsx" | "pptx") {
+   16 * 1024 * 1024
   } else {
-   2 * 1024 * 1024
+   4 * 1024 * 1024
   };
   let size=stat["bytes"].as_u64().filter(|n|*n<=max_size).ok_or("DSH_FILE_TOO_LARGE")?;
   let document=["pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"].contains(&ext.as_str());
@@ -478,7 +480,8 @@ impl DshClient {
   if after["absolutePath"]!=stat["absolutePath"] || after["version"]!=stat["version"] || after["bytes"]!=stat["bytes"] {return Err("DSH_FILE_CHANGED");}
   use base64::Engine;
   use sha2::{Digest,Sha256};
-  let mut result=json!({"path":path,"resolved_path":resolved,"extension":ext,"data":base64::engine::general_purpose::STANDARD.encode(&bytes),"bytes":size,"version":version,"sha256":format!("{:x}",Sha256::digest(&bytes)),"source":"current_workspace","connection_id":address.connection_id,"session_id":address.session_id});
+  let (preview_kind, preview_mime) = classify_preview_artifact(&ext, &bytes);
+  let mut result=json!({"path":path,"resolved_path":resolved,"extension":ext,"preview_kind":preview_kind,"preview_mime":preview_mime,"data":base64::engine::general_purpose::STANDARD.encode(&bytes),"bytes":size,"version":version,"sha256":format!("{:x}",Sha256::digest(&bytes)),"source":"current_workspace","connection_id":address.connection_id,"session_id":address.session_id});
   if document {result["document"]=crate::agy_directory::render_document_bytes(&bytes,&ext)?;}
   Ok(result)
  }
@@ -881,33 +884,124 @@ fn is_safe_preview_relative_parts(parts: &[&str]) -> bool {
     if p.is_empty() || p == "." || p == ".." {
       return false;
     }
-    if p.starts_with('.') {
-      if idx == last {
+    let low = p.to_ascii_lowercase();
+    if idx < last {
+      if matches!(
+        low.as_str(),
+        ".git" | ".hg" | ".svn" | ".ssh" | ".gnupg" | ".gpg"
+          | ".aws" | ".azure" | ".gcloud" | ".kube" | ".docker"
+          | ".npm" | ".cargo" | ".config"
+          | ".vault" | "vault" | ".secrets" | "secrets" | "private_keys"
+      ) {
         return false;
       }
-      if !matches!(
-        p,
-        ".bob_attachments" | ".local" | ".artifacts" | ".preview" | ".previews" | ".review" | ".reviews"
+    } else {
+      if low.starts_with('.') {
+        return false;
+      }
+      if matches!(
+        low.as_str(),
+        ".env" | ".npmrc" | ".netrc" | ".pypirc" | ".git-credentials" | ".htpasswd"
+          | ".dockercfg" | ".pgpass" | ".my.cnf" | ".aws_credentials"
+          | "authorized_keys" | "known_hosts"
+          | "credentials.json" | "secrets.json" | "secrets.yaml" | "secrets.yml"
+          | "secrets.toml" | "secrets.ini" | "auth.json" | "token.json"
+      ) {
+        return false;
+      }
+      if low.starts_with("id_rsa")
+        || low.starts_with("id_ed25519")
+        || low.starts_with("id_ecdsa")
+        || low.starts_with("id_dsa")
+        || low.starts_with("service-account")
+        || low.contains(".env.")
+        || low.ends_with(".env")
+        || (low.contains("-sa-") && low.ends_with(".json"))
+      {
+        return false;
+      }
+      let ext = low.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+      if matches!(
+        ext,
+        "env" | "pem" | "key" | "p12" | "pfx" | "jks" | "keystore" | "kdbx"
+          | "ovpn" | "ppk" | "age" | "gpg" | "asc"
+          | "sqlite" | "sqlite3" | "db" | "ldb" | "wal" | "shm"
       ) {
         return false;
       }
     }
   }
   if parts.len() >= 2
-    && parts[0] == ".local"
-    && matches!(parts[1], "share" | "state" | "bin" | "lib" | "etc")
+    && parts[0].eq_ignore_ascii_case(".local")
+    && matches!(
+      parts[1].to_ascii_lowercase().as_str(),
+      "share" | "state" | "bin" | "lib" | "etc"
+    )
   {
     return false;
   }
   true
 }
 
+fn classify_preview_artifact(ext: &str, bytes: &[u8]) -> (&'static str, &'static str) {
+  match ext {
+    "png" => ("image", "image/png"),
+    "jpg" | "jpeg" => ("image", "image/jpeg"),
+    "webp" => ("image", "image/webp"),
+    "gif" => ("image", "image/gif"),
+    "svg" => ("image", "image/svg+xml"),
+    "bmp" => ("image", "image/bmp"),
+    "avif" => ("image", "image/avif"),
+    "mp4" => ("video", "video/mp4"),
+    "webm" => ("video", "video/webm"),
+    "mov" => ("video", "video/quicktime"),
+    "m4v" => ("video", "video/x-m4v"),
+    "ogv" => ("video", "video/ogg"),
+    "mp3" => ("audio", "audio/mpeg"),
+    "wav" => ("audio", "audio/wav"),
+    "ogg" => ("audio", "audio/ogg"),
+    "m4a" => ("audio", "audio/mp4"),
+    "flac" => ("audio", "audio/flac"),
+    "aac" => ("audio", "audio/aac"),
+    "opus" => ("audio", "audio/opus"),
+    "html" | "htm" => ("html", "text/html;charset=utf-8"),
+    "pdf" => ("document", "application/pdf"),
+    "docx" => ("document", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    "xlsx" => ("document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    "pptx" => ("document", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    "doc" => ("document", "application/msword"),
+    "xls" => ("document", "application/vnd.ms-excel"),
+    "ppt" => ("document", "application/vnd.ms-powerpoint"),
+    "odt" => ("document", "application/vnd.oasis.opendocument.text"),
+    "ods" => ("document", "application/vnd.oasis.opendocument.spreadsheet"),
+    "odp" => ("document", "application/vnd.oasis.opendocument.presentation"),
+    "md" | "txt" | "csv" | "tsv" | "log" | "json" | "jsonl" | "yaml" | "yml" | "toml" | "ini" | "cfg"
+    | "xml" | "gd" | "tscn" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "vue" | "css"
+    | "py" | "rs" | "go" | "sh" | "ps1" | "sql" | "c" | "cpp" | "h" | "hpp" => {
+      ("text", "text/plain;charset=utf-8")
+    }
+    "glb" => ("download", "model/gltf-binary"),
+    "gltf" => ("download", "model/gltf+json"),
+    "zip" => ("download", "application/zip"),
+    _ => {
+      let sample_len = bytes.len().min(8192);
+      if bytes.len() <= 2 * 1024 * 1024
+        && !bytes[..sample_len].contains(&0)
+        && std::str::from_utf8(bytes).is_ok()
+      {
+        ("text", "text/plain;charset=utf-8")
+      } else {
+        ("download", "application/octet-stream")
+      }
+    }
+  }
+}
+
 fn preview_extension(path:&str)->Result<String,&'static str>{
   if path.is_empty() || path.len()>512 || path.contains(['\\',':','%','?','#']) || path.starts_with('/') {return Err("DSH_FILE_PATH_REJECTED");}
   let parts: Vec<&str> = path.split('/').collect();
   if !is_safe_preview_relative_parts(&parts) {return Err("DSH_FILE_PATH_REJECTED");}
-  let ext=path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-  if !["png","jpg","jpeg","webp","md","txt","json","yaml","yml","gd","tscn","js","css","html","pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"].contains(&ext.as_str()){return Err("DSH_FILE_TYPE_UNSUPPORTED");}
+  let ext=parts.last().and_then(|leaf| leaf.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
   Ok(ext)
 }
 
@@ -919,9 +1013,14 @@ fn preview_extension(path:&str)->Result<String,&'static str>{
   assert_eq!(preview_extension(".local/review3/street.png").unwrap(),"png");
   assert_eq!(preview_extension(".local/portable/Urban-Commons-V06.html").unwrap(),"html");
   assert_eq!(preview_extension(".bob_attachments/shot.png").unwrap(),"png");
+  assert_eq!(preview_extension("scenarios/bryant-park/graybox/previews/Bryant-Park-V06.mp4").unwrap(),"mp4");
+  assert_eq!(preview_extension(".renders/scene_v2.webm").unwrap(),"webm");
+  assert_eq!(preview_extension(".outputs/model.glb").unwrap(),"glb");
+  assert_eq!(preview_extension("dist/bundle.zip").unwrap(),"zip");
+  assert_eq!(preview_extension("custom/audio.wav").unwrap(),"wav");
  }
  #[test] fn document_preview_paths(){for ext in ["pdf","docx","xlsx","pptx","doc","xls","ppt","odt","ods","odp"] {assert_eq!(preview_extension(&format!("docs/report.{ext}")).unwrap(),ext);}}
- #[test] fn reject_unsafe_preview_paths(){for p in ["../secret.md","/etc/config.txt","a/../../b.md",".env","a/.secret.txt",".git/config.txt",".ssh/id.txt",".local/share/bob/hub.json",".local/state/x.json",".local/.env.json","C:/secret.txt","a%2fb.md","https://host/a.png","private.key", "a//b.md"] {assert!(preview_extension(p).is_err(),"{p}");}}
+ #[test] fn reject_unsafe_preview_paths(){for p in ["../secret.md","/etc/config.txt","a/../../b.md",".env",".env.production","a/.secret.txt",".git/config.txt",".ssh/id_rsa",".aws/credentials",".local/share/bob/hub.json",".local/state/x.json",".local/.env.json","certs/server.pem","vault/keys.json","data/app.sqlite","C:/secret.txt","a%2fb.md","https://host/a.png","private.key","a//b.md"] {assert!(preview_extension(p).is_err(),"{p}");}}
 }
 
 #[cfg(test)] mod paging_tests {
