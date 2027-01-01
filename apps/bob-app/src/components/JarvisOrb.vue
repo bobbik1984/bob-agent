@@ -354,7 +354,7 @@ button.jarvis-orb:focus-visible {
   width: 100%;
   height: 100%;
   display: block;
-  color: var(--orb-dot-base);
+  color: var(--orb-dot-color, var(--orb-dot-base));
   transition: color 0.25s ease;
 }
 

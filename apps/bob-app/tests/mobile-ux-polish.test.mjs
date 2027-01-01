@@ -335,6 +335,10 @@ test('Bob Pocket Orb uses real JarvisOrb, 16px safe margin, native click tap, lo
   const fabBlock = cssSrc.slice(cssSrc.indexOf('.mobile-fab {'), cssSrc.indexOf('/* Unified Quick Action Overlay'));
   assert.ok(fabBlock.includes('right: 16px;'), 'Floating orb right dock must clear Android edge-back dead zone');
   assert.ok(fabBlock.includes('left: 16px;'), 'Floating orb left dock must clear Android edge-back dead zone');
+  assert.ok(fabBlock.includes('background: transparent;'), 'Floating orb must stay frameless without circular disc background');
+  assert.ok(fabBlock.includes('border: none;'), 'Floating orb must have no circular border');
+  assert.ok(fabBlock.includes('box-shadow: none;'), 'Floating orb must have no outer box shadow');
+  assert.ok(fabBlock.includes('--orb-dot-color: var(--orb-dot-floating);'), 'Floating orb must use theme-adaptive particle token');
   assert.equal(fabBlock.includes('.mobile-fab.snap-right:hover'), false, 'Touch hover must never shift orb away from finger');
   assert.equal(fabBlock.includes('.mobile-fab.snap-left:hover'), false, 'Touch hover must never shift orb away from finger');
   assert.equal(/#[0-9a-fA-F]{3,8}\b|rgba?\(/i.test(fabBlock), false, 'Floating orb CSS must use CSS variables only');
