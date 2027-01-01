@@ -524,13 +524,21 @@ fn guess_static_mime(path: &Path) -> &'static str {
     }
 }
 
+fn is_compressible_mime(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || mime.starts_with("application/javascript")
+        || mime.starts_with("application/json")
+        || mime == "image/svg+xml"
+        || mime == "model/gltf+json"
+}
+
 fn handle_preview_http_conn(
     mut stream: TcpStream,
     root: &Path,
     nonce: &str,
     _conn_guard: ActiveConnGuard,
 ) {
-    let req_deadline = Instant::now() + Duration::from_secs(60);
+    let req_deadline = Instant::now() + Duration::from_secs(90);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let mut buf = [0u8; 8192];
@@ -541,6 +549,14 @@ fn handle_preview_http_conn(
         return;
     }
     let req_str = String::from_utf8_lossy(&buf[..n]);
+    let accepts_gzip = req_str.lines().skip(1).any(|line| {
+        if let Some((k, v)) = line.split_once(':') {
+            k.trim().eq_ignore_ascii_case("accept-encoding")
+                && v.to_ascii_lowercase().contains("gzip")
+        } else {
+            false
+        }
+    });
     let first_line = req_str.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -614,6 +630,27 @@ fn handle_preview_http_conn(
         return;
     }
     let mime = guess_static_mime(&canon);
+    if method == "GET" && accepts_gzip && file_len > 4096 && is_compressible_mime(mime) {
+        if let Ok(raw_bytes) = std::fs::read(&canon) {
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            if enc.write_all(&raw_bytes).is_ok() {
+                if let Ok(gz_bytes) = enc.finish() {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\nContent-Length: {}\r\nCache-Control: private, max-age=120\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+                        gz_bytes.len()
+                    );
+                    if stream.write_all(header.as_bytes()).is_ok() {
+                        for chunk in gz_bytes.chunks(64 * 1024) {
+                            if Instant::now() >= req_deadline || stream.write_all(chunk).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {file_len}\r\nCache-Control: private, max-age=120\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
     );
@@ -1770,6 +1807,8 @@ mod tests {
         std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::create_dir_all(site.join(".git")).unwrap();
         std::fs::write(site.join("index.html"), "<h1>Urban Commons</h1>").unwrap();
+        let big_js = format!("window.PARK = \"{}\";\n", "BryantParkBenchTreeLawn".repeat(300));
+        std::fs::write(site.join("park.js"), &big_js).unwrap();
         std::fs::write(site.join(".env"), "SECRET=123").unwrap();
         std::fs::write(site.join(".git/config"), "[core]").unwrap();
 
@@ -1805,6 +1844,29 @@ mod tests {
 
         let head_resp = client.head(format!("{local_url}index.html")).send().unwrap();
         assert_eq!(head_resp.status().as_u16(), 200);
+
+        // Verify transparent gzip compression for large compressible assets (> 4 KiB)
+        let nonce_path = local_url.trim_start_matches(&format!("http://127.0.0.1:{port}"));
+        let mut raw_stream = TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+        let raw_req = format!(
+            "GET {nonce_path}park.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n\r\n"
+        );
+        raw_stream.write_all(raw_req.as_bytes()).unwrap();
+        let mut raw_resp = Vec::new();
+        raw_stream.read_to_end(&mut raw_resp).unwrap();
+        let sep = raw_resp
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP header separator");
+        let headers = String::from_utf8_lossy(&raw_resp[..sep]);
+        assert!(headers.contains("Content-Encoding: gzip"));
+        assert!(headers.contains("Vary: Accept-Encoding"));
+        let gz_body = &raw_resp[sep + 4..];
+        assert!(gz_body.len() < big_js.len() / 2);
+        let mut dec = flate2::read::GzDecoder::new(gz_body);
+        let mut inflated = String::new();
+        dec.read_to_string(&mut inflated).unwrap();
+        assert_eq!(inflated, big_js);
 
         let wrong = client
             .get(format!("http://127.0.0.1:{port}/00000000000000000000000000000000/index.html"))

@@ -1153,6 +1153,8 @@ class MinimalWsClient:
             params = obj.get("params") or {}
             req_id = params.get("requestId")
             url = str((params.get("request") or {}).get("url") or "")
+            parsed_allowed = urllib.parse.urlparse(self.allowed_prefix)
+            same_origin = f"{parsed_allowed.scheme}://{parsed_allowed.netloc}"
             allowed = (
                 url.startswith(self.allowed_prefix)
                 or url.startswith("data:")
@@ -1164,6 +1166,12 @@ class MinimalWsClient:
                 self._next_id += 1
                 if allowed:
                     msg = {"id": reply_id, "method": "Fetch.continueRequest", "params": {"requestId": req_id}}
+                elif url == f"{same_origin}/favicon.ico":
+                    msg = {
+                        "id": reply_id,
+                        "method": "Fetch.fulfillRequest",
+                        "params": {"requestId": req_id, "responseCode": 204, "responseHeaders": []},
+                    }
                 else:
                     self.blocked_requests += 1
                     msg = {
@@ -1510,7 +1518,9 @@ def run_job(spec):
                 elif m == "Runtime.consoleAPICalled" and ev.get("params", {}).get("type") == "error":
                     err_count += 1
                     if len(err_samples) < 5:
-                        err_samples.append("console.error")
+                        cargs = ev.get("params", {}).get("args") or []
+                        msg_txt = " ".join(str(a.get("value") or a.get("description") or "") for a in cargs).strip()
+                        err_samples.append((msg_txt or "console.error")[:160])
 
             shot_ok = not capture_shot
             if capture_shot:
