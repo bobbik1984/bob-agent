@@ -3576,7 +3576,7 @@ fn execute_unlocked_harness_rpc_inner(
             }
         }
     }
-    if command.starts_with("app_dsh_") || matches!(command, "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_node_bootstrap_workspace" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_node_offload_blender_worker" | "app_node_offload_godot_worker") {
+    if command.starts_with("app_dsh_") || matches!(command, "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_native_terminal_action" | "app_node_bootstrap_workspace" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_node_offload_blender_worker" | "app_node_offload_godot_worker") {
         let connection = if matches!(command, "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_node_offload_blender_worker" | "app_node_offload_godot_worker") {
             args.get("connectionId")
                 .or_else(|| args.get("connection_id"))
@@ -3717,6 +3717,17 @@ fn execute_unlocked_harness_rpc_inner(
                     let runtime=ModelHubRuntime::with_file_vault(data_dir.to_path_buf())?;
                     bob_runtime::node_pairing::forward_dsh_rpc_to_remote_node(&runtime,connection,command,args)
                 },value=>value
+            }
+        }
+        "app_native_terminal_action" => {
+            let connection=args["connectionId"].as_str().ok_or("DSH_CONNECTION_REQUIRED")?;
+            let session=args["sessionId"].as_str().ok_or("DSH_SESSION_REQUIRED")?;
+            if connection=="local" { let _=bob_runtime::agy_directory::ensure_local_grant_registered(data_dir,"local"); }
+            match bob_runtime::agy_directory::native_terminal_action(data_dir,connection,session,args) {
+                Err("DSH_CONNECTION_REQUIRED") if connection!="local" => {
+                    let runtime=ModelHubRuntime::with_file_vault(data_dir.to_path_buf())?;
+                    bob_runtime::node_pairing::forward_dsh_rpc_to_remote_node(&runtime,connection,command,args)
+                }, value=>value
             }
         }
         "app_native_cancel" => {
@@ -4806,7 +4817,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 Ok(_) => path == "/api/ws/browser-takeover" || path == "/api/jarvis/v1/stream" || path == "/api/gdrive/thumb" || path == "/api/gdrive/stream" || path == "/api/dsh/file" || path.starts_with("/api/session-archive/media/") || path.starts_with("/api/offload/media/") || path.starts_with("/api/f/") || path.strip_prefix("/api/rpc/").is_some_and(|cmd|matches!(cmd,
                     "app_bootstrap"|"app_catalog"|"app_history"|"app_readiness"|"app_accept"|"app_prewarm"|"app_cancel"|
                     "app_model_hub_snapshot"|"app_model_role_assign"|"app_models_discover"|"app_model_visibility_set"|"app_provider_variant_set"|"app_catalog_sync_settings_set"|"app_provider_key_set"|"app_custom_model_save"|"app_custom_model_delete"|
-                    "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_node_bootstrap_workspace"|"app_cluster_compute_status"|"app_node_project_status"|"app_node_offload_preview_start"|"app_node_offload_preview_stop"|"app_node_offload_webgl_worker"|"app_node_offload_blender_worker"|"app_node_offload_godot_worker"|"app_offload_list"|"app_offload_get"|"app_offload_media"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
+                    "app_dsh_tool_policy_apply"|"app_dsh_tool_policy_set"|"app_dsh_inventory"|"app_dsh_workspace_grant"|"app_node_bootstrap_workspace"|"app_cluster_compute_status"|"app_node_project_status"|"app_node_offload_preview_start"|"app_node_offload_preview_stop"|"app_node_offload_webgl_worker"|"app_node_offload_blender_worker"|"app_node_offload_godot_worker"|"app_offload_list"|"app_offload_get"|"app_offload_media"|"app_dsh_live"|"app_dsh_create"|"app_dsh_cancel"|"app_dsh_answer"|"app_dsh_permission_set"|"app_native_setup"|"app_native_events"|"app_native_cancel"|"app_native_permission"|"app_native_terminal_action"|"app_dsh_list"|"app_dsh_page"|"app_dsh_history"|"app_dsh_preview"|"app_dsh_prompt"|"app_dsh_receipt"|"app_attachment_upload_chunk"|"app_attachment_finalize"|
                     "app_harness_discover"|"app_harness_check_auth"|"app_harness_verify_capabilities"|
                     "app_jarvis_chat"|"app_jarvis_approve"|"app_jarvis_reject"|"app_jarvis_approvals_list"|"app_jarvis_budget_get"|"app_jarvis_budget_set"|"app_jarvis_worker_tasks"|"app_jarvis_worker_cancel"|"app_chief_orders_list"|"app_chief_order_complete"|"app_model_presets_list"|
                     "app_features_list"|"app_feature_keep"|"app_feature_rollback"|"app_feature_toggle"|"app_feature_call"|"app_feature_storage_save"|"app_feature_report_error"|
@@ -5408,7 +5419,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
         }
         if matches!(
             command.trim(),
-            "app_dsh_tool_policy_apply" | "app_dsh_tool_policy_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_node_bootstrap_workspace" | "app_cluster_compute_status" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_node_offload_blender_worker" | "app_node_offload_godot_worker" | "app_offload_run" | "app_offload_list" | "app_offload_get" | "app_offload_media" | "app_dsh_live" | "app_dsh_create" | "app_dsh_cancel" | "app_dsh_answer" | "app_dsh_permission_set" | "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_dsh_receipt"
+            "app_dsh_tool_policy_apply" | "app_dsh_tool_policy_set" | "app_dsh_inventory" | "app_dsh_workspace_grant" | "app_node_bootstrap_workspace" | "app_cluster_compute_status" | "app_node_project_status" | "app_node_offload_preview_start" | "app_node_offload_preview_stop" | "app_node_offload_webgl_worker" | "app_node_offload_blender_worker" | "app_node_offload_godot_worker" | "app_offload_run" | "app_offload_list" | "app_offload_get" | "app_offload_media" | "app_dsh_live" | "app_dsh_create" | "app_dsh_cancel" | "app_dsh_answer" | "app_dsh_permission_set" | "app_native_setup" | "app_native_events" | "app_native_cancel" | "app_native_permission" | "app_native_terminal_action" | "app_dsh_receipt"
                 | "app_dsh_page"
                 | "app_dsh_preview"
                 | "app_dsh_list"

@@ -4050,7 +4050,7 @@ async fn native_dsh<R: Runtime>(
     if operation != "list" && session_id.trim().is_empty() {
         return Err("DSH_SESSION_REQUIRED");
     }
-    if matches!(operation, "events" | "cancel" | "permission") && !bob_runtime::agy_directory::owns_readable_session(&session_id) { return Err("HARNESS_EVENTS_UNSUPPORTED"); }
+    if matches!(operation, "events" | "cancel" | "permission" | "terminal_action") && !bob_runtime::agy_directory::owns_readable_session(&session_id) { return Err("HARNESS_EVENTS_UNSUPPORTED"); }
     if operation == "prompt" {
         if text.trim().is_empty() || text.len() > 32000 {
             return Err("DSH_TEXT_REQUIRED");
@@ -4126,7 +4126,7 @@ async fn native_dsh<R: Runtime>(
         } else {
             Some(token.as_str())
         };
-        let can_relay = matches!(operation, "list" | "history" | "page" | "preview" | "live" | "events" | "dsh_permission_set" | "prompt" | "permission" | "cancel");
+        let can_relay = matches!(operation, "list" | "history" | "page" | "preview" | "live" | "events" | "dsh_permission_set" | "prompt" | "permission" | "cancel" | "terminal_action");
         // A Web host is already identified by pairing. Direct discovery failures
         // on other nodes must not abort an eligible read through the Web host.
         let discovery = if is_web_host { Ok(false) } else {
@@ -4208,6 +4208,17 @@ async fn native_dsh<R: Runtime>(
                 "permission" => {
                     let v:Value=serde_json::from_str(&text).unwrap_or_else(|_|json!({}));
                     ("app_native_permission",json!({"connectionId":"local","sessionId":session_id,"requestId":request_id,"permissionId":v["permissionId"],"optionId":v["optionId"]}))
+                }
+                "terminal_action" => {
+                    let v: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+                    ("app_native_terminal_action", json!({
+                        "connectionId": "local",
+                        "sessionId": session_id,
+                        "action": v["action"],
+                        "paneId": v["paneId"],
+                        "optionIndex": v["optionIndex"],
+                        "cancel": v["cancel"],
+                    }))
                 }
                 "cancel" => ("app_native_cancel",json!({"connectionId":"local","sessionId":session_id,"requestId":request_id})),
                 "dsh_cancel" => ("app_dsh_cancel",json!({"connectionId":"local","sessionId":session_id})),
@@ -4849,6 +4860,12 @@ pub(crate) async fn app_native_cancel<R: Runtime>(host: AppHandle<R>, connection
 pub(crate) async fn app_native_permission<R: Runtime>(host: AppHandle<R>, connection_id: String, session_id: String, request_id: String, permission_id: String, option_id: Option<String>) -> Result<Value, &'static str> {
  if (!session_id.starts_with("agy:") && !session_id.starts_with("claude-jsonl:") && !session_id.starts_with("codex:")) || request_id.is_empty() || request_id.len()>200 || permission_id.is_empty() || permission_id.len()>128 || option_id.as_ref().is_some_and(|x|x.len()>128) {return Err("HARNESS_APPROVAL_INVALID")}
  native_dsh(host,connection_id,"permission",session_id,json!({"permissionId":permission_id,"optionId":option_id}).to_string(),request_id,None).await
+}
+
+#[tauri::command]
+pub(crate) async fn app_native_terminal_action<R: Runtime>(host: AppHandle<R>, connection_id: String, session_id: String, action: String, pane_id: Option<String>, option_index: Option<i64>, cancel: Option<bool>) -> Result<Value, &'static str> {
+ if !bob_runtime::agy_directory::owns_readable_session(&session_id) { return Err("DSH_SESSION_NOT_FOUND"); }
+ native_dsh(host, connection_id, "terminal_action", session_id, json!({"action": action, "paneId": pane_id, "optionIndex": option_index, "cancel": cancel}).to_string(), String::new(), None).await
 }
 
 #[tauri::command]

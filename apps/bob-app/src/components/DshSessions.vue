@@ -189,9 +189,51 @@ function confirmTakeoverSend(){
   if(!draft.value.trim()&&!attachments.value.length)draft.value=t('agyResumeDefaultPrompt');
   void send({takeover:true});
 }
+const externalTerminalBusy=ref(false),externalTerminalError=ref('');
 function takeoverExternalWaitingContinue(){
   if(!draft.value.trim()&&!attachments.value.length)draft.value=t('externalTerminalTakeoverResumePrompt');
   void send({takeover:true});
+}
+function takeoverExternalWaitingSkip(){
+  const detail=String(activeTerminalHolder.value?.waiting_detail||'').trim();
+  draft.value=detail?t('externalTerminalTakeoverSkipPromptWithCmd',{command:detail.slice(0,120)}):t('externalTerminalTakeoverSkipPrompt');
+  void send({takeover:true});
+}
+async function releaseExternalTerminalOnly(){
+  if(!selected.value?.id||!connection.value||externalTerminalBusy.value)return;
+  externalTerminalBusy.value=true;externalTerminalError.value='';
+  try{
+    if(typeof kernelBridge.nativeTerminalAction==='function'){
+      await kernelBridge.nativeTerminalAction(connection.value,selected.value.id,{action:'release_holder'});
+    }else if(typeof kernelBridge.nativeRelease==='function'){
+      await kernelBridge.nativeRelease(connection.value,selected.value.id);
+    }
+    notice.value=t('externalTerminalReleasedNotice');
+    setTimeout(()=>{void forceRefresh();},500);
+  }catch(e){
+    externalTerminalError.value=t('externalTerminalTmuxFailed',{reason:fault(e)});
+  }finally{
+    externalTerminalBusy.value=false;
+  }
+}
+async function sendExternalTerminalChoice(optionIndex, cancel=false){
+  const holder=activeTerminalHolder.value;
+  if(!selected.value?.id||!connection.value||!holder?.tmux_pane||externalTerminalBusy.value)return;
+  externalTerminalBusy.value=true;externalTerminalError.value='';
+  try{
+    await kernelBridge.nativeTerminalAction(connection.value,selected.value.id,{
+      action:'tmux_select',
+      paneId:holder.tmux_pane,
+      optionIndex:cancel?null:optionIndex,
+      cancel:Boolean(cancel),
+    });
+    notice.value=t('externalTerminalTmuxSentNotice');
+    setTimeout(()=>{void forceRefresh();},800);
+  }catch(e){
+    externalTerminalError.value=t('externalTerminalTmuxFailed',{reason:fault(e)});
+  }finally{
+    externalTerminalBusy.value=false;
+  }
 }
 const permissionModeOptions=computed(()=>{
   if(isDshNativeSession.value){
@@ -2496,13 +2538,40 @@ onUnmounted(()=>{flushPendingRemoteSteerOnUnmount();if(typeof document!=='undefi
       <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
       <strong>{{ t('externalTerminalWaitingTitle', { harness: agentLabel, pid: activeTerminalHolder?.pid || '?' }) }}</strong>
      </span>
+     <span v-if="activeTerminalHolder?.tmux_target" class="dsh-tmux-badge">tmux · {{ activeTerminalHolder.tmux_target }}</span>
     </div>
     <p v-if="externalWaitingSummary" class="dsh-external-waiting-detail"><code>{{ externalWaitingSummary }}</code></p>
-    <p class="dsh-external-waiting-desc">{{ t('externalTerminalWaitingDesc') }}</p>
-    <div class="dsh-takeover-actions">
-     <button type="button" class="dsh-takeover-primary" :disabled="sending" @click="takeoverExternalWaitingContinue">{{ t('externalTerminalTakeoverContinueBtn') }}</button>
-     <button type="button" class="dsh-takeover-secondary" :disabled="busy" @click="forceRefresh">{{ t('externalTerminalRefreshBtn') }}</button>
-    </div>
+    <p v-if="externalTerminalError" class="dsh-external-waiting-err" role="alert">{{ externalTerminalError }}</p>
+    <template v-if="activeTerminalHolder?.can_remote_confirm && Array.isArray(activeTerminalHolder?.waiting_options) && activeTerminalHolder.waiting_options.length">
+     <p class="dsh-external-waiting-desc">{{ t('externalTerminalTmuxDesc') }}</p>
+     <div class="dsh-tmux-options">
+      <button
+       v-for="opt in activeTerminalHolder.waiting_options"
+       :key="opt.key"
+       type="button"
+       class="dsh-tmux-opt-btn"
+       :class="{ 'is-primary': opt.index === 0, 'is-danger': /no,\s*cancel|reject|deny|取消|拒绝/i.test(opt.label) }"
+       :disabled="externalTerminalBusy || sending"
+       @click="sendExternalTerminalChoice(opt.index, false)"
+      >
+       <span class="dsh-tmux-opt-key">{{ opt.key }}</span>
+       <span class="dsh-tmux-opt-label">{{ opt.label }}</span>
+      </button>
+     </div>
+     <div class="dsh-takeover-actions">
+      <button type="button" class="dsh-takeover-secondary" :disabled="externalTerminalBusy || sending" @click="takeoverExternalWaitingContinue">{{ t('externalTerminalTakeoverContinueBtn') }}</button>
+      <button type="button" class="dsh-takeover-secondary" :disabled="externalTerminalBusy || busy" @click="forceRefresh">{{ t('externalTerminalRefreshBtn') }}</button>
+     </div>
+    </template>
+    <template v-else>
+     <p class="dsh-external-waiting-desc">{{ t('externalTerminalWaitingDesc') }}</p>
+     <div class="dsh-takeover-actions">
+      <button type="button" class="dsh-takeover-primary" :disabled="externalTerminalBusy || sending" @click="takeoverExternalWaitingContinue">{{ t('externalTerminalTakeoverContinueBtn') }}</button>
+      <button type="button" class="dsh-takeover-secondary" :disabled="externalTerminalBusy || sending" @click="takeoverExternalWaitingSkip">{{ t('externalTerminalTakeoverSkipBtn') }}</button>
+      <button type="button" class="dsh-takeover-secondary" :disabled="externalTerminalBusy || sending" @click="releaseExternalTerminalOnly">{{ t('externalTerminalReleaseOnlyBtn') }}</button>
+      <button type="button" class="dsh-takeover-secondary" :disabled="externalTerminalBusy || busy" @click="forceRefresh">{{ t('externalTerminalRefreshBtn') }}</button>
+     </div>
+    </template>
    </div>
    <div v-if="takeoverPrompt && !isRemoteProtected" class="dsh-takeover-card" @keydown.esc.stop.prevent="cancelTakeover" role="alertdialog" :aria-label="t(activeTakeoverKeys.title)">
     <div class="dsh-takeover-body">
@@ -2938,6 +3007,17 @@ onUnmounted(()=>{flushPendingRemoteSteerOnUnmount();if(typeof document!=='undefi
 .composer-stop-btn:disabled{opacity:.5;cursor:not-allowed}
 .chip-retry-btn{white-space:nowrap;flex-shrink:0;padding:2px 8px;min-height:0;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--accent-primary);font-size:var(--text-2xs);font-weight:600;cursor:pointer}
 .chip-remove-btn{white-space:nowrap;flex-shrink:0;border:0;background:transparent;color:var(--text-secondary);cursor:pointer;padding:0 4px;min-height:0;font-size:var(--text-sm);line-height:1}
+.dsh-tmux-badge{margin-left:auto;padding:1px 7px;border-radius:var(--radius-pill);background:var(--accent-soft);color:var(--accent-primary);font-size:var(--text-2xs);font-weight:600;white-space:nowrap}
+.dsh-external-waiting-err{margin:0;font-size:var(--text-xs);color:var(--error-text,var(--color-error))}
+.dsh-tmux-options{display:flex;flex-direction:column;gap:6px;margin:2px 0 4px}
+.dsh-tmux-opt-btn{display:flex;align-items:flex-start;gap:8px;width:100%;text-align:left;padding:7px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-color);background:var(--bg-primary);color:var(--text-primary);font-size:var(--text-xs);line-height:1.45;cursor:pointer;transition:border-color .15s ease,background .15s ease}
+.dsh-tmux-opt-btn:hover:not(:disabled){border-color:var(--accent-primary);background:color-mix(in srgb,var(--accent-primary) 8%,var(--bg-primary))}
+.dsh-tmux-opt-btn.is-primary{border-color:color-mix(in srgb,var(--accent-primary) 55%,var(--border-color));background:color-mix(in srgb,var(--accent-primary) 10%,var(--bg-primary))}
+.dsh-tmux-opt-btn.is-danger:hover:not(:disabled){border-color:var(--color-error);color:var(--error-text,var(--color-error))}
+.dsh-tmux-opt-btn:disabled{opacity:.55;cursor:not-allowed}
+.dsh-tmux-opt-key{display:inline-flex;align-items:center;justify-content:center;min-width:1.25rem;height:1.25rem;border-radius:var(--radius-sm);background:var(--bg-tertiary);color:var(--text-secondary);font-size:var(--text-2xs);font-weight:700;flex-shrink:0}
+.dsh-tmux-opt-btn.is-primary .dsh-tmux-opt-key{background:var(--accent-primary);color:var(--bg-primary)}
+.dsh-tmux-opt-label{flex:1;min-width:0;word-break:break-word}
 
 @media (max-width: 768px){
  .dsh-queue-bar{width:100%;border-radius:0;border-left:0;border-right:0;margin:0;padding:6px 12px}

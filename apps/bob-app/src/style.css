@@ -5585,6 +5585,20 @@ svg {
   color: var(--error-text, var(--color-error));
 }
 
+.dir-orch-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.05rem 0.34rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .topbar-node-menu {
   margin-left: auto;
   position: relative;

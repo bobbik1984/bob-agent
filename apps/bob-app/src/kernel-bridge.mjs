@@ -14,6 +14,7 @@ export function createKernelBridge(invoke, isAvailable) {
     contextList: () => call('app_context_list',{}),
     contextRead: (grantId,refresh=false) => call(refresh?'app_context_refresh':'app_context_read',{grantId}),
     nativePermission: (connectionId,sessionId,requestId,permissionId,optionId) => call('app_native_permission',{connectionId,sessionId,requestId,permissionId,optionId}),
+    nativeTerminalAction: (connectionId,sessionId,payload) => call('app_native_terminal_action',{connectionId,sessionId,...(payload||{})}),
     nativeCancel: (connectionId,sessionId,requestId) => call('app_native_cancel',{connectionId,sessionId,requestId}),
     nativeRelease: (connectionId,sessionId) => call('app_native_cancel',{connectionId,sessionId,requestId:'__bob_release_holder__'}),
     nativeAcknowledgeUnknown: (connectionId,sessionId) => call('app_native_cancel',{connectionId,sessionId,requestId:'__bob_ack_unknown__'}),

@@ -880,6 +880,58 @@ pub fn native_cancel(data: &Path, connection: &str, session: &str, request: &str
     Ok(res)
 }
 
+pub fn native_terminal_action(data: &Path, connection: &str, session: &str, args: &Value) -> Result<Value, &'static str> {
+    use sha2::{Sha256,Digest};
+    if !owns_readable_session(session) { return Err("DSH_SESSION_NOT_FOUND") }
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    if !matches!(action, "tmux_select" | "release_holder") {
+        return Err("HARNESS_TERMINAL_ACTION_UNSUPPORTED");
+    }
+    let all = grants(data)?;
+    let grant = all.iter().find(|g| g.connection_id == connection).ok_or("DSH_CONNECTION_REQUIRED")?;
+    require_native_harness_grant(grant, session)?;
+    let mut payload = json!({
+        "mode": "terminal_action",
+        "sessionId": session,
+        "action": action,
+        "agyDataDir": grant.agy_data_dir,
+        "claudeDataDir": grant.claude_data_dir,
+        "grokDataDir": grant.grok_data_dir,
+        "piDataDir": grant.pi_data_dir,
+        "codexDataDir": grant.codex_data_dir,
+        "copilotDataDir": grant.copilot_data_dir,
+    });
+    if let Some(p) = args.get("paneId").or_else(|| args.get("pane_id")).and_then(Value::as_str) {
+        payload["paneId"] = json!(p);
+    }
+    if let Some(idx) = args.get("optionIndex").or_else(|| args.get("option_index")).and_then(Value::as_i64) {
+        payload["optionIndex"] = json!(idx);
+    }
+    if let Some(c) = args.get("cancel").and_then(Value::as_bool) {
+        payload["cancel"] = json!(c);
+    }
+    let bytes = run_ssh_python(&grant.ssh_target, &payload.to_string(), 15)?;
+    let res: Value = serde_json::from_slice(&bytes).map_err(|_| "HARNESS_TERMINAL_ACTION_FAILED")?;
+    if let Some(err) = res.get("error").and_then(Value::as_str) {
+        return Err(match err {
+            "HARNESS_TMUX_PANE_INVALID" => "HARNESS_TMUX_PANE_INVALID",
+            "HARNESS_TMUX_PANE_MISMATCH" => "HARNESS_TMUX_PANE_MISMATCH",
+            "HARNESS_TMUX_OPTION_INVALID" => "HARNESS_TMUX_OPTION_INVALID",
+            "HARNESS_TMUX_UNAVAILABLE" => "HARNESS_TMUX_UNAVAILABLE",
+            "HARNESS_REMOTE_CONTROL" => "HARNESS_REMOTE_CONTROL",
+            "HARNESS_SESSION_BUSY" => "HARNESS_SESSION_BUSY",
+            _ => "HARNESS_TERMINAL_ACTION_FAILED",
+        });
+    }
+    let mut hash = Sha256::new();
+    hash.update(connection.as_bytes());
+    hash.update(b":");
+    hash.update(session.as_bytes());
+    let cache_path = data.join(format!("remote-page-{:x}.json", hash.finalize()));
+    let _ = fs::remove_file(cache_path);
+    Ok(res)
+}
+
 pub(crate) fn preview_host_timeout_secs(path: &str) -> u64 {
     let ext=Path::new(path).extension().and_then(|s|s.to_str()).unwrap_or("").to_ascii_lowercase();
     // Office 45s + pdfinfo 10s + page rasterization 40s + process overhead.

@@ -3300,10 +3300,149 @@ def _detect_jsonl_pending_tool(path_str, harness='', min_idle_secs=4.0):
     return {}
 
 
+def _proc_tty(pid):
+    if os.name != 'posix' or not pid:
+        return ''
+    try:
+        p = int(pid)
+        if p <= 0:
+            return ''
+        for fd_name in ('0', '1', '2'):
+            try:
+                target = os.readlink(f'/proc/{p}/fd/{fd_name}')
+                if target.startswith('/dev/pts/') or target.startswith('/dev/tty'):
+                    return target
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return ''
+
+
+def _parse_tmux_permission_prompt(pane_text, already_waiting=False):
+    if not isinstance(pane_text, str) or not pane_text.strip():
+        return {}
+    lines = pane_text.splitlines()
+    tail = lines[-55:]
+    opt_re = re.compile(r'^\s*([>❯›●•]?)\s*([1-6])[\.\)]\s+(.+?)\s*$')
+    stop_re = re.compile(r'^\s*(?:↑/↓|esc\s+to\s+cancel|tab\s+amend|ctrl\+|enter\s+to|shift\+)', re.I)
+    options = []
+    first_opt_idx = None
+    in_opts = False
+    for idx, raw_ln in enumerate(tail):
+        ln = raw_ln.rstrip()
+        m = opt_re.match(ln)
+        if m:
+            num = int(m.group(2))
+            if not in_opts:
+                if num != 1:
+                    continue
+                in_opts = True
+                first_opt_idx = idx
+            elif num != len(options) + 1:
+                if num == 1:
+                    options = []
+                    first_opt_idx = idx
+                else:
+                    break
+            options.append({
+                'index': num - 1,
+                'key': str(num),
+                'label': m.group(3).strip(),
+                'selected': bool(m.group(1)),
+            })
+        elif in_opts:
+            if not ln.strip() or stop_re.match(ln):
+                break
+            # Indented continuation line of previous option
+            if options and (ln.startswith('   ') or ln.startswith('\t')):
+                options[-1]['label'] = (options[-1]['label'] + ' ' + ln.strip())[:220]
+            else:
+                break
+    if len(options) < 2:
+        return {}
+    tail_joined = '\n'.join(tail[max(0, (first_opt_idx or 0) - 18):]).lower()
+    cue_words = (
+        'requesting permission', 'run this command', 'do you want to', 'allow', 'approve',
+        'yes, run', 'yes, and always', 'no, cancel', 'esc to cancel', 'needs you',
+        'permission', 'confirm', 'proceed', 'reject', 'deny', '允许', '拒绝', '确认',
+    )
+    if not already_waiting and not any(w in tail_joined for w in cue_words):
+        return {}
+    if not any(o['selected'] for o in options):
+        options[0]['selected'] = True
+    # Extract compact command / prompt context right above first option
+    cmd_lines = []
+    if first_opt_idx is not None:
+        header_slice = tail[max(0, first_opt_idx - 16):first_opt_idx]
+        capture = False
+        for hln in header_slice:
+            s = hln.strip()
+            if not s:
+                continue
+            low = s.lower()
+            if 'requesting permission' in low or low in ('command', 'tool call', 'command:'):
+                capture = True
+                continue
+            if low.startswith(('run this command', 'do you want to', 'allow this', 'proceed')):
+                continue
+            if capture:
+                cmd_lines.append(s)
+        if not cmd_lines:
+            for hln in header_slice[-5:]:
+                s = hln.strip()
+                if s and not s.lower().startswith(('run this command', 'do you want to')):
+                    cmd_lines.append(s)
+    cmd_preview = ' '.join(cmd_lines).strip()[:240]
+    return {
+        'waiting_approval': True,
+        'waiting_options': options[:6],
+        'waiting_command': cmd_preview,
+    }
+
+
+def _inspect_tmux_pane_for_pid(pid, already_waiting=False):
+    if os.name != 'posix' or not pid:
+        return {}
+    tty = _proc_tty(pid)
+    if not tty:
+        return {}
+    try:
+        lp = subprocess.run(
+            ['tmux', 'list-panes', '-a', '-F', '#{pane_id}\t#{pane_tty}\t#{session_name}:#{window_index}.#{pane_index}'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2,
+        )
+        if lp.returncode != 0 or not lp.stdout.strip():
+            return {}
+        pane_id = ''
+        tmux_target = ''
+        for row in lp.stdout.splitlines():
+            parts = row.split('\t')
+            if len(parts) >= 3 and parts[1].strip() == tty:
+                pane_id = parts[0].strip()
+                tmux_target = parts[2].strip()
+                break
+        if not pane_id:
+            return {}
+        out = {'tmux_pane': pane_id, 'tmux_target': tmux_target}
+        cap = subprocess.run(
+            ['tmux', 'capture-pane', '-p', '-t', pane_id, '-S', '-60'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=2,
+        )
+        if cap.returncode == 0 and cap.stdout:
+            parsed = _parse_tmux_permission_prompt(cap.stdout, already_waiting=already_waiting)
+            if parsed:
+                out.update(parsed)
+                out['can_remote_confirm'] = bool(parsed.get('waiting_options'))
+        return out
+    except Exception:
+        return {}
+
+
 def _apply_waiting_metadata(holder, waiting_info):
-    if not isinstance(holder, dict) or not holder.get('busy') or not isinstance(waiting_info, dict):
+    if not isinstance(holder, dict) or not holder.get('busy'):
         return holder
-    if waiting_info.get('waiting_approval'):
+    if isinstance(waiting_info, dict) and waiting_info.get('waiting_approval'):
         holder['waiting_approval'] = True
         holder['status'] = 'waiting_approval'
         if waiting_info.get('waiting_tool'):
@@ -3312,6 +3451,19 @@ def _apply_waiting_metadata(holder, waiting_info):
             holder['waiting_step'] = int(waiting_info['waiting_step'])
         if waiting_info.get('waiting_detail'):
             holder['waiting_detail'] = str(waiting_info['waiting_detail'])[:240]
+    tmux_info = _inspect_tmux_pane_for_pid(holder.get('pid'), already_waiting=bool(holder.get('waiting_approval')))
+    if tmux_info:
+        if tmux_info.get('tmux_pane'):
+            holder['tmux_pane'] = tmux_info['tmux_pane']
+            holder['tmux_target'] = tmux_info.get('tmux_target') or ''
+        if tmux_info.get('waiting_approval'):
+            holder['waiting_approval'] = True
+            holder['status'] = 'waiting_approval'
+        if tmux_info.get('waiting_options'):
+            holder['waiting_options'] = tmux_info['waiting_options']
+            holder['can_remote_confirm'] = True
+        if tmux_info.get('waiting_command') and not holder.get('waiting_detail'):
+            holder['waiting_detail'] = tmux_info['waiting_command'][:240]
     return holder
 
 
@@ -4039,7 +4191,123 @@ def _inspect_agy_waiting_state(raw, fd_targets=(), adir=''):
         if parsed.get('waiting_approval'):
             waiting.update(parsed)
             break
+    if waiting.get('waiting_approval') and not waiting.get('waiting_detail'):
+        for root in cli_roots:
+            for tf in (
+                root / 'brain' / raw / '.system_generated' / 'logs' / 'transcript.jsonl',
+                root / 'brain' / raw / '.system_generated' / 'logs' / 'transcript_full.jsonl',
+            ):
+                if not tf.is_file():
+                    continue
+                try:
+                    st = tf.stat()
+                    with open(tf, 'rb') as fh:
+                        if st.st_size > 24576:
+                            fh.seek(st.st_size - 24576)
+                            fh.readline()
+                        chunk = fh.read().decode('utf-8', 'replace')
+                    last_cmd = ''
+                    for ln in chunk.splitlines():
+                        o = _j(ln)
+                        if not isinstance(o, dict):
+                            continue
+                        for tc in (o.get('toolCalls') or o.get('tool_calls') or []):
+                            if isinstance(tc, dict):
+                                args = tc.get('args') or tc.get('arguments') or tc.get('input')
+                                pv = _compact_tool_arg_preview(args)
+                                if pv:
+                                    last_cmd = pv
+                        if o.get('type') in ('tool_use', 'function_call'):
+                            pv = _compact_tool_arg_preview(o.get('input') or o.get('arguments'))
+                            if pv:
+                                last_cmd = pv
+                        txt = str(o.get('text') or o.get('command') or '')
+                        if not last_cmd and '[Tool: run_command]' in txt:
+                            last_cmd = txt.split('[Tool: run_command]', 1)[-1].strip()[:220]
+                    if last_cmd:
+                        waiting['waiting_detail'] = last_cmd[:240]
+                        break
+                except Exception:
+                    continue
     return waiting
+
+
+def _resolve_holder_for_session(cfg, sid):
+    if not isinstance(sid, str) or ':' not in sid:
+        return {'busy': False}
+    if sid.startswith('agy:'):
+        return _safe_agy_holder(sid, cfg.get('agyDataDir') or '')
+    if sid.startswith('codex:'):
+        return _safe_codex_holder(sid, cfg.get('codexDataDir') or '')
+    if sid.startswith('claude-jsonl:'):
+        return _safe_claude_holder(sid, cfg.get('claudeDataDir') or '')
+    if sid.startswith('grok:'):
+        return _safe_grok_holder(sid, cfg.get('grokDataDir') or '')
+    prefix = sid.split(':', 1)[0]
+    if prefix in GENERIC_CLI_HOLDER_BINS:
+        return _safe_generic_cli_holder(sid)
+    return {'busy': False}
+
+
+def execute_terminal_action(cfg):
+    sid = str(cfg.get('sessionId') or '').strip()
+    action = str(cfg.get('action') or '').strip()
+    if not sid or ':' not in sid:
+        raise ValueError('DSH_SESSION_REQUIRED')
+    if action == 'release_holder':
+        raw = sid.split(':', 1)[1]
+        if sid.startswith('agy:'):
+            rem = _release_agy_terminal_holder(raw, cfg.get('agyDataDir') or '')
+        elif sid.startswith('codex:'):
+            rem = _release_codex_terminal_holder(raw, cfg.get('codexDataDir') or '')
+        elif sid.startswith('claude-jsonl:'):
+            rem = _release_claude_terminal_holder(raw, cfg.get('claudeDataDir') or '')
+        elif sid.startswith('grok:'):
+            rem = _release_grok_terminal_holder(raw, cfg.get('grokDataDir') or '')
+        else:
+            prefix = sid.split(':', 1)[0]
+            if prefix in GENERIC_CLI_HOLDER_BINS:
+                rem = _release_generic_cli_holder(prefix, raw)
+            else:
+                raise ValueError('HARNESS_TERMINAL_ACTION_UNSUPPORTED')
+        return {'ok': not bool(rem.get('busy')), 'action': 'release_holder', 'session_id': sid, 'released': not bool(rem.get('busy'))}
+
+    if action == 'tmux_select':
+        if os.name != 'posix':
+            raise ValueError('HARNESS_TMUX_UNAVAILABLE')
+        pane_id = str(cfg.get('paneId') or cfg.get('pane_id') or '').strip()
+        cancel = bool(cfg.get('cancel'))
+        option_index = cfg.get('optionIndex')
+        if option_index is None:
+            option_index = cfg.get('option_index')
+        if not pane_id or not re.fullmatch(r'%\d+', pane_id):
+            raise ValueError('HARNESS_TMUX_PANE_INVALID')
+        holder = _resolve_holder_for_session(cfg, sid)
+        if not holder.get('busy') or holder.get('tmux_pane') != pane_id:
+            raise ValueError('HARNESS_TMUX_PANE_MISMATCH')
+        if cancel:
+            subprocess.run(['tmux', 'send-keys', '-t', pane_id, 'Escape'], stdin=subprocess.DEVNULL, capture_output=True, timeout=3, check=True)
+            return {'ok': True, 'action': 'tmux_select', 'session_id': sid, 'pane_id': pane_id, 'cancelled': True}
+        try:
+            target_idx = int(option_index)
+        except (TypeError, ValueError):
+            raise ValueError('HARNESS_TMUX_OPTION_INVALID') from None
+        options = holder.get('waiting_options') or []
+        if target_idx < 0 or target_idx >= max(len(options), 1) or target_idx > 5:
+            raise ValueError('HARNESS_TMUX_OPTION_INVALID')
+        current_idx = next((int(o.get('index', i)) for i, o in enumerate(options) if o.get('selected')), 0)
+        delta = target_idx - current_idx
+        if delta > 0:
+            for _ in range(delta):
+                subprocess.run(['tmux', 'send-keys', '-t', pane_id, 'Down'], stdin=subprocess.DEVNULL, capture_output=True, timeout=3, check=True)
+        elif delta < 0:
+            for _ in range(-delta):
+                subprocess.run(['tmux', 'send-keys', '-t', pane_id, 'Up'], stdin=subprocess.DEVNULL, capture_output=True, timeout=3, check=True)
+        time.sleep(0.05)
+        subprocess.run(['tmux', 'send-keys', '-t', pane_id, 'Enter'], stdin=subprocess.DEVNULL, capture_output=True, timeout=3, check=True)
+        return {'ok': True, 'action': 'tmux_select', 'session_id': sid, 'pane_id': pane_id, 'selected_index': target_idx}
+
+    raise ValueError('HARNESS_TERMINAL_ACTION_UNSUPPORTED')
 
 
 def _inspect_agy_session_holder(raw, adir=''):
@@ -6803,6 +7071,11 @@ if __name__ == '__main__':
             elif m == 'permission':
                 try: print(json.dumps(submit_native_permission(cfg), ensure_ascii=False))
                 except ValueError as exc: print(json.dumps({'error': str(exc)}))
+            elif m == 'terminal_action':
+                try: print(json.dumps(execute_terminal_action(cfg), ensure_ascii=False))
+                except (ValueError, subprocess.SubprocessError) as exc:
+                    code = str(exc) if isinstance(exc, ValueError) and re.fullmatch(r'(?:HARNESS|DSH)_[A-Z_]+', str(exc)) else 'HARNESS_TERMINAL_ACTION_FAILED'
+                    print(json.dumps({'error': code}))
             elif m == 'events':
                 print(json.dumps(read_native_events(cfg), ensure_ascii=False))
             else:

@@ -1414,6 +1414,7 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
             direct_llm::app_native_events,
             direct_llm::app_native_cancel,
             direct_llm::app_native_permission,
+            direct_llm::app_native_terminal_action,
             direct_llm::app_dsh_list,
             direct_llm::app_dsh_history,
             direct_llm::app_dsh_live,

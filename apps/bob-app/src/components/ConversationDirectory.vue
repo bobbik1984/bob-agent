@@ -312,6 +312,13 @@ const sessionLiveState = s => {
   return '';
 };
 const isSessionRunning = s => sessionLiveState(s) === 'running';
+const isSessionOrchestrated = s => {
+  if (!s?.remote) return false;
+  const cid = s.node?.id;
+  if (!cid || !s.id) return false;
+  return (props.orchestrationRuns || []).some(r => r && r.connection_id === cid && r.session_id === s.id)
+    || (props.activeRuns || []).some(r => r && r.connection_id === cid && r.session_id === s.id);
+};
 const sessionLiveTooltip = s => {
   const st = sessionLiveState(s);
   if (st === 'waiting') return t('sessionWaitingShort');
@@ -529,6 +536,7 @@ const rowTooltip = s => {
        <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
       </span>
       <span class="dir-row-meta">
+       <span v-if="isSessionOrchestrated(s)" class="dir-orch-badge" :title="t('dirOrchestratedTooltip')">{{ t('dirOrchestratedBadge') }}</span>
        <template v-if="s.remote || hasConnectedNodes"><span v-if="mode !== 'device'" class="node-tag-pill">{{ nodeShortLabel(s) }}</span></template>
        <span v-if="shortDate(s)" class="dir-row-date">{{ shortDate(s) }}</span>
       </span>
@@ -568,6 +576,7 @@ const rowTooltip = s => {
       <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
      </span>
      <span class="dir-row-meta">
+      <span v-if="isSessionOrchestrated(s)" class="dir-orch-badge" :title="t('dirOrchestratedTooltip')">{{ t('dirOrchestratedBadge') }}</span>
       <template v-if="s.remote || hasConnectedNodes"><span v-if="mode !== 'device'" class="node-tag-pill">{{ nodeShortLabel(s) }}</span></template>
       <span v-if="shortDate(s)" class="dir-row-date">{{ shortDate(s) }}</span>
      </span>

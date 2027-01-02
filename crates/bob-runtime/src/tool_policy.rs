@@ -55,10 +55,11 @@ pub fn set(data:&Path,connection:&str,tool:&str,value:bool,all:bool)->Result<Val
 }
 pub fn check_rpc(data:&Path,command:&str,args:&Value)->Result<(),&'static str>{
  if command=="app_native_permission" && args["optionId"].is_null(){return Ok(())}
+ if command=="app_native_terminal_action" && (args["action"]=="release_holder" || args["cancel"].as_bool()==Some(true)){return Ok(())}
  let connection=args["connectionId"].as_str().unwrap_or("local");
  let tool=if command=="app_native_setup"{
   if args["action"]=="check"{return Ok(())} args["harness"].as_str().unwrap_or("")
- }else if matches!(command,"app_dsh_prompt"|"app_dsh_create"|"app_dsh_answer"|"app_native_permission"){
+ }else if matches!(command,"app_dsh_prompt"|"app_dsh_create"|"app_dsh_answer"|"app_native_permission"|"app_native_terminal_action"){
   session_tool(args["sessionId"].as_str().unwrap_or(""))
  }else if matches!(command,"app_claude_prompt"|"app_claude_execute"){ "claude" }
  else{return Ok(())};

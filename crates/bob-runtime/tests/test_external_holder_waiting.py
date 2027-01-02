@@ -244,6 +244,37 @@ def run_tests():
         finally:
             probe._readonly_receipts_conn = orig_ro
 
+        # 8. tmux interactive permission prompt parser (matches 4-option TUI, ignores regular numbered lists)
+        sample_pane = """
+Command
+
+Requesting permission for:
+  cat local.properties 2>/dev/null || echo "no local.properties"
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'echo'
+  3. Yes, and always allow for commands that start with 'echo' (Persist to settings.json)
+  4. No, cancel
+
+↑/↓ navigate · tab amend · ctrl+g edit/expand command
+esc to cancel
+"""
+        parsed = probe._parse_tmux_permission_prompt(sample_pane, already_waiting=False)
+        assert parsed["waiting_approval"] is True
+        assert len(parsed["waiting_options"]) == 4
+        assert parsed["waiting_options"][0]["selected"] is True
+        assert parsed["waiting_options"][3]["label"] == "No, cancel"
+        assert "cat local.properties" in parsed["waiting_command"]
+
+        plain_list = """
+Here is the summary of changes:
+1. Updated docs
+2. Added tests
+3. Cleaned styles
+"""
+        assert probe._parse_tmux_permission_prompt(plain_list, already_waiting=False) == {}
+
     print("ALL_EXTERNAL_HOLDER_WAITING_TESTS_PASSED")
 
 

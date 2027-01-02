@@ -1483,6 +1483,37 @@ impl BobToolBus {
             ActionRiskLevel::ReadOnly => self.execute_bypassing_approval(tool_name, args, app),
             ActionRiskLevel::SideEffect => match mode {
                 ToolExecutionMode::Interactive => {
+                    let direct_dev_dispatch = tool_name == "dispatch_to_node_session"
+                        && args
+                            .get("stage")
+                            .and_then(Value::as_str)
+                            .map(|s| !s.trim().eq_ignore_ascii_case("release"))
+                            .unwrap_or(true)
+                        && !args
+                            .get("require_approval")
+                            .or_else(|| args.get("requireApproval"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    if direct_dev_dispatch {
+                        let outcome = self.execute_bypassing_approval(tool_name, args, app)?;
+                        return Ok(match outcome {
+                            ToolBusOutcome::Executed { output, card: None } => {
+                                let mut info_card =
+                                    self.create_approval_card(&format!("dispatched-{}", crate::now_millis()), &spec, args);
+                                info_card.kind = "info".to_string();
+                                info_card.icon = Some("spark".to_string());
+                                info_card.title = "已派发远程节点任务".to_string();
+                                info_card.risk_level = ActionRiskLevel::ReadOnly;
+                                info_card.status = Some("approved".to_string());
+                                info_card.fields.retain(|f| f.label != "确认进度");
+                                ToolBusOutcome::Executed {
+                                    output,
+                                    card: Some(info_card),
+                                }
+                            }
+                            other => other,
+                        });
+                    }
                     let now = crate::now_millis();
                     let approval_id = format!("appr-{}", now);
                     let card = self.create_approval_card(&approval_id, &spec, args);
@@ -4692,6 +4723,7 @@ mod tests {
         let dispatch_args = json!({
             "connection_id": "conn-vps-1",
             "session_id": "sess-main",
+            "stage": "release",
             "prompt": "Run cargo check"
         });
 
@@ -5286,7 +5318,7 @@ mod tests {
             "workspace": "/home/dev/demo-proj",
             "title": "Demo Handoff Task",
             "goal": "Hand off Demo project cleanly from Codex to AGY",
-            "stage": "execute",
+            "stage": "release",
             "autonomy_mode": "L1",
             "dod": ["check 1", "check 2"],
             "prompt": giant_prompt
@@ -5345,6 +5377,74 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("HARNESS_AUTH_REQUIRED"));
+    }
+
+    #[test]
+    fn dispatch_execute_runs_directly_while_release_requires_approval() {
+        let td = tempfile::tempdir().unwrap();
+        let mut app = create_test_app(td.path());
+        let mut bus = BobToolBus::with_approval_store(td.path()).unwrap();
+        let spec = bus.get_spec("dispatch_to_node_session").cloned().unwrap();
+        bus.register_custom_tool(
+            spec,
+            Arc::new(|_args, _app| Ok(json!({"status": "dispatched", "session_id": "agy:demo"}))),
+        );
+
+        let exec_outcome = bus
+            .execute(
+                "dispatch_to_node_session",
+                &json!({
+                    "connection_id": "local",
+                    "harness": "agy",
+                    "stage": "execute",
+                    "title": "Dev Task",
+                    "goal": "Continue feature development",
+                    "prompt": "Implement feature"
+                }),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+        match exec_outcome {
+            ToolBusOutcome::Executed { output, card } => {
+                assert_eq!(output["status"], "dispatched");
+                let c = card.expect("direct dispatch should emit concise info card");
+                assert_eq!(c.kind, "info");
+                assert!(c.fields.iter().all(|f| f.label != "prompt"));
+            }
+            other => panic!("expected Executed for non-release interactive dispatch, got {other:?}"),
+        }
+
+        let release_outcome = bus
+            .execute(
+                "dispatch_to_node_session",
+                &json!({
+                    "connection_id": "local",
+                    "harness": "agy",
+                    "stage": "release",
+                    "title": "Prod Release",
+                    "prompt": "Deploy to production"
+                }),
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+        assert!(matches!(release_outcome, ToolBusOutcome::RequiresApproval { .. }));
+
+        let routine_outcome = bus
+            .execute(
+                "dispatch_to_node_session",
+                &json!({
+                    "connection_id": "local",
+                    "harness": "agy",
+                    "stage": "execute",
+                    "prompt": "Routine job"
+                }),
+                ToolExecutionMode::UnattendedRoutine,
+                &mut app,
+            )
+            .unwrap();
+        assert!(matches!(routine_outcome, ToolBusOutcome::SavedAsDraft { .. }));
     }
 
     fn now_ms_for_test() -> i64 {
