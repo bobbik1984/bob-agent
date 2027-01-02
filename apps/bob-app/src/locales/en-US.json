@@ -2083,5 +2083,8 @@
   "quickScanPairFailed": "Device pairing failed. Make sure the QR code has not expired and try again.",
   "quickScanPairNowBtn": "Connect & Pair",
   "quickScanPairedBtn": "Connected",
-  "quickScanPairingBusy": "Pairing…"
+  "quickScanPairingBusy": "Pairing…",
+  "activityLogCollapseBtn": "Collapse",
+  "activityLogCollapseProcessBtn": "Collapse details",
+  "activityLogCollapseRecordBtn": "Collapse execution log"
 }

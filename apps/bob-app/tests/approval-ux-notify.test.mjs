@@ -52,6 +52,14 @@ test('NativeActivity.vue keeps execution logs collapsed by default and places co
   const detailsClose = src.indexOf('</details>');
   const standaloneIdx = src.indexOf('native-approval-standalone-card');
   assert.ok(detailsClose !== -1 && standaloneIdx !== -1 && standaloneIdx > detailsClose);
+  assert.ok(src.includes('max-height:min(46dvh,360px)'), 'NativeActivity scroll container must cap height so long logs never blow out chat flow');
+  assert.ok(src.includes('native-activity-footer-btn'), 'NativeActivity must render a bottom collapse bar');
+  assert.ok(src.includes('is-clamped'), 'NativeActivity must clamp long multi-line commands to 2 lines with tap-to-expand');
+  assert.ok(src.includes('collapseRecord'), 'NativeActivity must provide bottom collapse handler with viewport restore');
+
+  const msgSrc = fs.readFileSync(path.join(appRoot, 'src', 'components', 'MessageContent.vue'), 'utf8');
+  assert.ok(msgSrc.includes('thinking-process-footer-btn'), 'MessageContent collapsible process boxes must render a bottom collapse bar');
+  assert.ok(msgSrc.includes('collapseDetailsFromFooter'), 'MessageContent must collapse details cleanly from bottom footer');
 });
 
 test('Zero hardcoded colors, zero emojis, and locale key parity across touched UI files', () => {

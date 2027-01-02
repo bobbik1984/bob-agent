@@ -441,6 +441,47 @@ export default defineComponent({
       });
     }
 
+    function collapseDetailsFromFooter(event) {
+      const details = event?.currentTarget?.closest?.('details');
+      if (!details) return;
+      details.open = false;
+      const rect = details.getBoundingClientRect?.();
+      if (rect && rect.top < 0) {
+        details.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+
+    function renderCollapseFooter(labelKey = 'activityLogCollapseProcessBtn') {
+      return h('div', { class: 'thinking-process-footer' }, [
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'thinking-process-footer-btn',
+            onClick: collapseDetailsFromFooter,
+          },
+          [
+            h(
+              'svg',
+              {
+                viewBox: '0 0 24 24',
+                width: '13',
+                height: '13',
+                fill: 'none',
+                stroke: 'currentColor',
+                'stroke-width': '2',
+                'stroke-linecap': 'round',
+                'stroke-linejoin': 'round',
+                'aria-hidden': 'true',
+              },
+              [h('path', { d: 'm18 15-6-6-6 6' })],
+            ),
+            h('span', t(labelKey)),
+          ],
+        ),
+      ]);
+    }
+
     function renderAuditBox(lines, keyIdx) {
       return h('details', { key: `audit-${keyIdx}`, class: 'thinking-process-box audit-checklist-box' }, [
         h('summary', { class: 'thinking-process-summary' }, [
@@ -449,12 +490,14 @@ export default defineComponent({
           h('path', { d: 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11' }),
         ]),
           h('span', { class: 'thinking-process-title' }, t('auditLogSummary', { count: lines.length })),
+          h('span', { class: 'thinking-process-collapse-cue' }, t('activityLogCollapseBtn')),
         ]),
         h(
           'pre',
           { class: 'audit-checklist-pre', tabindex: 0, 'aria-label': t('auditLogSummary', { count: lines.length }) },
           [h('code', lines.join('\n'))],
         ),
+        renderCollapseFooter(),
       ]);
     }
 
@@ -489,8 +532,10 @@ export default defineComponent({
         h('summary', { class: 'thinking-process-summary' }, [
           h('span', { class: 'thinking-process-icon', 'aria-hidden': 'true' }, '⚙'),
           h('span', { class: 'thinking-process-title' }, label),
+          h('span', { class: 'thinking-process-collapse-cue' }, t('activityLogCollapseBtn')),
         ]),
         h('div', { class: 'thinking-process-timeline' }, items),
+        renderCollapseFooter(),
       ]);
     }
 
@@ -501,6 +546,7 @@ export default defineComponent({
         h('summary', { class: 'thinking-process-summary' }, [
           h('span', { class: 'thinking-process-icon', 'aria-hidden': 'true' }, '⚙'),
           h('span', { class: 'thinking-process-title' }, label),
+          h('span', { class: 'thinking-process-collapse-cue' }, t('activityLogCollapseBtn')),
         ]),
         h(
           'ul',
@@ -509,6 +555,7 @@ export default defineComponent({
             h('li', { key: idx, class: 'thinking-process-item' }, inlineMarkdown(st).map(renderNode)),
           ),
         ),
+        renderCollapseFooter(),
       ]);
     }
 

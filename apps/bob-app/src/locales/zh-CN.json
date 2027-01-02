@@ -2083,5 +2083,8 @@
   "quickScanPairFailed": "设备配对连接失败，请确认二维码未过期后重试。",
   "quickScanPairNowBtn": "立即配对连接",
   "quickScanPairedBtn": "已配对连接",
-  "quickScanPairingBusy": "正在配对…"
+  "quickScanPairingBusy": "正在配对…",
+  "activityLogCollapseBtn": "收起",
+  "activityLogCollapseProcessBtn": "收起过程",
+  "activityLogCollapseRecordBtn": "收起执行记录"
 }
