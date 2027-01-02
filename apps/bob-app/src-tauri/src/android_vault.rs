@@ -207,6 +207,26 @@ pub(crate) async fn authenticate_device_owner<R: Runtime>(
 }
 
 #[derive(Serialize)]
+struct OpenExternalUrlRequest<'a> {
+    url: &'a str,
+}
+
+pub(crate) async fn open_external_url<R: Runtime>(
+    app: &AppHandle<R>,
+    url: &str,
+) -> Result<(), &'static str> {
+    let handle = app.state::<AndroidVault<R>>().0.clone();
+    handle
+        .run_mobile_plugin_async::<serde_json::Value>(
+            "openExternalUrl",
+            OpenExternalUrlRequest { url },
+        )
+        .await
+        .map(|_| ())
+        .map_err(|_| "EXTERNAL_BROWSER_OPEN_FAILED")
+}
+
+#[derive(Serialize)]
 struct SystemBarAppearanceRequest {
     light: bool,
 }

@@ -1477,6 +1477,7 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
             runtime_commands::app_feature_report_error,
             runtime_commands::app_model_presets_list,
             runtime_commands::app_routines_list,
+            app_open_external_url,
             runtime_commands::app_routine_save,
             runtime_commands::app_routine_trial,
             runtime_commands::app_routine_toggle,
@@ -1539,6 +1540,71 @@ fn app_system_bar_appearance<R: tauri::Runtime>(app: tauri::AppHandle<R>, light:
     #[cfg(not(target_os = "android"))]
     let _ = (&app, light);
     Ok(())
+}
+
+pub(crate) fn validate_external_http_url(raw: &str) -> Result<String, &'static str> {
+    let clean = raw.trim();
+    if clean.is_empty() || clean.len() > 4096 {
+        return Err("EXTERNAL_URL_INVALID");
+    }
+    if clean.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`')) {
+        return Err("EXTERNAL_URL_INVALID");
+    }
+    let lower = clean.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("EXTERNAL_URL_SCHEME_FORBIDDEN");
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.contains('@') {
+        return Err("EXTERNAL_URL_INVALID");
+    }
+    Ok(clean.to_string())
+}
+
+#[tauri::command]
+async fn app_open_external_url<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    url: String,
+) -> Result<(), String> {
+    let clean = validate_external_http_url(&url).map_err(str::to_owned)?;
+    #[cfg(target_os = "android")]
+    {
+        android_vault::open_external_url(&app, &clean)
+            .await
+            .map_err(str::to_owned)?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = &app;
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", &clean])
+            .spawn()
+            .map_err(|_| "EXTERNAL_BROWSER_OPEN_FAILED".to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = &app;
+        std::process::Command::new("open")
+            .arg(&clean)
+            .spawn()
+            .map_err(|_| "EXTERNAL_BROWSER_OPEN_FAILED".to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        let _ = &app;
+        std::process::Command::new("xdg-open")
+            .arg(&clean)
+            .spawn()
+            .map_err(|_| "EXTERNAL_BROWSER_OPEN_FAILED".to_string())?;
+        return Ok(());
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

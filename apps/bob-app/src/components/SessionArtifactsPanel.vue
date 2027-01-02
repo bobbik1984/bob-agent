@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getBobNodeSessionToken, isBobNodeRuntime } from '../http-bridge.mjs';
+import { openExternalUrl } from '../external-links.mjs';
 
 const props = defineProps({
   artifacts: { type: Array, default: () => [] },
@@ -80,7 +81,7 @@ function formatTime(ts) {
 function onOpenArtifact(item) {
   if (item.kind === 'gdrive') {
     const urls = gdriveUrls(item.fileId);
-    window.open(urls?.stream || item.url, '_blank', 'noopener,noreferrer');
+    void openExternalUrl(urls?.stream || item.url);
     return;
   }
   emit('preview-file', { path: item.path, messageSequence: item.messageSequence });

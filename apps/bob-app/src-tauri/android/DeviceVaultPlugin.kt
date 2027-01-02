@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
+import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.system.Os
 import android.system.OsConstants
+import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -58,6 +60,16 @@ class HttpsRequestArgs {
 }
 
 @InvokeArg
+class SystemBarAppearanceArgs {
+    var light: Boolean = false
+}
+
+@InvokeArg
+class OpenExternalUrlArgs {
+    var url: String = ""
+}
+
+@InvokeArg
 class DeviceAuthArgs {
     var title: String = "Bob"
     var subtitle: String = ""
@@ -68,6 +80,38 @@ class DeviceAuthArgs {
  */
 @TauriPlugin
 class DeviceVaultPlugin(private val host: Activity) : Plugin(host) {
+    override fun load(webView: WebView) {
+        super.load(webView)
+        host.runOnUiThread {
+            try {
+                webView.setDownloadListener { url, _, _, _, _ ->
+                    val clean = url?.trim().orEmpty()
+                    if (clean.isNotEmpty()) {
+                        launchExternalBrowser(clean)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun launchExternalBrowser(rawUrl: String): Boolean {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty() || clean.length > 4096) return false
+        val uri = try { Uri.parse(clean) } catch (_: Exception) { return false }
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            host.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
     companion object {
         private const val LIMIT = 65536
         private const val OVERHEAD = 4 + 12 + 16
@@ -423,9 +467,22 @@ class DeviceVaultPlugin(private val host: Activity) : Plugin(host) {
         })
     }
 
-    @InvokeArg
-    class SystemBarAppearanceArgs {
-        var light: Boolean = false
+    @Command
+    fun openExternalUrl(invoke: Invoke) {
+        val raw = invoke.parseArgs(OpenExternalUrlArgs::class.java).url.trim()
+        val uri = try { Uri.parse(raw) } catch (_: Exception) { null }
+        val scheme = uri?.scheme?.lowercase()
+        if (uri == null || (scheme != "http" && scheme != "https") || raw.length > 4096) {
+            invoke.reject("EXTERNAL_URL_INVALID")
+            return
+        }
+        host.runOnUiThread {
+            if (launchExternalBrowser(raw)) {
+                invoke.resolve(JSObject().apply { put("opened", true) })
+            } else {
+                invoke.reject("EXTERNAL_BROWSER_UNAVAILABLE")
+            }
+        }
     }
 
     @Command
