@@ -1,5 +1,6 @@
 <script setup>
-import { inject, onUnmounted, ref, watch } from 'vue';
+import { inject, nextTick, onUnmounted, ref, watch } from 'vue';
+import QRCode from 'qrcode';
 import JarvisOrb from './JarvisOrb.vue';
 import QrScanModal from './QrScanModal.vue';
 
@@ -32,10 +33,13 @@ const {
   quickNoteScanModalOpen,
   quickNoteScanResult,
   quickNoteScanSaving,
+  quickNoteScanPairing,
   triggerQuickScan,
   applyQuickScanCode,
   saveQuickScanAsTicket,
   openQuickScanUrl,
+  connectQuickScanPairing,
+  sendQuickScanToBob,
   insertQuickScanToDraft,
   copyQuickScanResult,
   clearQuickScanResult,
@@ -56,6 +60,24 @@ const {
 } = inject('bobAppShell');
 
 const quickNoteCardRef = ref(null);
+const scanBpQrCanvasRef = ref(null);
+
+watch(
+  () => [quickNoteScanResult?.value?.kind, quickNoteScanResult?.value?.raw, scanBpQrCanvasRef.value],
+  async ([kind, raw, canvasEl]) => {
+    if (kind !== 'boarding_pass' || !raw || !canvasEl) return;
+    await nextTick();
+    if (!scanBpQrCanvasRef.value) return;
+    try {
+      await QRCode.toCanvas(scanBpQrCanvasRef.value, raw, {
+        width: 176,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+      });
+    } catch {}
+  },
+  { immediate: true },
+);
 
 watch(
   () => Boolean(
@@ -280,20 +302,25 @@ async function handleQuickTodoAction() {
             </button>
           </div>
 
-          <div v-if="quickNoteScanResult.kind === 'boarding_pass' && quickNoteScanResult.bcbp" class="pocket-scan-bp-summary">
-            <strong>
-              {{ [quickNoteScanResult.bcbp.flightCode, `${quickNoteScanResult.bcbp.origin} → ${quickNoteScanResult.bcbp.destination}`].filter(Boolean).join(' · ') }}
-            </strong>
-            <small>
-              {{
-                [
-                  quickNoteScanResult.bcbp.dateStr,
-                  quickNoteScanResult.bcbp.seat ? `${t('ticketSeatLabel')} ${quickNoteScanResult.bcbp.seat}` : '',
-                  quickNoteScanResult.bcbp.passengerName,
-                  quickNoteScanResult.bcbp.pnr,
-                ].filter(Boolean).join(' · ')
-              }}
-            </small>
+          <div v-if="quickNoteScanResult.kind === 'boarding_pass' && quickNoteScanResult.bcbp" class="pocket-scan-bp-row">
+            <div class="pocket-scan-bp-summary">
+              <strong>
+                {{ [quickNoteScanResult.bcbp.flightCode, `${quickNoteScanResult.bcbp.origin} → ${quickNoteScanResult.bcbp.destination}`].filter(Boolean).join(' · ') }}
+              </strong>
+              <small>
+                {{
+                  [
+                    quickNoteScanResult.bcbp.dateStr,
+                    quickNoteScanResult.bcbp.seat ? `${t('ticketSeatLabel')} ${quickNoteScanResult.bcbp.seat}` : '',
+                    quickNoteScanResult.bcbp.passengerName,
+                    quickNoteScanResult.bcbp.pnr,
+                  ].filter(Boolean).join(' · ')
+                }}
+              </small>
+            </div>
+            <div class="pocket-scan-bp-qr">
+              <canvas ref="scanBpQrCanvasRef" class="pocket-scan-bp-qr-canvas" />
+            </div>
           </div>
           <p v-else class="pocket-scan-raw">{{ quickNoteScanResult.raw }}</p>
 
@@ -308,6 +335,15 @@ async function handleQuickTodoAction() {
               {{ t(quickNoteScanResult.savedTicket ? 'quickScanSavedToWallet' : 'quickScanSaveToWallet') }}
             </button>
             <button
+              v-if="quickNoteScanResult.kind === 'pairing'"
+              type="button"
+              class="btn primary tiny"
+              :disabled="quickNoteScanPairing || quickNoteScanResult.paired"
+              @click="connectQuickScanPairing"
+            >
+              {{ t(quickNoteScanResult.paired ? 'quickScanPairedBtn' : quickNoteScanPairing ? 'quickScanPairingBusy' : 'quickScanPairNowBtn') }}
+            </button>
+            <button
               v-if="quickNoteScanResult.kind === 'url'"
               type="button"
               class="btn primary tiny"
@@ -315,7 +351,28 @@ async function handleQuickTodoAction() {
             >
               {{ t('quickScanOpenUrl') }}
             </button>
-            <button type="button" class="mini-ghost-btn" @click="insertQuickScanToDraft">
+            <button
+              v-if="quickNoteScanResult.kind === 'url'"
+              type="button"
+              class="mini-ghost-btn"
+              @click="sendQuickScanToBob"
+            >
+              {{ t('quickScanAskBobUrlBtn') }}
+            </button>
+            <button
+              v-if="quickNoteScanResult.kind === 'text'"
+              type="button"
+              class="btn primary tiny"
+              @click="sendQuickScanToBob"
+            >
+              {{ t('quickScanAskBobTicketBtn') }}
+            </button>
+            <button
+              v-if="quickNoteScanResult.kind !== 'pairing'"
+              type="button"
+              class="mini-ghost-btn"
+              @click="insertQuickScanToDraft"
+            >
               {{ t('quickScanInsertDraft') }}
             </button>
             <button type="button" class="mini-ghost-btn" @click="copyQuickScanResult">

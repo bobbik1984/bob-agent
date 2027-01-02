@@ -1629,15 +1629,31 @@ function persist(){if(restoring || !selected.value)return false;try{localStorage
 watch(draft,persist,{flush:'sync'});
 const isListening=ref(false);
 let speechRec=null;
-function toggleVoiceInput(){
+async function toggleVoiceInput(){
  if(isListening.value){stopVoiceInput();return;}
+ const lang=globalThis.navigator?.language||'zh-CN';
+ if(typeof kernelBridge?.recognizeSpeech==='function'){
+  isListening.value=true;
+  let fallback=false;
+  try{
+   const res=await kernelBridge.recognizeSpeech(lang,t('voiceInputListening'));
+   const spoken=String(res?.text||'').trim();
+   if(spoken){draft.value=draft.value?`${draft.value} ${spoken}`:spoken;persist();}
+   return;
+  }catch(err){
+   const msg=String(err?.message||err||'');
+   if(msg.includes('SPEECH_CANCELLED')||msg.includes('SPEECH_BUSY'))return;
+   fallback=true;
+  }finally{isListening.value=false;}
+  if(!fallback)return;
+ }
  const SR=globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition;
  if(!SR){notice.value=t('voiceInputUnsupported');return;}
  try{
   const rec=new SR();
   rec.continuous=false;
   rec.interimResults=false;
-  rec.lang=globalThis.navigator?.language||'zh-CN';
+  rec.lang=lang;
   rec.onstart=()=>{isListening.value=true;};
   rec.onresult=e=>{
    const text=Array.from(e.results).map(r=>r[0]?.transcript||'').join('');

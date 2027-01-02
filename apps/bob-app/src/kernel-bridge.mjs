@@ -66,6 +66,8 @@ export function createKernelBridge(invoke, isAvailable) {
     scanPairingCode: () => call('app_scan_pairing_code'),
     scanCode: () => call('app_scan_code'),
     takePhoto: () => call('app_take_photo'),
+    recognizeSpeech: (lang = '', prompt = '') =>
+      call('app_recognize_speech', { lang: lang ?? '', prompt: prompt ?? '' }),
     nodeDiscover: address => call('app_node_discover', { address }),
     nodeConnect: payload => call('app_node_connect', payload),
     securityLockStatus: () => call('app_security_lock_status'),

@@ -5472,95 +5472,146 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
             let now = now_millis();
             let media_id = args["mediaId"].as_str().unwrap_or("").to_owned();
             let model_ref = args["modelRef"].as_str().unwrap_or("");
-            let prepared = (|| {
-                let image = guard
-                    .app
-                    .capture_media(&media_id)
-                    .map_err(|_| "CAPTURE_IMAGE_MISSING")?;
-                guard.runtime.prepare_ticket_vision(&image, model_ref, now)
-            })();
+            let image_res = guard
+                .app
+                .capture_media(&media_id)
+                .map_err(|_| "CAPTURE_IMAGE_MISSING");
+            let decoded_barcode = image_res
+                .as_ref()
+                .ok()
+                .and_then(|img| bob_runtime::barcode::decode_barcode_from_base64(&img.base64).ok());
+            let prepared = image_res
+                .as_ref()
+                .map_err(|e| *e)
+                .and_then(|image| guard.runtime.prepare_ticket_vision(image, model_ref, now));
             drop(guard);
-            let result = prepared.and_then(|(target, spec)| {
-                let vision_res = bob_runtime::vision::execute(target, spec)?;
-                let raw_text = vision_res["text"].as_str().unwrap_or("");
-                let mut guard = state.lock().map_err(|_| "NODE_LOCK_POISONED")?;
-                let proposal = bob_runtime::assistant::parse_proposal(raw_text, &[], false).unwrap_or_else(|_| bob_runtime::assistant::Proposal {
-                    kind: "create_ticket".into(),
-                    text: raw_text.trim().to_owned(),
-                    connection_id: None,
-                    session_id: None,
-                    title: Some("票据记录".into()),
-                    start_time: None,
-                    end_time: None,
-                    notes: None,
-                    schedule_id: None,
-                    ticket: None,
-                    project_groups: None,
-                });
-                let title = proposal
-                    .title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("票据记录")
-                    .to_owned();
-                let ticket_prop = proposal.ticket.clone().unwrap_or_else(|| {
-                    bob_runtime::assistant::TicketProposal {
-                        category: "general".into(),
-                        origin: None,
-                        destination: None,
-                        venue: None,
-                        number: None,
-                        start_time: proposal.start_time.clone(),
-                        end_time: proposal.end_time.clone(),
-                        seat: None,
-                        coach: None,
-                        gate: None,
-                        passenger: None,
-                        pickup_code: None,
-                        booking_id: None,
-                    }
-                });
-                let ticket_id = args
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        format!(
-                            "ticket-{}",
-                            &bob_kernel::outbox::digest(format!("{media_id}:{now}").as_bytes())[..12]
-                        )
+            let result = match prepared.and_then(|(target, spec)| bob_runtime::vision::execute(target, spec)) {
+                Ok(vision_res) => (|| -> Result<Value, &'static str> {
+                    let raw_text = vision_res["text"].as_str().unwrap_or("");
+                    let mut guard = state.lock().map_err(|_| "NODE_LOCK_POISONED")?;
+                    let proposal = bob_runtime::assistant::parse_proposal(raw_text, &[], false).unwrap_or_else(|_| bob_runtime::assistant::Proposal {
+                        kind: "create_ticket".into(),
+                        text: raw_text.trim().to_owned(),
+                        connection_id: None,
+                        session_id: None,
+                        title: Some("票据记录".into()),
+                        start_time: None,
+                        end_time: None,
+                        notes: None,
+                        schedule_id: None,
+                        ticket: None,
+                        project_groups: None,
                     });
-                let (note, schedule) = bob_runtime::assistant::save_ticket_proposal(
-                    &mut guard.app,
-                    &ticket_id,
-                    &title,
-                    &ticket_prop,
-                    proposal.start_time.as_deref(),
-                    proposal.end_time.as_deref(),
-                    Some(&media_id),
-                    now,
-                )?;
-                let receipt = if schedule.is_some() {
-                    format!("[已存入票夹并同步至日历：{title}]")
-                } else {
-                    format!("[已存入票夹：{title}]")
-                };
-                let reply_text = if proposal.text.trim().is_empty() {
-                    receipt.clone()
-                } else {
-                    format!("{}\n\n{receipt}", proposal.text.trim())
-                };
-                Ok(json!({
-                    "ticket": note,
-                    "schedule": schedule,
-                    "receipt": receipt,
-                    "text": reply_text,
-                    "requestedModel": vision_res["requestedModel"],
-                    "reportedModel": vision_res["reportedModel"],
-                }))
-            });
+                    let mut title = proposal
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("票据记录")
+                        .to_owned();
+                    let mut ticket_prop = proposal.ticket.clone().unwrap_or_else(|| {
+                        bob_runtime::assistant::TicketProposal {
+                            category: "general".into(),
+                            start_time: proposal.start_time.clone(),
+                            end_time: proposal.end_time.clone(),
+                            ..Default::default()
+                        }
+                    });
+                    if let Some(ref decoded) = decoded_barcode {
+                        bob_runtime::assistant::apply_decoded_barcode_fallback(&mut ticket_prop, decoded, now);
+                        if title == "票据记录" {
+                            let (fallback_title, _) = bob_runtime::assistant::ticket_proposal_from_barcode(decoded, now);
+                            if fallback_title != "票据记录" {
+                                title = fallback_title;
+                            }
+                        }
+                    }
+                    let ticket_id = args
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            format!(
+                                "ticket-{}",
+                                &bob_kernel::outbox::digest(format!("{media_id}:{now}").as_bytes())[..12]
+                            )
+                        });
+                    let (note, schedule) = bob_runtime::assistant::save_ticket_proposal(
+                        &mut guard.app,
+                        &ticket_id,
+                        &title,
+                        &ticket_prop,
+                        proposal.start_time.as_deref(),
+                        proposal.end_time.as_deref(),
+                        Some(&media_id),
+                        now,
+                    )?;
+                    let receipt = if schedule.is_some() {
+                        format!("[已存入票夹并同步至日历：{title}]")
+                    } else {
+                        format!("[已存入票夹：{title}]")
+                    };
+                    let reply_text = if proposal.text.trim().is_empty() {
+                        receipt.clone()
+                    } else {
+                        format!("{}\n\n{receipt}", proposal.text.trim())
+                    };
+                    Ok(json!({
+                        "ticket": note,
+                        "schedule": schedule,
+                        "receipt": receipt,
+                        "text": reply_text,
+                        "requestedModel": vision_res["requestedModel"],
+                        "reportedModel": vision_res["reportedModel"],
+                    }))
+                })(),
+                Err(vision_err) => {
+                    if let Some(ref decoded) = decoded_barcode {
+                        (|| -> Result<Value, &'static str> {
+                            let mut guard = state.lock().map_err(|_| "NODE_LOCK_POISONED")?;
+                            let (title, ticket_prop) =
+                                bob_runtime::assistant::ticket_proposal_from_barcode(decoded, now);
+                            let ticket_id = args
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| {
+                                    format!(
+                                        "ticket-{}",
+                                        &bob_kernel::outbox::digest(format!("{media_id}:{now}").as_bytes())[..12]
+                                    )
+                                });
+                            let (note, schedule) = bob_runtime::assistant::save_ticket_proposal(
+                                &mut guard.app,
+                                &ticket_id,
+                                &title,
+                                &ticket_prop,
+                                ticket_prop.start_time.as_deref(),
+                                ticket_prop.end_time.as_deref(),
+                                Some(&media_id),
+                                now,
+                            )?;
+                            let receipt = if schedule.is_some() {
+                                format!("[已通过离线二维码存入票夹并同步至日历：{title}]")
+                            } else {
+                                format!("[已通过离线二维码存入票夹：{title}]")
+                            };
+                            Ok(json!({
+                                "ticket": note,
+                                "schedule": schedule,
+                                "receipt": receipt,
+                                "text": receipt,
+                                "requestedModel": "offline-barcode",
+                                "reportedModel": "rxing",
+                            }))
+                        })()
+                    } else {
+                        Err(vision_err)
+                    }
+                }
+            };
             let (status, value) = match result {
                 Ok(result) => (200, json!({"ok": true, "result": result})),
                 Err(e) => (400, json!({"ok": false, "error": e})),

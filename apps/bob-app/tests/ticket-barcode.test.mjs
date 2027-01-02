@@ -101,9 +101,10 @@ test('normalizeCapturedPhotoPayload accepts valid camera JPEG/PNG/WebP payloads 
   assert.equal(normalizeCapturedPhotoPayload(null), null);
 });
 
-test('home-mode keeps app_scan_code, app_take_photo, and app_open_external_url local on device', () => {
+test('home-mode keeps app_scan_code, app_take_photo, app_recognize_speech, and app_open_external_url local on device', () => {
   assert.equal(shouldRouteCommandToRemoteHome('app_scan_code'), false);
   assert.equal(shouldRouteCommandToRemoteHome('app_take_photo'), false);
+  assert.equal(shouldRouteCommandToRemoteHome('app_recognize_speech'), false);
   assert.equal(shouldRouteCommandToRemoteHome('app_open_external_url'), false);
   assert.equal(shouldRouteCommandToRemoteHome('app_scan_pairing_code'), false);
   assert.equal(shouldRouteCommandToRemoteHome('app_ticket_upsert'), true);
@@ -228,5 +229,65 @@ test('TicketWalletPanel & QuickNoteOverlay expose honest Scan, Camera, and Galle
   assert.ok(qnSrc.includes('triggerQuickCamera'), 'QuickNoteOverlay must wire real Camera trigger');
   assert.ok(qnSrc.includes('mode="general"'), 'QuickNoteOverlay must open QrScanModal in general mode');
   assert.ok(qnSrc.includes('quickScanNoImageStored'), 'QuickNoteOverlay scan result must confirm no photo saved');
+  assert.ok(qnSrc.includes('connectQuickScanPairing'), 'QuickNoteOverlay must offer direct pairing on scanned pairing QR');
+  assert.ok(qnSrc.includes('sendQuickScanToBob'), 'QuickNoteOverlay must offer one-tap handoff to Bob for URLs and generic ticket codes');
+});
+
+test('useQuickNote smart scan routes pairing QR directly, hands off URL/text to Bob, and uses native Android speech', async () => {
+  const connected = [];
+  const sent = [];
+  let openedAssistant = 0;
+
+  const qn = useQuickNote({
+    t: (k, vars) => (vars ? `${k}:${JSON.stringify(vars)}` : k),
+    available: true,
+    kernelBridge: {
+      nodeConnect: async args => {
+        connected.push(args);
+        return { ok: true };
+      },
+      recognizeSpeech: async () => ({ status: 'ok', text: '明天上午九点开会' }),
+    },
+    openAssistant: async () => {
+      openedAssistant += 1;
+    },
+    send: async opts => {
+      sent.push(opts);
+      return true;
+    },
+    clientState: {},
+    saveClientState() {},
+    loadPersonalOps: async () => {},
+    reload: async () => {},
+  });
+
+  // 1. Pairing QR -> direct nodeConnect
+  qn.applyQuickScanCode('bob://pair?u=https%3A%2F%2Fexample.org&i=id1&c=code1');
+  assert.equal(qn.quickNoteScanResult.value?.kind, 'pairing');
+  await qn.connectQuickScanPairing();
+  assert.equal(connected.length, 1);
+  assert.equal(connected[0].qrCode, 'bob://pair?u=https%3A%2F%2Fexample.org&i=id1&c=code1');
+  assert.equal(qn.quickNoteScanResult.value?.paired, true);
+
+  // 2. URL -> hand off to Bob without losing draft
+  qn.quickNoteOpen.value = true;
+  qn.applyQuickScanCode('https://example.org/article/42');
+  await qn.sendQuickScanToBob();
+  assert.equal(openedAssistant, 1);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].directText.includes('https://example.org/article/42'));
+  assert.equal(qn.quickNoteOpen.value, false);
+
+  // 3. Generic ticket code -> hand off to Bob
+  qn.applyQuickScanCode('TICKET-XY9988');
+  await qn.sendQuickScanToBob();
+  assert.equal(openedAssistant, 2);
+  assert.equal(sent.length, 2);
+  assert.ok(sent[1].directText.includes('TICKET-XY9988'));
+
+  // 4. Native Android speech appends directly to quickNoteText
+  qn.toggleQuickNoteVoice();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(qn.quickNoteText.value, '明天上午九点开会');
 });
 

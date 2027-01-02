@@ -2075,5 +2075,13 @@
   "ticketScanQrBtn": "Scan Ticket QR",
   "ticketScanQrDesc": "Scan boarding pass or gate QR directly — instant, no photo saved",
   "ticketScanSavedBanner": "Added scanned pass: {title} (no photo saved)",
-  "ticketScanWebHint": "Point the camera at a boarding pass QR/Aztec/PDF417 or ticket barcode — no photo saved."
+  "ticketScanWebHint": "Point the camera at a boarding pass QR/Aztec/PDF417 or ticket barcode — no photo saved.",
+  "quickScanAskBobTicketBtn": "Send to Bob",
+  "quickScanAskBobTicketPrompt": "I just scanned a ticket/pass code:\n{code}\nPlease parse it and save it to my Ticket Wallet.",
+  "quickScanAskBobUrlBtn": "Summarize with Bob",
+  "quickScanAskBobUrlPrompt": "I just scanned a web link:\n{url}\nPlease summarize the key points and save a note.",
+  "quickScanPairFailed": "Device pairing failed. Make sure the QR code has not expired and try again.",
+  "quickScanPairNowBtn": "Connect & Pair",
+  "quickScanPairedBtn": "Connected",
+  "quickScanPairingBusy": "Pairing…"
 }

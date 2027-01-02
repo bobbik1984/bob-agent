@@ -2075,5 +2075,13 @@
   "ticketScanQrBtn": "扫码添加票据",
   "ticketScanQrDesc": "直接扫登机牌二维码或核验码，不存照片、秒速入夹",
   "ticketScanSavedBanner": "已扫码添加票据：{title}（未保存图片）",
-  "ticketScanWebHint": "对准登机牌二维码、Aztec/PDF417 码或取票码扫描，不保存图片；支持截图识别。"
+  "ticketScanWebHint": "对准登机牌二维码、Aztec/PDF417 码或取票码扫描，不保存图片；支持截图识别。",
+  "quickScanAskBobTicketBtn": "交给 Bob 入票夹",
+  "quickScanAskBobTicketPrompt": "我刚刚扫描了一个票据/核验码：\n{code}\n请帮我解析并放入票夹。",
+  "quickScanAskBobUrlBtn": "交给 Bob 整理",
+  "quickScanAskBobUrlPrompt": "我刚刚扫描了一个网页链接：\n{url}\n请帮我提取主要信息并整理保存。",
+  "quickScanPairFailed": "设备配对连接失败，请确认二维码未过期后重试。",
+  "quickScanPairNowBtn": "立即配对连接",
+  "quickScanPairedBtn": "已配对连接",
+  "quickScanPairingBusy": "正在配对…"
 }

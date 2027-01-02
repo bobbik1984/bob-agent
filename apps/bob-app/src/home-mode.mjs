@@ -14,6 +14,7 @@ const LOCAL_ONLY_EXACT = new Set([
   'app_scan_pairing_code',
   'app_scan_code',
   'app_take_photo',
+  'app_recognize_speech',
   'app_remote_home_rpc',
   'app_local_archive_export',
   'app_remote_home_import_archive',

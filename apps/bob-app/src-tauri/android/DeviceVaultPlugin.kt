@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
 import android.provider.MediaStore
+import android.speech.RecognizerIntent
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.system.Os
@@ -88,6 +89,12 @@ class DeviceAuthArgs {
     var subtitle: String = ""
 }
 
+@InvokeArg
+class SpeechRecognizeArgs {
+    var lang: String = ""
+    var prompt: String = ""
+}
+
 /** Dedicated FileProvider subclass so our camera capture authority never collides with Tauri's default FileProvider. */
 class BobCameraFileProvider : FileProvider()
 
@@ -103,6 +110,7 @@ class DeviceVaultPlugin(private val host: Activity) : Plugin(host) {
     @Volatile
     private var pendingPhotoFile: File? = null
     private val cameraBusy = AtomicBoolean(false)
+    private val speechBusy = AtomicBoolean(false)
     override fun load(webView: WebView) {
         super.load(webView)
         host.runOnUiThread {
@@ -616,6 +624,54 @@ class DeviceVaultPlugin(private val host: Activity) : Plugin(host) {
                 cameraBusy.set(false)
             }
         }.start()
+    }
+
+    @Command
+    fun recognizeSpeech(invoke: Invoke) {
+        if (!speechBusy.compareAndSet(false, true)) {
+            invoke.resolve(JSObject().apply { put("status", "busy") })
+            return
+        }
+        val args = try {
+            invoke.parseArgs(SpeechRecognizeArgs::class.java)
+        } catch (_: Exception) {
+            SpeechRecognizeArgs()
+        }
+        try {
+            val lang = args.lang.trim().ifEmpty { java.util.Locale.getDefault().toLanguageTag() }
+            val prompt = args.prompt.trim()
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                if (prompt.isNotEmpty()) {
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+                }
+            }
+            startActivityForResult(invoke, intent, "speechRecognizeResult")
+        } catch (_: Exception) {
+            speechBusy.set(false)
+            invoke.resolve(JSObject().apply { put("status", "unavailable") })
+        }
+    }
+
+    @ActivityCallback
+    fun speechRecognizeResult(invoke: Invoke, result: ActivityResult) {
+        speechBusy.set(false)
+        if (result.resultCode != Activity.RESULT_OK) {
+            invoke.resolve(JSObject().apply { put("status", "cancelled") })
+            return
+        }
+        val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+        val text = matches?.firstOrNull()?.trim().orEmpty()
+        if (text.isEmpty()) {
+            invoke.resolve(JSObject().apply { put("status", "cancelled") })
+            return
+        }
+        invoke.resolve(JSObject().apply {
+            put("status", "ok")
+            put("text", text)
+        })
     }
 
     @Command

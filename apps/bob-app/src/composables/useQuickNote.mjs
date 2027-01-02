@@ -43,6 +43,7 @@ const quickNoteScanning = ref(false);
 const quickNoteScanModalOpen = ref(false);
 const quickNoteScanResult = ref(null);
 const quickNoteScanSaving = ref(false);
+const quickNoteScanPairing = ref(false);
 const quickNoteFileRef = ref(null);
 const quickNoteCameraRef = ref(null);
 let quickNoteImageGeneration = 0;
@@ -88,12 +89,34 @@ function stopQuickNoteVoice() {
   quickNoteVoiceListening.value = false;
 }
 
-function startQuickNoteVoice({ silentIfUnsupported = false } = {}) {
+async function startQuickNoteVoice({ silentIfUnsupported = false } = {}) {
   if (quickNoteVoiceListening.value) {
     stopQuickNoteVoice();
     return;
   }
   quickNoteVoiceNotice.value = '';
+  const lang = ctx.locale?.value || (typeof document !== 'undefined' ? document.documentElement.lang : '') || 'zh-CN';
+  if (typeof kernelBridge?.recognizeSpeech === 'function') {
+    quickNoteVoiceListening.value = true;
+    let fallbackToWebSpeech = false;
+    try {
+      const res = await kernelBridge.recognizeSpeech(lang, t('voiceInputListening'));
+      const spoken = String(res?.text || '').trim();
+      if (spoken) {
+        quickNoteText.value = quickNoteText.value.trim()
+          ? `${quickNoteText.value.trim()} ${spoken}`
+          : spoken;
+      }
+      return;
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('SPEECH_CANCELLED') || msg.includes('SPEECH_BUSY')) return;
+      fallbackToWebSpeech = true;
+    } finally {
+      quickNoteVoiceListening.value = false;
+    }
+    if (!fallbackToWebSpeech) return;
+  }
   const SR = globalThis?.SpeechRecognition || globalThis?.webkitSpeechRecognition;
   if (!SR) {
     if (!silentIfUnsupported) quickNoteVoiceNotice.value = t('voiceInputUnsupported');
@@ -101,7 +124,7 @@ function startQuickNoteVoice({ silentIfUnsupported = false } = {}) {
   }
   try {
     const rec = new SR();
-    rec.lang = ctx.locale?.value || (typeof document !== 'undefined' ? document.documentElement.lang : '') || 'zh-CN';
+    rec.lang = lang;
     rec.interimResults = false;
     rec.continuous = false;
     rec.onresult = e => {
@@ -137,7 +160,7 @@ function startQuickNoteVoice({ silentIfUnsupported = false } = {}) {
 }
 
 function toggleQuickNoteVoice() {
-  startQuickNoteVoice({ silentIfUnsupported: false });
+  void startQuickNoteVoice({ silentIfUnsupported: false });
 }
 
 function clearFabLongPressTimer() {
@@ -347,6 +370,7 @@ function applyQuickScanCode(raw, format = '') {
     ...classified,
     format: String(format || ''),
     savedTicket: false,
+    paired: false,
     copied: false,
   };
 }
@@ -415,6 +439,55 @@ function openQuickScanUrl() {
   const url = quickNoteScanResult.value?.url;
   if (!url) return;
   void openExternalUrl(url);
+}
+
+async function connectQuickScanPairing() {
+  const item = quickNoteScanResult.value;
+  const uri = item?.value || item?.raw;
+  if (!uri || quickNoteScanPairing.value || item?.paired) return;
+  quickNoteScanPairing.value = true;
+  quickNoteImageError.value = '';
+  try {
+    if (uri.startsWith('bob://pair?') && typeof kernelBridge?.nodeConnect === 'function') {
+      await kernelBridge.nodeConnect({ qrCode: uri });
+    } else if (typeof kernelBridge?.pairingQrPropose === 'function') {
+      await kernelBridge.pairingQrPropose(uri);
+      if (typeof kernelBridge?.pairingFinish === 'function') {
+        await kernelBridge.pairingFinish();
+      }
+    } else {
+      throw new Error('PAIRING_UNAVAILABLE');
+    }
+    if (quickNoteScanResult.value?.raw === item.raw) {
+      quickNoteScanResult.value = { ...quickNoteScanResult.value, paired: true };
+    }
+    quickNoteSaved.value = true;
+    void ctx.loadModelHub?.({ skipAutoDiscover: true });
+    void reload?.();
+  } catch {
+    quickNoteImageError.value = 'quickScanPairFailed';
+  } finally {
+    quickNoteScanPairing.value = false;
+  }
+}
+
+async function sendQuickScanToBob() {
+  const item = quickNoteScanResult.value;
+  if (!item?.raw) return;
+  const prompt =
+    item.kind === 'url'
+      ? t('quickScanAskBobUrlPrompt', { url: item.url || item.raw })
+      : t('quickScanAskBobTicketPrompt', { code: item.raw });
+  quickNoteScanResult.value = null;
+  quickNoteOpen.value = false;
+  if (typeof ctx.openAssistant === 'function') {
+    await ctx.openAssistant();
+  }
+  if (typeof ctx.send === 'function') {
+    await ctx.send({ directText: prompt });
+  } else if (ctx.draft) {
+    ctx.draft.value = prompt;
+  }
 }
 
 function insertQuickScanToDraft() {
@@ -621,6 +694,7 @@ async function submitQuickNote() {
     quickNoteScanModalOpen,
     quickNoteScanResult,
     quickNoteScanSaving,
+    quickNoteScanPairing,
     quickNoteFileRef,
     quickNoteCameraRef,
     quickNoteSaved,
@@ -644,6 +718,8 @@ async function submitQuickNote() {
     applyQuickScanCode,
     saveQuickScanAsTicket,
     openQuickScanUrl,
+    connectQuickScanPairing,
+    sendQuickScanToBob,
     insertQuickScanToDraft,
     copyQuickScanResult,
     clearQuickScanResult,

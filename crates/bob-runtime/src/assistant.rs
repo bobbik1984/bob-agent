@@ -44,6 +44,8 @@ pub struct TicketProposal {
     pub pickup_code: Option<String>,
     #[serde(default)]
     pub booking_id: Option<String>,
+    #[serde(default, alias = "barcode_data", alias = "qrPayload")]
+    pub qr_payload: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -436,6 +438,7 @@ pub fn build_ticket_metadata(t: &TicketProposal, media_id: Option<&str>) -> Valu
         "passenger_name": t.passenger,
         "pickup_code": t.pickup_code,
         "booking_id": t.booking_id,
+        "qr_payload": t.qr_payload,
         "media_id": media_id,
         "flight_info": {
             "flight_number": t.number,
@@ -448,6 +451,134 @@ pub fn build_ticket_metadata(t: &TicketProposal, media_id: Option<&str>) -> Valu
             "pnr": t.booking_id,
         }
     })
+}
+
+fn is_leap_year_i64(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn normalize_trimmed_code_strip_zeros(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_uppercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let stripped = trimmed.trim_start_matches('0');
+    if stripped.is_empty() || !stripped.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        trimmed
+    } else {
+        stripped.to_owned()
+    }
+}
+
+/// Resolves a 1..=366 Julian day-of-year to the nearest `YYYY-MM-DD` relative to `now_ms` (UTC+8).
+pub fn resolve_julian_day_utc8(julian_day: &str, now_ms: i64) -> Option<String> {
+    let day_num: i64 = julian_day.trim().parse().ok()?;
+    if !(1..=366).contains(&day_num) {
+        return None;
+    }
+    let ref_days = ((now_ms / 1000) + 8 * 3600).div_euclid(86400);
+    let (ref_year, _, _) = civil_from_days(ref_days);
+    let mut best_days: Option<i64> = None;
+    let mut best_diff = i64::MAX;
+    for offset in [-1_i64, 0, 1] {
+        let year = ref_year + offset;
+        let max_day = if is_leap_year_i64(year) { 366 } else { 365 };
+        if day_num > max_day {
+            continue;
+        }
+        let candidate = days_from_civil(year, 1, 1) + (day_num - 1);
+        let diff = (candidate - ref_days).abs();
+        if diff < best_diff {
+            best_diff = diff;
+            best_days = Some(candidate);
+        }
+    }
+    let (y, m, d) = civil_from_days(best_days?);
+    Some(format!("{y:04}-{m:02}-{d:02}"))
+}
+
+/// Enforces deterministic barcode `qr_payload` and fills any missing IATA BCBP fields.
+pub fn apply_decoded_barcode_fallback(
+    ticket: &mut TicketProposal,
+    decoded: &crate::barcode::BarcodeResult,
+    now_ms: i64,
+) {
+    let clean_data = decoded.data.trim_matches(|c| c == '\r' || c == '\n');
+    if !clean_data.is_empty() {
+        ticket.qr_payload = Some(clean_data.to_owned());
+    }
+    if let Some(ref bcbp) = decoded.bcbp_info {
+        if ticket.category.trim().is_empty() || ticket.category == "general" {
+            ticket.category = "flight".into();
+        }
+        if ticket.origin.as_deref().map(str::trim).unwrap_or("").is_empty() && !bcbp.origin.is_empty() {
+            ticket.origin = Some(bcbp.origin.clone());
+        }
+        if ticket.destination.as_deref().map(str::trim).unwrap_or("").is_empty() && !bcbp.destination.is_empty() {
+            ticket.destination = Some(bcbp.destination.clone());
+        }
+        if ticket.number.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            let num = normalize_trimmed_code_strip_zeros(&bcbp.flight_number);
+            let combined = if !bcbp.carrier.is_empty() && !num.is_empty() {
+                format!("{}{}", bcbp.carrier, num)
+            } else if !num.is_empty() {
+                num
+            } else {
+                bcbp.carrier.clone()
+            };
+            if !combined.is_empty() {
+                ticket.number = Some(combined);
+            }
+        }
+        if ticket.seat.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            let seat = normalize_trimmed_code_strip_zeros(&bcbp.seat);
+            if !seat.is_empty() {
+                ticket.seat = Some(seat);
+            }
+        }
+        if ticket.passenger.as_deref().map(str::trim).unwrap_or("").is_empty() && !bcbp.passenger_name.is_empty() {
+            ticket.passenger = Some(bcbp.passenger_name.clone());
+        }
+        if ticket.booking_id.as_deref().map(str::trim).unwrap_or("").is_empty() && !bcbp.pnr.is_empty() {
+            ticket.booking_id = Some(bcbp.pnr.clone());
+        }
+        if ticket.start_time.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            if let Some(date_str) = resolve_julian_day_utc8(&bcbp.date, now_ms) {
+                ticket.start_time = Some(date_str);
+            }
+        }
+    }
+}
+
+/// Builds a deterministic offline ticket proposal from a decoded QR/barcode when Vision LLM is unavailable.
+pub fn ticket_proposal_from_barcode(
+    decoded: &crate::barcode::BarcodeResult,
+    now_ms: i64,
+) -> (String, TicketProposal) {
+    let mut ticket = TicketProposal {
+        category: "general".into(),
+        ..Default::default()
+    };
+    apply_decoded_barcode_fallback(&mut ticket, decoded, now_ms);
+    if let Some(ref bcbp) = decoded.bcbp_info {
+        let flight = ticket.number.as_deref().unwrap_or("");
+        let title = if flight.is_empty() {
+            format!("{} - {}", bcbp.origin, bcbp.destination)
+        } else {
+            format!("{flight} {} - {}", bcbp.origin, bcbp.destination)
+        };
+        return (title, ticket);
+    }
+    let clean = decoded.data.trim();
+    if !clean.starts_with("http://")
+        && !clean.starts_with("https://")
+        && clean.len() <= 32
+        && !clean.chars().any(char::is_whitespace)
+    {
+        ticket.pickup_code = Some(clean.to_owned());
+        return (clean.to_owned(), ticket);
+    }
+    ("票据记录".into(), ticket)
 }
 
 pub fn save_ticket_proposal(
@@ -1122,5 +1253,60 @@ mod tests {
         let old_ms = parse_datetime_utc8_ms("2023-11-18 08:00").unwrap();
         let rebased = rebase_past_year_if_needed(old_ms, nov_now);
         assert_eq!(format_utc8_datetime(rebased), "2026-11-18 08:00");
+    }
+
+    #[test]
+    fn ticket_proposal_preserves_qr_payload_and_offline_bcbp_fallback() {
+        let raw_bcbp = "M1HE/WEI              EABCDEF SZXTSNMF 8366 363Y014A0042 100";
+        let now_ms = parse_datetime_utc8_ms("2026-12-20 10:00").unwrap();
+
+        // 1. Vision proposal JSON with qr_payload survives parse -> metadata
+        let raw_json = json!({
+            "kind": "create_ticket",
+            "text": "已识别登机牌",
+            "title": "MF8366 SZX - TSN",
+            "ticket": {
+                "category": "flight",
+                "origin": "SZX",
+                "destination": "TSN",
+                "number": "MF8366",
+                "seat": "14A",
+                "qr_payload": raw_bcbp
+            }
+        })
+        .to_string();
+        let parsed = parse_proposal(&raw_json, &[], false).unwrap();
+        let t = parsed.ticket.expect("ticket proposal");
+        assert_eq!(t.qr_payload.as_deref(), Some(raw_bcbp));
+        let meta = build_ticket_metadata(&t, Some("m1"));
+        assert_eq!(meta["qr_payload"].as_str(), Some(raw_bcbp));
+
+        // 2. Deterministic barcode overrides hallucinated qr_payload & builds full offline BCBP pass
+        let decoded = crate::barcode::BarcodeResult {
+            data: raw_bcbp.to_owned(),
+            format: "qr_code".to_owned(),
+            points: vec![],
+            bcbp_info: crate::barcode::parse_bcbp(raw_bcbp),
+        };
+        let (title, offline) = ticket_proposal_from_barcode(&decoded, now_ms);
+        assert_eq!(title, "MF8366 SZX - TSN");
+        assert_eq!(offline.category, "flight");
+        assert_eq!(offline.origin.as_deref(), Some("SZX"));
+        assert_eq!(offline.destination.as_deref(), Some("TSN"));
+        assert_eq!(offline.number.as_deref(), Some("MF8366"));
+        assert_eq!(offline.seat.as_deref(), Some("14A"));
+        assert_eq!(offline.passenger.as_deref(), Some("HE/WEI"));
+        assert_eq!(offline.booking_id.as_deref(), Some("ABCDEF"));
+        assert_eq!(offline.start_time.as_deref(), Some("2026-12-29"));
+        assert_eq!(offline.qr_payload.as_deref(), Some(raw_bcbp));
+
+        let mut llm_ticket = TicketProposal {
+            category: "flight".into(),
+            qr_payload: Some("HALLUCINATED_TRUNCATED".into()),
+            ..Default::default()
+        };
+        apply_decoded_barcode_fallback(&mut llm_ticket, &decoded, now_ms);
+        assert_eq!(llm_ticket.qr_payload.as_deref(), Some(raw_bcbp));
+        assert_eq!(llm_ticket.seat.as_deref(), Some("14A"));
     }
 }

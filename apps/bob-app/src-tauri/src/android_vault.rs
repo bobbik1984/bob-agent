@@ -224,6 +224,33 @@ pub(crate) async fn take_photo<R: Runtime>(
 }
 
 #[derive(Serialize)]
+struct RecognizeSpeechRequest {
+    lang: String,
+    prompt: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(crate) struct RecognizeSpeechOutcome {
+    pub status: String,
+    pub text: Option<String>,
+}
+
+pub(crate) async fn recognize_speech<R: Runtime>(
+    app: &AppHandle<R>,
+    lang: String,
+    prompt: String,
+) -> Result<RecognizeSpeechOutcome, &'static str> {
+    let handle = app.state::<AndroidVault<R>>().0.clone();
+    handle
+        .run_mobile_plugin_async::<RecognizeSpeechOutcome>(
+            "recognizeSpeech",
+            RecognizeSpeechRequest { lang, prompt },
+        )
+        .await
+        .map_err(|_| "SPEECH_UNAVAILABLE")
+}
+
+#[derive(Serialize)]
 struct OpenExternalUrlRequest<'a> {
     url: &'a str,
 }

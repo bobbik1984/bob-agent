@@ -47,6 +47,40 @@ pub(crate) async fn app_take_photo<R: tauri::Runtime>(app: tauri::AppHandle<R>) 
     { let _ = app; Err("CAMERA_UNSUPPORTED") }
 }
 
+#[tauri::command]
+pub(crate) async fn app_recognize_speech<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    lang: Option<String>,
+    prompt: Option<String>,
+) -> Result<serde_json::Value, &'static str> {
+    #[cfg(target_os = "android")]
+    {
+        let res = crate::android_vault::recognize_speech(
+            &app,
+            lang.unwrap_or_default(),
+            prompt.unwrap_or_default(),
+        )
+        .await?;
+        match res.status.as_str() {
+            "ok" => {
+                let text = res.text.unwrap_or_default().trim().to_owned();
+                if text.is_empty() {
+                    return Err("SPEECH_CANCELLED");
+                }
+                Ok(serde_json::json!({ "status": "ok", "text": text }))
+            }
+            "cancelled" => Err("SPEECH_CANCELLED"),
+            "busy" => Err("SPEECH_BUSY"),
+            _ => Err("SPEECH_UNAVAILABLE"),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, lang, prompt);
+        Err("SPEECH_UNSUPPORTED")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
