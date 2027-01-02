@@ -505,19 +505,64 @@ function timedItems(day){return timedDayLayout(entries.value,day.startMs,day.end
 function blockStyle(ev){return {top:`${ev.top}%`,height:`${ev.height}%`,left:`calc(${ev.lane/ev.lanes*100}% + 2px)`,width:`calc(${100/ev.lanes}% - 4px)`};}
 function eventDescription(ev){return `${ev.title} · ${boundaryLabel(ev)} · ${ev.date || formatDue(ev.at)}${ev.until?' – '+formatDue(ev.until):''}`;}
 function eventClick(ev){if(Date.now()>suppressClickUntil && !calendarSaving.value)openEditor(ev);}
+let touchHoldTimer = null;
+function clearTouchHoldTimer(){
+  if(touchHoldTimer){clearTimeout(touchHoldTimer);touchHoldTimer=null;}
+}
 function startGesture(e,ev,mode='move'){
   if(e.button!==0 || calendarSaving.value || props.busy)return;
   calendarError.value='';
-  const columns=[...gridBodyRef.value.querySelectorAll('.days-columns-grid[data-pane="current"] .day-column')];
-  const column=columns.find(c=>c.dataset.date===entryDay(ev)) || e.currentTarget.closest('.day-column');
+  clearTouchHoldTimer();
+  const isTouch = e.pointerType === 'touch';
+  const grid = gridBodyRef.value;
+  if(!grid)return;
+  const columns=[...grid.querySelectorAll('.days-columns-grid[data-pane="current"] .day-column')];
+  const column=columns.find(c=>c.dataset.date===entryDay(ev)) || e.currentTarget?.closest?.('.day-column');
   const originIndex=columns.indexOf(column);
-  pointerDrag={ev,mode,x:e.clientX,y:e.clientY,originIndex,columns,scroll:gridBodyRef.value.scrollTop,moved:false,pointer:e.pointerId};
-  e.currentTarget.setPointerCapture(e.pointerId);
+  // On touchscreens, wait for a deliberate long-press (320ms) before entering drag mode so normal
+  // taps always open the event editor and vertical finger swipes scroll the calendar smoothly.
+  // Never call setPointerCapture eagerly on pointerdown: Android WebView can swallow click events.
+  pointerDrag={
+    ev,
+    mode,
+    x:e.clientX,
+    y:e.clientY,
+    originIndex,
+    columns,
+    scroll:grid.scrollTop,
+    moved:false,
+    armed:!isTouch,
+    isTouch,
+    pointer:e.pointerId,
+    target:e.currentTarget,
+  };
+  if(isTouch){
+    touchHoldTimer=setTimeout(()=>{
+      touchHoldTimer=null;
+      const d=pointerDrag;
+      if(!d || d.pointer!==e.pointerId || d.moved)return;
+      d.armed=true;
+      d.moved=true;
+      try{d.target?.setPointerCapture?.(d.pointer);}catch{}
+      try{globalThis.navigator?.vibrate?.(12);}catch{}
+      try{gesture.value={patch:calendarPatch(d.ev,d.mode,0,0),valid:true};}catch{gesture.value={valid:false};}
+    },320);
+  }
 }
 function moveGesture(e){
   const d=pointerDrag;if(!d || e.pointerId!==d.pointer)return;
-  if(!d.moved && Math.hypot(e.clientX-d.x,e.clientY-d.y)<6)return;
-  d.moved=true;e.preventDefault();
+  const dist=Math.hypot(e.clientX-d.x,e.clientY-d.y);
+  if(!d.armed){
+    // Finger moved before long-press armed: abort drag intent and let native scroll/tap proceed.
+    if(dist>=12){clearTouchHoldTimer();pointerDrag=null;}
+    return;
+  }
+  if(!d.moved && dist<(d.isTouch?14:6))return;
+  if(!d.moved){
+    d.moved=true;
+    try{d.target?.setPointerCapture?.(d.pointer);}catch{}
+  }
+  if(e.cancelable)e.preventDefault();
   const grid=gridBodyRef.value,rect=grid.getBoundingClientRect();
   if(!d.ev.date){if(e.clientY<rect.top+28)grid.scrollTop-=14;else if(e.clientY>rect.bottom-28)grid.scrollTop+=14;}
   const index=d.columns.findIndex(c=>{const b=c.getBoundingClientRect();return e.clientX>=b.left && e.clientX<=b.right;});
@@ -526,9 +571,15 @@ function moveGesture(e){
   try{gesture.value={patch:calendarPatch(d.ev,d.mode,index-d.originIndex,minutes),valid:true};}
   catch{gesture.value={valid:false};}
 }
-function cancelGesture(){pointerDrag=null;gesture.value=null;suppressClickUntil=Date.now()+300;}
+function cancelGesture(){
+  clearTouchHoldTimer();
+  const wasDragging = Boolean(pointerDrag?.moved || gesture.value);
+  pointerDrag=null;gesture.value=null;
+  if(wasDragging)suppressClickUntil=Date.now()+300;
+}
 async function finishGesture(e){
   const d=pointerDrag;if(!d || e.pointerId!==d.pointer)return;
+  clearTouchHoldTimer();
   pointerDrag=null;if(!d.moved)return;
   suppressClickUntil=Date.now()+400;
   if(!gesture.value?.valid){calendarError.value=t('scheduleInvalidDates');gesture.value=null;return;}
@@ -556,7 +607,8 @@ async function openEditor(item = null, date = '') {
   const asLocal = ms => ms ? new Date(Number(ms) - new Date(Number(ms)).getTimezoneOffset()*60000).toISOString().slice(0,16) : '';
   Object.assign(draft, {title:item?.title || '',kind:item?.kind || (activeSubtab.value === 'todo' ? 'todo':'event'),projectId:item?.project_id || '',dueDate:item ? (item.timing?.start_date || asLocal(item.start_at)) : date,deadline:item?.timing?.due_date || asLocal(item?.end_at),startDateOnly:!!item?.timing?.start_date,dueDateOnly:!!item?.timing?.due_date,notes:item?.notes || ''});
   showCreateForm.value = true;
-  await nextTick(); editor.value?.showModal();
+  await nextTick();
+  if (editor.value && !editor.value.open) editor.value.showModal();
 }
 function closeEditor() {
   if (saving.value) return;
@@ -828,6 +880,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   calendarMedia?.removeEventListener('change',calendarViewportChanged);
+  clearTouchHoldTimer();
   if (nowTimer) clearInterval(nowTimer);
   if (calendarSwipeTimer) clearTimeout(calendarSwipeTimer);
   window.removeEventListener('pointermove',moveGesture);window.removeEventListener('pointerup',finishGesture);window.removeEventListener('pointercancel',cancelGesture);window.removeEventListener('keydown',gestureKey);
@@ -1176,7 +1229,7 @@ watch([activeSubtab, timelineViewMode, compactCalendar], () => {
                           :aria-label="t('calendarResizeStart')"
                           :title="t('calendarResizeStart')"
                           @pointerdown.stop="startGesture($event, ev, 'start')"
-                          @click.stop
+                          @click.stop="pane.rel === 0 && eventClick(ev)"
                           @keydown.enter.stop="openEditor(ev)"
                         ></span>
                         <span
@@ -1187,7 +1240,7 @@ watch([activeSubtab, timelineViewMode, compactCalendar], () => {
                           :aria-label="t('calendarResizeEnd')"
                           :title="t('calendarResizeEnd')"
                           @pointerdown.stop="startGesture($event, ev, 'end')"
-                          @click.stop
+                          @click.stop="pane.rel === 0 && eventClick(ev)"
                           @keydown.enter.stop="openEditor(ev)"
                         ></span>
                       </div>
@@ -1646,13 +1699,16 @@ watch([activeSubtab, timelineViewMode, compactCalendar], () => {
 .week-calendar-card {position:relative;}
 .calendar-saving-status {position:absolute;top:0;left:50%;transform:translateX(-50%);z-index:10;background:var(--bg-primary);color:var(--text-secondary);padding:3px 8px;border-radius:var(--radius-sm);font-size:.75rem;}
 /* Time is encoded by position; titles are always the primary content. */
-.timed-event {position:absolute;z-index:6;min-height:2rem;padding:7px 5px;cursor:grab;touch-action:none;user-select:none;box-sizing:border-box;background:var(--bg-secondary);border-color:var(--accent-primary);border-radius:4px;}
+.timed-event {position:absolute;z-index:6;min-height:2rem;padding:7px 5px;cursor:pointer;touch-action:none;user-select:none;box-sizing:border-box;background:var(--bg-secondary);border-color:var(--accent-primary);border-radius:4px;}
 .timed-event .calendar-event-title {white-space:normal;overflow-wrap:anywhere;font-size:.8rem;line-height:1.25;font-weight:600;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;}
-.timed-event.dragging {z-index:8;opacity:.8;cursor:grabbing;}
+.timed-event.dragging {z-index:8;opacity:.8;cursor:grabbing;touch-action:none;}
 .calendar-resize-handle {position:absolute;left:0;right:0;height:8px;cursor:ns-resize;touch-action:none;}
 .resize-start {top:0;}.resize-end {bottom:0;}
 .calendar-resize-handle:hover,.calendar-resize-handle:focus-visible {background:var(--accent-soft);outline:1px solid var(--accent-primary);}
-.todo-calendar-marker {touch-action:none;cursor:grab;border-radius:4px;}
+.todo-calendar-marker {touch-action:none;cursor:pointer;border-radius:4px;}
+@media (pointer: coarse), (max-width: 768px) {
+  .timed-event, .todo-calendar-marker, .calendar-resize-handle { touch-action: pan-y; }
+}
 .todo-calendar-marker strong {font-weight:600;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;}
 /* Identical axes, track sizing and scrollbar reservations across all three bands. */
 .week-grid-header,.week-grid-body,.todo-all-day-row {overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;scrollbar-width:thin;box-sizing:border-box;}

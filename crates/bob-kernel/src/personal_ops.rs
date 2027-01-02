@@ -1046,7 +1046,15 @@ impl LocalApp {
             let sched_id = format!("sched-{id}");
             let end_at = end_at_ms.filter(|&e| e >= start_at);
             if let Some(existing) = self.list_schedule_items()?.into_iter().find(|s| s.id == sched_id) {
-                let updated = self.edit_schedule_item(&sched_id, existing.version, title, start_at, notes_summary, now)?;
+                let updated = self.edit_schedule_interval(
+                    &sched_id,
+                    existing.version,
+                    title,
+                    start_at,
+                    Some(end_at),
+                    notes_summary,
+                    now,
+                )?;
                 sched_out = Some(updated);
             } else {
                 let created = self.create_schedule_item_with_kind(

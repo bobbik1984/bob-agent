@@ -735,7 +735,15 @@ test('7. Honest technical limitation disclosure, SFC compilation, CSS Variables 
   assert.equal(emojiRe.test(queueSrc), false, 'chat-queue.mjs must contain zero decorative emojis');
 });
 
-function mountDshForRegression({ dshPromptImpl = null, dshCancelImpl = null, dshListImpl = null, isNotAcceptedImpl = null } = {}) {
+function mountDshForRegression({
+  dshPromptImpl = null,
+  dshCancelImpl = null,
+  dshListImpl = null,
+  isNotAcceptedImpl = null,
+  dshQueueGetImpl = null,
+  dshQueueSetImpl = null,
+  dshQueueDispatchImpl = null,
+} = {}) {
   const vue = fs.readFileSync(path.join(SRC_DIR, 'components', 'DshSessions.vue'), 'utf8');
   const script = vue.split('<script setup>')[1].split('</script>')[0].replace(/^\s*import .*;\r?\n/gm, '');
   const store = makeStorage();
@@ -775,6 +783,9 @@ function mountDshForRegression({ dshPromptImpl = null, dshCancelImpl = null, dsh
         if (dshCancelImpl) return dshCancelImpl(cid, sid);
         return { address: { connection_id: cid, session_id: sid }, status: 'idle' };
       },
+      ...(dshQueueGetImpl ? { dshQueueGet: dshQueueGetImpl } : {}),
+      ...(dshQueueSetImpl ? { dshQueueSet: dshQueueSetImpl } : {}),
+      ...(dshQueueDispatchImpl ? { dshQueueDispatch: dshQueueDispatchImpl } : {}),
     },
     ref,
     computed,
@@ -832,7 +843,7 @@ function mountDshForRegression({ dshPromptImpl = null, dshCancelImpl = null, dsh
   };
 
   vm.runInContext(
-    `${script}\nglobalThis.__dsh = { open, back, connection, selected, draft, attachments, error, notice, pending, awaitingReply, send, replying, nodeActivity, isRemoteBusy, queuedMessages, remoteQueuePaused, remotePendingSteer, stopDsh, steerRemoteQueuedMessage, sendRemoteQueuedItemNow, resumeRemoteQueue };`,
+    `${script}\nglobalThis.__dsh = { open, back, connection, selected, draft, attachments, error, notice, pending, awaitingReply, send, replying, nodeActivity, syncStatus, isRemoteBusy, queuedMessages, remoteQueuePaused, remotePendingSteer, stopDsh, steerRemoteQueuedMessage, sendRemoteQueuedItemNow, resumeRemoteQueue };`,
     vm.createContext(ctx),
   );
 
@@ -1326,4 +1337,123 @@ test('14. Round 2 P1 regression: DshSessions unmount restores pending remotePend
     ['rq-0', 'rq-steer'],
     'pending remote Steer must be restored into persisted paused queue on component unmount',
   );
+});
+
+test('15. Server-backed follow-up queue sync, atomic dispatch, background tombstone cleanup, and offline-blocker recovery', async () => {
+  const { createKernelBridge } = await import('../src/kernel-bridge.mjs');
+  const { shouldRouteCommandToRemoteHome } = await import('../src/home-mode.mjs');
+
+  const rpcCalls = [];
+  const bridge = createKernelBridge(async (cmd, args) => {
+    rpcCalls.push({ cmd, args });
+    return { ok: true };
+  }, () => true);
+  await bridge.dshQueueGet('vps3', 'codex:s1');
+  await bridge.dshQueueSet({ connectionId: 'vps3', sessionId: 'codex:s1', items: [], paused: false });
+  await bridge.dshQueueDispatch('vps3', 'codex:s1', false);
+  assert.deepEqual(
+    rpcCalls.map(c => c.cmd),
+    ['app_dsh_queue_get', 'app_dsh_queue_set', 'app_dsh_queue_dispatch'],
+  );
+  assert.equal(shouldRouteCommandToRemoteHome('app_dsh_queue_get'), true);
+  assert.equal(shouldRouteCommandToRemoteHome('app_dsh_queue_set'), true);
+  assert.equal(shouldRouteCommandToRemoteHome('app_dsh_queue_dispatch'), true);
+
+  // Part A: Transient offline_cached blocker when isRemoteBusy drops -> auto-flushes once back online
+  {
+    const { dsh, promptCalls } = mountDshForRegression();
+    dsh.connection.value = 'node-1';
+    await flushMicrotasks(2);
+    await dsh.open({ id: 'session-1', title: 'S1' });
+    await flushMicrotasks(2);
+
+    dsh.replying.value = true;
+    await flushMicrotasks(2);
+    dsh.draft.value = 'Flush after transient offline blip';
+    await dsh.send();
+    assert.equal(dsh.queuedMessages.value.length, 1);
+
+    // Simulate transient offline drop when turn finishes
+    dsh.syncStatus.value = 'offline_cached';
+    dsh.replying.value = false;
+    await flushMicrotasks(3);
+    assert.equal(promptCalls.length, 0, 'must not attempt doomed send while offline_cached');
+    assert.equal(dsh.remoteQueuePaused.value, false, 'must stay unpaused while waiting to reconnect');
+
+    // Back online -> automatically flushes without requiring manual click
+    dsh.syncStatus.value = 'synced';
+    await flushMicrotasks(4);
+    assert.equal(promptCalls.length, 1);
+    assert.equal(promptCalls[0].text, 'Flush after transient offline blip');
+    assert.equal(dsh.queuedMessages.value.length, 0);
+  }
+
+  // Part B: Server queue sync + atomic dshQueueDispatch + background dispatch tombstone clearing stale localStorage
+  {
+    const serverSets = [];
+    const serverDispatches = [];
+    let serverState = { items: [], paused: false, last_dispatched_at: 0, last_dispatched_request_id: null };
+
+    const { dsh, store, promptCalls } = mountDshForRegression({
+      dshQueueGetImpl: async () => ({ ...serverState }),
+      dshQueueSetImpl: async payload => {
+        serverSets.push(payload);
+        serverState = {
+          ...serverState,
+          items: payload.items || [],
+          paused: Boolean(payload.paused),
+        };
+        return { ...serverState };
+      },
+      dshQueueDispatchImpl: async (cid, sid) => {
+        serverDispatches.push({ cid, sid });
+        serverState = {
+          items: [],
+          paused: false,
+          last_dispatched_at: Date.now() + 1000,
+          last_dispatched_request_id: 'srv-req-1',
+        };
+        return { dispatched: true, request_id: 'srv-req-1', session_id: sid };
+      },
+    });
+
+    dsh.connection.value = 'node-1';
+    await flushMicrotasks(2);
+    await dsh.open({ id: 'session-1', title: 'S1' });
+    await flushMicrotasks(2);
+
+    // Queue while busy -> syncs to server
+    dsh.replying.value = true;
+    await flushMicrotasks(2);
+    dsh.draft.value = 'Server-tracked follow-up';
+    await dsh.send();
+    await flushMicrotasks(2);
+    assert.equal(serverSets.length, 1);
+    assert.equal(serverSets[0].items[0].text, 'Server-tracked follow-up');
+
+    // Turn ends on page -> dispatches atomically via server RPC (zero duplicate direct dshPrompt)
+    dsh.replying.value = false;
+    await flushMicrotasks(4);
+    assert.equal(serverDispatches.length, 1);
+    assert.equal(promptCalls.length, 0, 'atomic server dispatch must not double-send via direct dshPrompt');
+    assert.equal(dsh.queuedMessages.value.length, 0);
+    assert.equal(dsh.awaitingReply.value, 'srv-req-1');
+
+    // Simulate returning to session after server background watcher already dispatched a queued item while away
+    saveQueueState(
+      'bob-dsh-queue:node-1:session-1',
+      { items: [{ id: 'bg-1', text: 'Already dispatched while away', attachments: [], createdAt: 1000 }], paused: false },
+      store,
+    );
+    serverState = {
+      items: [],
+      paused: false,
+      last_dispatched_at: 2000,
+      last_dispatched_request_id: 'srv-req-bg',
+    };
+    await dsh.open({ id: 'session-1', title: 'S1' });
+    await flushMicrotasks(3);
+    assert.equal(dsh.queuedMessages.value.length, 0, 'stale localStorage item already dispatched by server must clear immediately');
+    assert.equal(dsh.awaitingReply.value, 'srv-req-bg');
+  }
 });

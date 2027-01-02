@@ -46,7 +46,7 @@ fn generate_request_id(prefix: &str) -> String {
     format!("{prefix}-{}-{hex}", now_millis())
 }
 
-fn route_node_rpc(
+pub(crate) fn route_node_rpc(
     data_dir: &Path,
     connection_id: &str,
     command: &str,
@@ -82,7 +82,7 @@ fn route_node_rpc(
                         request_id,
                         false,
                         args.get("approvalMode").and_then(Value::as_str),
-                        None,
+                        args.get("attachments"),
                         args.get("model")
                             .or_else(|| args.get("modelOverride"))
                             .and_then(Value::as_str),
@@ -117,7 +117,52 @@ fn route_node_rpc(
                     .as_str()
                     .ok_or_else(|| "DSH_SESSION_REQUIRED".to_string())?;
                 let _ = bob_runtime::agy_directory::ensure_local_grant_registered(data_dir, "local");
-                bob_runtime::agy_directory::read_page(data_dir, "local", session_id, None)
+                if bob_runtime::agy_directory::owns_readable_session(session_id) {
+                    bob_runtime::agy_directory::read_page(data_dir, "local", session_id, None)
+                        .map_err(|e| e.to_string())
+                } else {
+                    let runtime = ModelHubRuntime::with_file_vault(data_dir.to_path_buf())
+                        .map_err(|e| e.to_string())?;
+                    let client = runtime.dsh_client("local").map_err(|e| e.to_string())?;
+                    client
+                        .history_page(
+                            bob_runtime::dsh_session::SessionAddress {
+                                connection_id: "local".into(),
+                                session_id: session_id.into(),
+                            },
+                            None,
+                            None,
+                            None,
+                        )
+                        .map_err(|e| e.to_string())
+                }
+            }
+            "app_native_events" => {
+                let session_id = args["sessionId"]
+                    .as_str()
+                    .ok_or_else(|| "DSH_SESSION_REQUIRED".to_string())?;
+                let _ = bob_runtime::agy_directory::ensure_local_grant_registered(data_dir, "local");
+                bob_runtime::agy_directory::native_events(
+                    data_dir,
+                    "local",
+                    session_id,
+                    args["after"].as_i64().unwrap_or(0),
+                    args["epoch"].as_str(),
+                )
+                .map_err(|e| e.to_string())
+            }
+            "app_dsh_live" => {
+                let session_id = args["sessionId"]
+                    .as_str()
+                    .ok_or_else(|| "DSH_SESSION_REQUIRED".to_string())?;
+                let runtime = ModelHubRuntime::with_file_vault(data_dir.to_path_buf())
+                    .map_err(|e| e.to_string())?;
+                let client = runtime.dsh_client("local").map_err(|e| e.to_string())?;
+                client
+                    .live(bob_runtime::dsh_session::SessionAddress {
+                        connection_id: "local".into(),
+                        session_id: session_id.into(),
+                    })
                     .map_err(|e| e.to_string())
             }
             "app_native_cancel" => {
@@ -1369,7 +1414,7 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
         return;
     }
     let expected_rev = run.revision;
-    let receipt = match route_node_rpc(
+    let poll_receipt = route_node_rpc(
         data_dir,
         &run.connection_id,
         "app_dsh_receipt",
@@ -1379,11 +1424,53 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
             "requestId": &req_id,
             "text": &run.last_prompt,
         }),
-    ) {
+    );
+
+    let extract_raw_status = |val: &Value| -> String {
+        val.get("execution_status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                val.get("status")
+                    .or_else(|| val.get("state"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+            })
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    };
+
+    // For sessions created via `app_native_setup`, the initial `setup-*` request lives under
+    // `setup:<uuid>` on the worker node; if `app_dsh_receipt` returns unknown or errors,
+    // fall back to `app_native_setup(action="check")` so Round 1 completion is never missed.
+    let mut used_setup_check = false;
+    let mut receipt = match poll_receipt {
         Ok(v) => v,
         Err(err) => {
-            handle_poll_rpc_error(data_dir, run, expected_rev, err);
-            return;
+            if req_id.starts_with("setup-") {
+                if let Ok(check_v) = route_node_rpc(
+                    data_dir,
+                    &run.connection_id,
+                    "app_native_setup",
+                    &json!({
+                        "connectionId": &run.connection_id,
+                        "action": "check",
+                        "harness": &run.harness,
+                        "workspace": &run.workspace,
+                        "requestId": &req_id,
+                    }),
+                ) {
+                    used_setup_check = true;
+                    check_v
+                } else {
+                    handle_poll_rpc_error(data_dir, run, expected_rev, err);
+                    return;
+                }
+            } else {
+                handle_poll_rpc_error(data_dir, run, expected_rev, err);
+                return;
+            }
         }
     };
 
@@ -1391,31 +1478,52 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
     run.last_poll_error = None;
     run.retry_after_at = None;
 
-    // Native harness receipts report `status: "accepted"` alongside `execution_status: "completed"|"failed"|"running"`.
-    let raw_status = receipt
-        .get("execution_status")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            receipt
-                .get("status")
-                .or_else(|| receipt.get("state"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-        })
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let mut raw_status = extract_raw_status(&receipt);
+    if !used_setup_check && req_id.starts_with("setup-") && (raw_status.is_empty() || raw_status == "unknown") {
+        if let Ok(check_v) = route_node_rpc(
+            data_dir,
+            &run.connection_id,
+            "app_native_setup",
+            &json!({
+                "connectionId": &run.connection_id,
+                "action": "check",
+                "harness": &run.harness,
+                "workspace": &run.workspace,
+                "requestId": &req_id,
+            }),
+        ) {
+            let check_status = extract_raw_status(&check_v);
+            if !check_status.is_empty() && check_status != "unknown" {
+                receipt = check_v;
+                raw_status = check_status;
+                used_setup_check = true;
+            }
+        }
+    }
+
+    if used_setup_check {
+        if let Some(native_sid) = receipt
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("setup:"))
+        {
+            if run.session_id.is_empty() || run.session_id.starts_with("setup:") {
+                run.session_id = native_sid.to_string();
+            }
+        }
+    }
 
     let is_cancelled = matches!(raw_status.as_str(), "cancelled" | "canceled" | "aborted");
     let is_failed = matches!(raw_status.as_str(), "failed" | "error");
-    let is_completed = matches!(raw_status.as_str(), "completed" | "done" | "succeeded" | "settled");
+    let is_completed = matches!(raw_status.as_str(), "completed" | "done" | "succeeded" | "settled")
+        || (used_setup_check && raw_status == "ready");
 
     if !is_cancelled && !is_failed && !is_completed {
         if matches!(
             run.status,
             OrchestrationStatus::Dispatched | OrchestrationStatus::WaitingNodeOnline
-        ) && matches!(raw_status.as_str(), "running" | "in_progress" | "streaming")
+        ) && matches!(raw_status.as_str(), "running" | "in_progress" | "streaming" | "persisting")
         {
             run.status = OrchestrationStatus::Running;
             run.updated_at = now_millis();
@@ -1428,6 +1536,7 @@ fn poll_single_active_run(state: &Arc<Mutex<NodeContext>>, data_dir: &Path, mut 
     let bound_excerpt = receipt
         .get("summary")
         .or_else(|| receipt.get("lastAssistantText"))
+        .or_else(|| receipt.get("reply"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())

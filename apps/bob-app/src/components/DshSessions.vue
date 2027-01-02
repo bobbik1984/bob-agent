@@ -797,6 +797,80 @@ let dshFlushAfterStop = false;
 let remoteSteerDispatching = false;
 let activeRemoteBusyQueueKey = null;
 let prevRemoteQueueKey = '';
+let serverQueueSupported = null;
+const pendingAutoFlushAfterBlock = ref(false);
+function parseRemoteQueueKey(key) {
+  const raw = String(key || '');
+  if (!raw.startsWith('bob-dsh-queue:')) return null;
+  const rest = raw.slice('bob-dsh-queue:'.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0) return null;
+  return { connectionId: rest.slice(0, sep), sessionId: rest.slice(sep + 1) };
+}
+function syncRemoteQueueToServer(key, items, paused) {
+  if (serverQueueSupported === false || typeof kernelBridge?.dshQueueSet !== 'function') return;
+  const parsed = parseRemoteQueueKey(key);
+  if (!parsed) return;
+  const sameActive = key === remoteQueueKey();
+  void kernelBridge
+    .dshQueueSet({
+      connectionId: parsed.connectionId,
+      sessionId: parsed.sessionId,
+      items: Array.isArray(items) ? items : [],
+      paused: Boolean(paused) && Array.isArray(items) && items.length > 0,
+      model: sameActive ? (selectedModel.value || null) : null,
+      reasoningEffort: sameActive ? (selectedEffort.value || null) : null,
+      approvalMode: sameActive && supportsApprovalMode.value ? effectiveApprovalMode.value : null,
+      workspace: sameActive ? (selected.value?.workspace || history.value?.workspace || null) : null,
+    })
+    .then(() => {
+      serverQueueSupported = true;
+    })
+    .catch(err => {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('UNKNOWN_COMMAND') || msg.includes('HTTP_404')) {
+        serverQueueSupported = false;
+      }
+    });
+}
+async function syncRemoteQueueFromServer(g, cid, sid) {
+  if (serverQueueSupported === false || typeof kernelBridge?.dshQueueGet !== 'function') return;
+  if (!cid || !sid) return;
+  const key = remoteQueueKey(cid, sid);
+  try {
+    const res = await kernelBridge.dshQueueGet(cid, sid);
+    if (g !== generation || disposed || remoteQueueKey() !== key) return;
+    serverQueueSupported = true;
+    const srvItems = Array.isArray(res?.items) ? res.items : [];
+    const srvPaused = Boolean(res?.paused) && srvItems.length > 0;
+    const lastDispatchedAt = Number(res?.last_dispatched_at || 0);
+    if (srvItems.length > 0) {
+      queuedMessages.value = srvItems;
+      remoteQueuePaused.value = srvPaused;
+      _saveQueueState(key, { items: srvItems, paused: srvPaused });
+      return;
+    }
+    if (queuedMessages.value.length > 0 && lastDispatchedAt > 0) {
+      const newestLocal = queuedMessages.value.reduce((m, it) => Math.max(m, Number(it?.createdAt || 0)), 0);
+      if (lastDispatchedAt >= newestLocal) {
+        queuedMessages.value = [];
+        remoteQueuePaused.value = false;
+        pendingAutoFlushAfterBlock.value = false;
+        _saveQueueState(key, { items: [], paused: false });
+        if (res?.last_dispatched_request_id && !awaitingReply.value) {
+          awaitingReply.value = res.last_dispatched_request_id;
+        }
+        if (!busy.value) void refresh();
+        void refreshNativeEvents();
+      }
+    }
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    if (msg.includes('UNKNOWN_COMMAND') || msg.includes('HTTP_404')) {
+      serverQueueSupported = false;
+    }
+  }
+}
 function _loadQueueState(key) {
   if (typeof loadQueueState === 'function') return loadQueueState(key);
   const items = loadQueuedMessages(key);
@@ -860,8 +934,14 @@ function persistRemoteQueue(
   key = remoteQueueKey(),
   items = queuedMessages.value,
   paused = remoteQueuePaused.value,
+  options = {},
 ) {
-  if (key) _saveQueueState(key, { items, paused });
+  if (key) {
+    _saveQueueState(key, { items, paused });
+    if (options?.syncServer !== false) {
+      syncRemoteQueueToServer(key, items, paused);
+    }
+  }
 }
 function restoreItemToRemoteQueue(targetKey, item, originalIndex = 0) {
   if (!targetKey || !item) return;
@@ -918,9 +998,11 @@ function isRemoteQueueDispatchBlocked() {
       sending.value ||
       nativeUnresolved.value ||
       dshQuestionBlocking.value ||
-      dshStop.value,
+      dshStop.value ||
+      syncStatus.value === 'offline_cached',
   );
 }
+const isRemoteQueueBlocked = computed(() => isRemoteQueueDispatchBlocked());
 
 const sendDisabledReason = computed(() => {
   if (attachmentsUploading.value) return t('sendDisabledUploading');
@@ -1263,7 +1345,14 @@ async function refreshNativeEvents(){
      if(cancelRequest.value===rid){cancelRequest.value=null;notice.value=t(event.kind==='cancelled'?'nativeCancelled':event.kind==='completed'?'dshSyncCompleted':'nativeCancelUnconfirmed');}
     if(awaitingReply.value===rid)awaitingReply.value=null;
     if(event.kind==='error'||(event.kind==='unknown'&&!rid.startsWith('external-codex-')))error.value=t('nativeExecutionFailed')+' · '+String(event.payload.code||'HARNESS_FAILED');
-    if(event.kind==='completed'){current.completed=true;error.value='';if(!busy.value&&!loadingOlder.value&&!preview.value)void refresh();}
+    if(event.kind==='completed'){
+      current.completed=true;error.value='';
+      activityChecked=0;
+      if(nodeActivity.value?.running===true && !Object.entries(nativeDrafts.value).some(([k,v])=>k!==rid&&v?.active===true)){
+        nodeActivity.value={running:false,at:Date.now()};
+      }
+      if(!busy.value&&!loadingOlder.value&&!preview.value)void refresh();
+    }
    }
    nativeDrafts.value={...nativeDrafts.value,[rid]:current};
   }
@@ -1766,7 +1855,8 @@ async function refresh(){if(!canReadOrResume(selected.value)){error.value=t(sele
    }
   }
   await refreshActivity(g,id);if(g!==generation||disposed)return;
-  if(h.request_results?.some(r=>r.request_id===awaitingReply.value&&['completed','error','blocked','cancelled'].includes(r.status))){awaitingReply.value=null;replying.value=false;}
+  if(h.request_results?.some(r=>r.request_id===awaitingReply.value&&['completed','error','blocked','cancelled'].includes(r.status))){awaitingReply.value=null;replying.value=false;if(nodeActivity.value?.running===true)nodeActivity.value={running:false,at:Date.now()};}
+  if(queuedMessages.value.length>0){void syncRemoteQueueFromServer(g,connection.value,id);}
   if(h.terminal_holder!==undefined){terminalHolderOverride.value=null;if(history.value)history.value={...history.value,terminal_holder:h.terminal_holder};}
   if(h.bob_holder!==undefined){bobHolderOverride.value=null;if(history.value)history.value={...history.value,bob_holder:h.bob_holder};}
   if(h.not_modified){
@@ -1991,7 +2081,7 @@ function removeAttachment(id){
 function formatAttachmentBlock(list){if(!list?.length)return '';return list.map(a=>a.content?`[Attachment: ${a.name}]\n\`\`\`\n${String(a.content).slice(0,16384)}\n\`\`\``:`[Attachment: ${a.name} (${a.size||0} bytes)]`).join('\n\n');}
 function onComposeKeydown(e){if(e?.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}}
 globalThis.__bobForceRefreshDsh=forceRefresh;
-async function open(s){const leavingKey=remoteQueueKey();if(remotePendingSteer.value){const orphan=remotePendingSteer.value;const nextKey=remoteQueueKey(connection.value,s?.id);if((orphan.targetQueueKey||leavingKey)&&((orphan.targetQueueKey||leavingKey)!==nextKey)){remotePendingSteer.value=null;restoreItemToRemoteQueue(orphan.targetQueueKey||leavingKey,orphan,orphan.originalIndex??0);}}if(leavingKey&&isRemoteBusy.value&&!activeRemoteBusyQueueKey){activeRemoteBusyQueueKey=leavingKey;}resetDshStop();dshStoppedByUser=false;dshFlushAfterStop=false;editingRemoteQueueId.value=null;editingRemoteQueueText.value='';remoteSteerDispatching=false;checkedDshQuestions=false;dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';approvalErrors.value={};pendingDecision.value=null;pendingPermissionElevation.value=null;switchingPermissionMode.value=false;cancelRequest.value=null;cancelBusy.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;chatScroll.reset();clearTimeout(dshLiveTimer);dshLiveState.value=null;dshReadCursor=-1;clearTimeout(nativeTimer);nativeCursor=0;nativeEpoch='';nativeDrafts.value={};nodeActivity.value=null;awaitingReply.value=s?.initialRequestId||null;replying.value=Boolean(s?.initialRequestId);hasNewMessages.value=false;streamSeq.value=null;syncStatus.value='';pullUpDistance.value=0;attachments.value=[];clearTimeout(syncTimer);activityChecked=0;olderRequested=false;artifactQueue=[];artifactCount=0;persist();++generation;clearTimeout(timer);busy.value=false;loadingOlder.value=false;lastTop=0;selected.value=s;prevRemoteQueueKey=remoteQueueKey();const loadedQueue=_loadQueueState(prevRemoteQueueKey);queuedMessages.value=loadedQueue.items;remoteQueuePaused.value=loadedQueue.paused&&loadedQueue.items.length>0;history.value=null;notice.value='';loadSessionModelPrefs();loadAckUnknownIds();const saved=readState();restoring=true;draft.value=saved.draft||'';pending.value=saved.pending||null;restoring=false;if(pending.value)notice.value=t('dshUncertain');const g=generation;const cached=await readingCache.get(historyKey());if(g!==generation||disposed)return;if(cached){try{validatePage(cached,s.id);history.value=cached;syncStatus.value='checking';await nextTick();if(reader.value)reader.value.scrollTop=reader.value.scrollHeight;lastTop=reader.value?.scrollTop||0;}catch{}}if(!canReadOrResume(s)){error.value=t(s.historyReason==='AGY_HISTORY_NOT_LOCAL'?'agyHistoryNotLocal':'agyHistoryPending');return;}await refresh();void refreshNativeEvents();void refreshDshLive()}
+async function open(s){const leavingKey=remoteQueueKey();if(remotePendingSteer.value){const orphan=remotePendingSteer.value;const nextKey=remoteQueueKey(connection.value,s?.id);if((orphan.targetQueueKey||leavingKey)&&((orphan.targetQueueKey||leavingKey)!==nextKey)){remotePendingSteer.value=null;restoreItemToRemoteQueue(orphan.targetQueueKey||leavingKey,orphan,orphan.originalIndex??0);}}if(isRemoteBusy.value){activeRemoteBusyQueueKey='__session_open_reset__';}resetDshStop();dshStoppedByUser=false;dshFlushAfterStop=false;pendingAutoFlushAfterBlock.value=false;editingRemoteQueueId.value=null;editingRemoteQueueText.value='';remoteSteerDispatching=false;checkedDshQuestions=false;dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';approvalErrors.value={};pendingDecision.value=null;pendingPermissionElevation.value=null;switchingPermissionMode.value=false;cancelRequest.value=null;cancelBusy.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;chatScroll.reset();clearTimeout(dshLiveTimer);dshLiveState.value=null;dshReadCursor=-1;clearTimeout(nativeTimer);nativeCursor=0;nativeEpoch='';nativeDrafts.value={};nodeActivity.value=null;hasNewMessages.value=false;streamSeq.value=null;syncStatus.value='';pullUpDistance.value=0;attachments.value=[];clearTimeout(syncTimer);activityChecked=0;olderRequested=false;artifactQueue=[];artifactCount=0;persist();++generation;clearTimeout(timer);busy.value=false;loadingOlder.value=false;lastTop=0;selected.value=s;awaitingReply.value=s?.initialRequestId||null;replying.value=Boolean(s?.initialRequestId);prevRemoteQueueKey=remoteQueueKey();if(s?.initialRequestId){activeRemoteBusyQueueKey=prevRemoteQueueKey||null;}const loadedQueue=_loadQueueState(prevRemoteQueueKey);queuedMessages.value=loadedQueue.items;remoteQueuePaused.value=loadedQueue.paused&&loadedQueue.items.length>0;history.value=null;notice.value='';loadSessionModelPrefs();loadAckUnknownIds();const saved=readState();restoring=true;draft.value=saved.draft||'';pending.value=saved.pending||null;restoring=false;if(pending.value)notice.value=t('dshUncertain');const g=generation;const cached=await readingCache.get(historyKey());if(g!==generation||disposed)return;if(cached){try{validatePage(cached,s.id);history.value=cached;syncStatus.value='checking';await nextTick();if(reader.value)reader.value.scrollTop=reader.value.scrollHeight;lastTop=reader.value?.scrollTop||0;}catch{}}if(!canReadOrResume(s)){error.value=t(s.historyReason==='AGY_HISTORY_NOT_LOCAL'?'agyHistoryNotLocal':'agyHistoryPending');return;}void syncRemoteQueueFromServer(g,connection.value,s?.id);await refresh();void refreshNativeEvents();void refreshDshLive()}
 function back(){const leavingKey=remoteQueueKey();if(remotePendingSteer.value){const orphan=remotePendingSteer.value;remotePendingSteer.value=null;restoreItemToRemoteQueue(orphan.targetQueueKey||leavingKey,orphan,orphan.originalIndex??0);}resetDshStop();dshQuestionView.value=null;answeredDshCallIds.value={};dshQuestionDrafts.value={};dshQuestionBusy.value={};dshQuestionErrors.value={};inSessionSearchOpen.value=false;inSessionSearchQuery.value='';pendingPermissionElevation.value=null;switchingPermissionMode.value=false;takeoverPrompt.value=null;terminalHolderOverride.value=null;bobHolderOverride.value=null;handoffCardOpen.value=false;releasingHolder.value=false;copiedCliCmd.value=false;clearTimeout(dshLiveTimer);dshLiveState.value=null;clearTimeout(nativeTimer);persist();++generation;clearTimeout(timer);clearTimeout(syncTimer);busy.value=false;selected.value=null;queuedMessages.value=[];remoteQueuePaused.value=false;history.value=null;syncStatus.value='';hasNewMessages.value=false;notice.value='';load()}
 async function checkReceipt(){
  if(!pending.value || sending.value)return;
@@ -2196,10 +2286,67 @@ function editRemoteQueue() {
 function clearRemoteQueue() {
   queuedMessages.value = [];
   remoteQueuePaused.value = false;
+  pendingAutoFlushAfterBlock.value = false;
   persistRemoteQueue();
   remotePendingSteer.value = null;
   editingRemoteQueueId.value = null;
   editingRemoteQueueText.value = '';
+}
+
+async function dispatchAutoQueuedRemoteBatch(currentKey) {
+  if (!currentKey || currentKey !== remoteQueueKey()) return false;
+  if (queuedMessages.value.length === 0 || isRemoteQueueDispatchBlocked()) return false;
+  const g = generation;
+  const cid = connection.value;
+  const sid = selected.value?.id;
+  if (serverQueueSupported === true && typeof kernelBridge?.dshQueueDispatch === 'function' && cid && sid) {
+    try {
+      const res = await kernelBridge.dshQueueDispatch(cid, sid, false);
+      if (g !== generation || disposed || remoteQueueKey() !== currentKey) return false;
+      if (res?.dispatched === true) {
+        queuedMessages.value = [];
+        remoteQueuePaused.value = false;
+        _saveQueueState(currentKey, { items: [], paused: false });
+        if (res.request_id) awaitingReply.value = res.request_id;
+        notice.value = t('dshAccepted');
+        if (!busy.value) void refresh();
+        void refreshNativeEvents();
+        return true;
+      }
+      if (res?.reason === 'already_dispatching' || res?.reason === 'empty') {
+        void syncRemoteQueueFromServer(g, cid, sid);
+        return false;
+      }
+      if (res?.reason === 'session_busy' || res?.will_retry === true) {
+        return false;
+      }
+      if (res?.paused === true) {
+        remoteQueuePaused.value = queuedMessages.value.length > 0;
+        _saveQueueState(currentKey, { items: queuedMessages.value, paused: remoteQueuePaused.value });
+        return false;
+      }
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('UNKNOWN_COMMAND') || msg.includes('HTTP_404')) {
+        serverQueueSupported = false;
+      } else {
+        return false;
+      }
+    }
+  }
+  const snapshotItems = [...queuedMessages.value];
+  const merged = coalesceQueuedMessages(snapshotItems);
+  queuedMessages.value = [];
+  persistRemoteQueue(currentKey, [], false);
+  if (merged.text || merged.attachments.length > 0) {
+    const ok = await send({ fromQueue: true, queuedText: merged.text, queuedAttachments: merged.attachments });
+    if (!ok && !pending.value) {
+      restoreBatchToRemoteQueue(currentKey, snapshotItems);
+      return false;
+    }
+    return Boolean(ok);
+  }
+  return false;
 }
 
 watch(
@@ -2207,12 +2354,18 @@ watch(
   (busyNow, wasBusy) => {
     if (busyNow && !wasBusy) {
       activeRemoteBusyQueueKey = remoteQueueKey() || null;
+      pendingAutoFlushAfterBlock.value = false;
       return;
     }
     if (wasBusy && !busyNow) {
       const finishedKey = activeRemoteBusyQueueKey;
       activeRemoteBusyQueueKey = null;
+      const currentKey = remoteQueueKey();
+      const sameSession = !finishedKey || finishedKey === currentKey;
       if (isRemoteQueueDispatchBlocked()) {
+        if (sameSession && queuedMessages.value.length > 0 && (dshFlushAfterStop || (!dshStoppedByUser && !remoteQueuePaused.value))) {
+          pendingAutoFlushAfterBlock.value = true;
+        }
         dshFlushAfterStop = false;
         dshStoppedByUser = false;
         return;
@@ -2220,14 +2373,14 @@ watch(
       if (remotePendingSteer.value) {
         dshFlushAfterStop = false;
         dshStoppedByUser = false;
+        pendingAutoFlushAfterBlock.value = false;
         void dispatchRemotePendingSteerIfReady();
         return;
       }
-      const currentKey = remoteQueueKey();
-      const sameSession = !finishedKey || finishedKey === currentKey;
       if (!sameSession) {
         dshFlushAfterStop = false;
         dshStoppedByUser = false;
+        pendingAutoFlushAfterBlock.value = false;
         return;
       }
       if (queuedMessages.value.length > 0) {
@@ -2235,17 +2388,8 @@ watch(
           dshFlushAfterStop = false;
           dshStoppedByUser = false;
           remoteQueuePaused.value = false;
-          const snapshotItems = [...queuedMessages.value];
-          const merged = coalesceQueuedMessages(snapshotItems);
-          queuedMessages.value = [];
-          persistRemoteQueue(currentKey, [], false);
-          if (merged.text || merged.attachments.length > 0) {
-            void send({ fromQueue: true, queuedText: merged.text, queuedAttachments: merged.attachments }).then(ok => {
-              if (!ok && !pending.value) {
-                restoreBatchToRemoteQueue(currentKey, snapshotItems);
-              }
-            });
-          }
+          pendingAutoFlushAfterBlock.value = false;
+          void dispatchAutoQueuedRemoteBatch(currentKey);
         } else {
           if (dshStoppedByUser) {
             remoteQueuePaused.value = true;
@@ -2253,16 +2397,31 @@ watch(
           }
           dshStoppedByUser = false;
           dshFlushAfterStop = false;
+          pendingAutoFlushAfterBlock.value = false;
         }
       } else {
         dshFlushAfterStop = false;
         dshStoppedByUser = false;
         remoteQueuePaused.value = false;
+        pendingAutoFlushAfterBlock.value = false;
       }
     }
   },
   { immediate: true },
 );
+
+watch(isRemoteQueueBlocked, blocked => {
+  if (
+    !blocked &&
+    pendingAutoFlushAfterBlock.value &&
+    !isRemoteBusy.value &&
+    !remoteQueuePaused.value &&
+    queuedMessages.value.length > 0
+  ) {
+    pendingAutoFlushAfterBlock.value = false;
+    void dispatchAutoQueuedRemoteBatch(remoteQueueKey());
+  }
+});
 
 async function send(opts={}){
   const takeover=opts?.takeover===true;

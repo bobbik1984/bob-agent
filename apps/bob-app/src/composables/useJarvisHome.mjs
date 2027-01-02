@@ -165,14 +165,48 @@ export function useJarvisHome(ctx = {}) {
   const orchestrationRuns = ref([]);
   const activeOrchestrationRuns = computed(() =>
     orchestrationRuns.value.filter(r =>
-      ['dispatched', 'running', 'auto_retrying'].includes(String(r?.status || '').toLowerCase()),
+      ['dispatched', 'running', 'verifying', 'auto_retrying', 'waiting_node_online'].includes(
+        String(r?.status || '').toLowerCase(),
+      ),
     ),
   );
   const reviewOrchestrationCards = computed(() =>
     orchestrationRuns.value
-      .filter(r => r?.review_card && ['awaiting_review', 'halted_no_progress', 'halted_max_rounds', 'failed'].includes(String(r?.status || '').toLowerCase()))
+      .filter(
+        r =>
+          r?.review_card &&
+          [
+            'awaiting_review',
+            'halted_no_progress',
+            'halted_max_rounds',
+            'failed',
+            'unknown_pending_reconcile',
+          ].includes(String(r?.status || '').toLowerCase()),
+      )
       .map(r => r.review_card),
   );
+  let orchestrationPollTimer = null;
+
+  function stopOrchestrationPolling() {
+    if (orchestrationPollTimer) {
+      clearInterval(orchestrationPollTimer);
+      orchestrationPollTimer = null;
+    }
+  }
+
+  function ensureOrchestrationPolling() {
+    if (orchestrationPollTimer || typeof setInterval !== 'function') return;
+    orchestrationPollTimer = setInterval(() => {
+      if (activeOrchestrationRuns.value.length === 0) {
+        stopOrchestrationPolling();
+        return;
+      }
+      void refreshOrchestrations();
+    }, 10000);
+    if (orchestrationPollTimer && typeof orchestrationPollTimer.unref === 'function') {
+      orchestrationPollTimer.unref();
+    }
+  }
   const budgetState = ref(null);
   const activeTakeover = ref(null);
   const siteSessions = ref([]);
@@ -584,10 +618,20 @@ export function useJarvisHome(ctx = {}) {
 
   async function refreshOrchestrations(conversationId = null) {
     if (typeof ctx.kernelBridge?.orchestrationList !== 'function') return [];
+    const prevActiveCount = activeOrchestrationRuns.value.length;
     try {
       const res = await ctx.kernelBridge.orchestrationList(conversationId).catch(() => null);
       if (res && Array.isArray(res.runs)) {
         orchestrationRuns.value = [...res.runs];
+        const nextActiveCount = activeOrchestrationRuns.value.length;
+        if (nextActiveCount > 0) {
+          ensureOrchestrationPolling();
+        } else {
+          stopOrchestrationPolling();
+        }
+        if (prevActiveCount > 0 && nextActiveCount < prevActiveCount && typeof ctx.reload === 'function') {
+          void ctx.reload().catch(() => null);
+        }
         return orchestrationRuns.value;
       }
     } catch {}
@@ -1226,6 +1270,7 @@ export function useJarvisHome(ctx = {}) {
     activeOrchestrationRuns,
     reviewOrchestrationCards,
     refreshOrchestrations,
+    stopOrchestrationPolling,
     acceptOrchestration,
     continueOrchestration,
     cancelOrchestration,

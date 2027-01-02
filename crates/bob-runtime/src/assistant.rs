@@ -594,8 +594,14 @@ pub fn save_ticket_proposal(
     let meta = build_ticket_metadata(t, media_id);
     let start_str = t.start_time.as_deref().or(fallback_start);
     let end_str = t.end_time.as_deref().or(fallback_end);
-    let start_ms = start_str.and_then(parse_datetime_utc8_ms);
-    let end_ms = end_str.and_then(parse_datetime_utc8_ms);
+    // Only materialize a timed calendar event when an explicit clock time (HH:mm) is known;
+    // date-only BCBP tickets (YYYY-MM-DD) must never fabricate a fake 08:00/09:00 flight time.
+    let start_ms = start_str
+        .filter(|s| s.contains(':'))
+        .and_then(parse_datetime_utc8_ms);
+    let end_ms = end_str
+        .filter(|s| s.contains(':'))
+        .and_then(parse_datetime_utc8_ms);
     let mut summary_parts = Vec::new();
     if let Some(num) = t.number.as_deref().filter(|s| !s.is_empty()) {
         summary_parts.push(num.to_owned());

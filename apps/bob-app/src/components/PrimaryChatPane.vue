@@ -296,6 +296,16 @@ function latestWorkerStepSummary(task) {
   return task?.objective || t('workerPreparingSteps');
 }
 
+function resolveOrchNodeLabel(connectionId) {
+  const cid = String(connectionId || '').trim();
+  if (!cid) return '';
+  if (cid === 'local') return t('nodeMenuPrimaryTitle');
+  const nodes = modelHub?.value?.state?.remote_nodes || modelHub?.state?.remote_nodes || [];
+  const found = nodes.find(n => n && (n.connection_id === cid || n.id === cid));
+  if (found?.label || found?.name) return found.label || found.name;
+  return cid.length > 12 ? `${cid.slice(0, 8)}…` : cid;
+}
+
 const todayTodoSummary = computed(() =>
   countTodayPendingTodos(personalOps?.value?.schedules || []),
 );
@@ -596,7 +606,7 @@ watch(queuedMessages, list => {
               <div class="worker-task-meta">
                 <div class="worker-title-row">
                   <strong class="worker-task-title">{{ run.title || t('orchBannerTitle') }}</strong>
-                  <span class="worker-model-pill">{{ run.connection_id }} · {{ run.harness }}</span>
+                  <span class="worker-model-pill">{{ resolveOrchNodeLabel(run.connection_id) }} · {{ run.harness }}</span>
                   <span class="worker-step-count-pill">
                     {{ t('orchRoundBadge', { current: run.current_round, max: run.max_auto_rounds }) }} · {{ run.stage }}
                   </span>

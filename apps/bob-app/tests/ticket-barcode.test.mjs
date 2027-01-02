@@ -4,8 +4,11 @@ import fs from 'node:fs';
 import {
   buildTicketDraftFromScan,
   classifyScannedCode,
+  hasExplicitClockTime,
+  mergeScannedFlightTicket,
   normalizeCapturedPhotoPayload,
   parseIataBcbp,
+  parseLocalDateTimeMs,
   resolveJulianDayDate,
 } from '../src/ticket-barcode.mjs';
 import { shouldRouteCommandToRemoteHome } from '../src/home-mode.mjs';
@@ -69,10 +72,15 @@ test('buildTicketDraftFromScan produces auto-saveable BCBP payload and pre-fille
   assert.equal(bpDraft.autoSaveable, true);
   assert.equal(bpDraft.payload.category, 'flight');
   assert.equal(bpDraft.payload.title, 'JL80 PVG - HND');
-  assert.equal(bpDraft.payload.ticketMeta.origin, 'PVG');
-  assert.equal(bpDraft.payload.ticketMeta.destination, 'HND');
+  // BCBP has date only — never fabricate a midnight timed calendar block
+  assert.equal(bpDraft.payload.startAt, null);
+  assert.equal(bpDraft.payload.ticketMeta.origin, '上海浦东 (PVG)');
+  assert.equal(bpDraft.payload.ticketMeta.destination, '东京羽田 (HND)');
+  assert.equal(bpDraft.payload.ticketMeta.airline, '日本航空');
+  assert.equal(bpDraft.payload.ticketMeta.coach, '经济舱 Y');
   assert.equal(bpDraft.payload.ticketMeta.seat, '22K');
   assert.equal(bpDraft.payload.ticketMeta.booking_id, 'KL9876');
+  assert.equal(bpDraft.payload.ticketMeta.checkin_advice, '值机序号 18');
   assert.equal(bpDraft.payload.ticketMeta.qr_payload, bpRaw);
   assert.equal(bpDraft.payload.ticketMeta.media_id, null);
 
@@ -289,5 +297,105 @@ test('useQuickNote smart scan routes pairing QR directly, hands off URL/text to 
   qn.toggleQuickNoteVoice();
   await new Promise(r => setTimeout(r, 10));
   assert.equal(qn.quickNoteText.value, '明天上午九点开会');
+});
+
+test('BCBP conditional e-ticket, local date-only parsing (no fake 08:00), and same-flight merge', () => {
+  // Synthetic domestic boarding pass structure: blank PNR, check-in seq 0111, conditional 13-digit e-ticket
+  const raw = 'M1TEST/USER           E       PEKSZXZH 9108 003Q018E0111 12B>1030MM0E47900001112220NI3****************2';
+  const ref = new Date(2027, 0, 2, 22, 30, 0);
+  const parsed = parseIataBcbp(raw, ref);
+  assert.ok(parsed);
+  assert.equal(parsed.flightCode, 'ZH9108');
+  assert.equal(parsed.dateStr, '2027-01-03');
+  assert.equal(parsed.seat, '18E');
+  assert.equal(parsed.sequenceNumber, '111');
+  assert.equal(parsed.ticketNumber, '4790000111222');
+  assert.equal(parsed.airlineName, '深圳航空');
+  assert.equal(parsed.originDisplay, '北京首都 (PEK)');
+  assert.equal(parsed.destinationDisplay, '深圳宝安 (SZX)');
+  assert.equal(parsed.cabinDisplay, '经济舱 Q');
+
+  const draft = buildTicketDraftFromScan(raw, ref);
+  assert.equal(draft.payload.startAt, null, 'date-only BCBP must not fabricate a timed calendar event');
+  assert.equal(draft.payload.ticketMeta.booking_id, '4790000111222');
+  assert.equal(draft.payload.ticketMeta.start_time, '2027-01-03');
+
+  // Local date-only parsing must land on local midnight (hour 0), NEVER UTC 00:00 -> UTC+8 08:00
+  assert.equal(hasExplicitClockTime('2027-01-03'), false);
+  assert.equal(hasExplicitClockTime('2027-01-03 18:30'), true);
+  const localMid = new Date(parseLocalDateTimeMs('2027-01-03'));
+  assert.equal(localMid.getFullYear(), 2027);
+  assert.equal(localMid.getMonth(), 0);
+  assert.equal(localMid.getDate(), 3);
+  assert.equal(localMid.getHours(), 0);
+  assert.equal(localMid.getMinutes(), 0);
+
+  // Merge scan into existing undated ZH9108 ticket instead of duplicating card
+  const existingUndated = [
+    {
+      id: 'ticket-existing-1',
+      title: '北京首都机场 → 深圳宝安机场',
+      category: 'flight',
+      startAtMs: 0,
+      endAtMs: 0,
+      hasStartClock: false,
+      meta: {
+        number: 'ZH9108',
+        origin: '北京首都机场',
+        destination: '深圳宝安机场',
+        seat: '38F',
+        coach: '经济舱',
+        passenger: '*三',
+      },
+    },
+  ];
+  const merged1 = mergeScannedFlightTicket(existingUndated, draft.payload, ref.getTime());
+  assert.equal(merged1.merged, true);
+  assert.equal(merged1.payload.id, 'ticket-existing-1');
+  assert.equal(merged1.payload.ticketMeta.seat, '18E');
+  assert.equal(merged1.payload.ticketMeta.qr_payload, raw);
+  assert.equal(merged1.payload.ticketMeta.date, '2027-01-03');
+  assert.equal(merged1.payload.ticketMeta.booking_id, '4790000111222');
+  assert.equal(merged1.payload.startAt, null);
+
+  // Merge scan into existing TIMED ZH9108 ticket -> preserves 18:30-22:00 clock times & calendar bounds!
+  const startMs = parseLocalDateTimeMs('2027-01-03 18:30');
+  const endMs = parseLocalDateTimeMs('2027-01-03 22:00');
+  const existingTimed = [
+    {
+      id: 'ticket-existing-timed',
+      title: 'ZH9108 北京首都 - 深圳宝安',
+      category: 'flight',
+      startAtMs: startMs,
+      endAtMs: endMs,
+      hasStartClock: true,
+      meta: {
+        number: 'ZH9108',
+        origin: '北京首都T3 (PEK)',
+        destination: '深圳宝安T3 (SZX)',
+        start_time: '2027-01-03 18:30',
+        end_time: '2027-01-03 22:00',
+        seat: '38F',
+      },
+    },
+  ];
+  const merged2 = mergeScannedFlightTicket(existingTimed, draft.payload, ref.getTime());
+  assert.equal(merged2.merged, true);
+  assert.equal(merged2.payload.id, 'ticket-existing-timed');
+  assert.equal(merged2.payload.startAt, startMs);
+  assert.equal(merged2.payload.endAt, endMs);
+  assert.equal(merged2.payload.ticketMeta.start_time, '2027-01-03 18:30');
+  assert.equal(merged2.payload.ticketMeta.end_time, '2027-01-03 22:00');
+  assert.equal(merged2.payload.ticketMeta.seat, '18E');
+  assert.equal(merged2.payload.ticketMeta.origin, '北京首都T3 (PEK)');
+
+  // Verify TicketWalletPanel uses hasStartClock, parseLocalDateTimeMs, and mergeScannedFlightTicket
+  const ticketSrc = fs.readFileSync(new URL('../src/components/TicketWalletPanel.vue', import.meta.url), 'utf8');
+  assert.ok(ticketSrc.includes('hasStartClock'));
+  assert.ok(ticketSrc.includes('parseLocalDateTimeMs'));
+  assert.ok(ticketSrc.includes('mergeScannedFlightTicket'));
+  assert.ok(ticketSrc.includes('ticketCountdownToday'));
+  assert.ok(ticketSrc.includes('ticketCountdownTomorrow'));
+  assert.ok(ticketSrc.includes('ticketScanMergedBanner'));
 });
 

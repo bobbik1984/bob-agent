@@ -156,4 +156,56 @@ test('orchestration i18n keys exist symmetrically and ActionCard supports orches
   const dirComposable = fs.readFileSync(path.join(appRoot, 'src/composables/useConversationDirectory.mjs'), 'utf8');
   assert.ok(dirVue.includes('useConversationDirectory'), 'ConversationDirectory must use useConversationDirectory');
   assert.ok(dirComposable.includes('seenUids'), 'useConversationDirectory must deduplicate remote sessions by uid');
+
+  const chatVue = fs.readFileSync(path.join(appRoot, 'src/components/PrimaryChatPane.vue'), 'utf8');
+  assert.ok(
+    chatVue.includes('resolveOrchNodeLabel(run.connection_id)'),
+    'PrimaryChatPane must display friendly node label instead of raw hex connection_id',
+  );
+});
+
+test('useJarvisHome surfaces unknown_pending_reconcile review cards and verifying/waiting runs with safe polling cleanup', async () => {
+  let runs = [
+    {
+      run_id: 'orch-verify',
+      status: 'verifying',
+      title: 'GPU Verify',
+      connection_id: 'vps3',
+      harness: 'agy',
+    },
+    {
+      run_id: 'orch-reconcile',
+      status: 'unknown_pending_reconcile',
+      title: 'Reconcile Needed',
+      review_card: {
+        id: 'card-reconcile-1',
+        kind: 'orchestration_review',
+        title: 'Needs Reconcile',
+        summary: 'Remote receipt unavailable',
+        status: 'pending',
+      },
+    },
+  ];
+  let reloadCalls = 0;
+  const jarvis = useJarvisHome({
+    kernelBridge: {
+      orchestrationList: async () => ({ runs }),
+    },
+    reload: async () => {
+      reloadCalls += 1;
+    },
+  });
+
+  await jarvis.refreshOrchestrations();
+  assert.equal(jarvis.activeOrchestrationRuns.value.length, 1);
+  assert.equal(jarvis.reviewOrchestrationCards.value.length, 1);
+  assert.equal(jarvis.reviewOrchestrationCards.value[0].id, 'card-reconcile-1');
+
+  // Settling active run stops polling and triggers one reload
+  runs = [{ ...runs[1], status: 'accepted' }];
+  await jarvis.refreshOrchestrations();
+  assert.equal(jarvis.activeOrchestrationRuns.value.length, 0);
+  assert.equal(jarvis.reviewOrchestrationCards.value.length, 0);
+  assert.equal(reloadCalls, 1);
+  jarvis.stopOrchestrationPolling();
 });

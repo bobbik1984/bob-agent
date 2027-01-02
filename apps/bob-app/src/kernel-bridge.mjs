@@ -475,6 +475,11 @@ export function createKernelBridge(invoke, isAvailable) {
         extra_rounds: extraRounds,
       }),
     orchestrationCancel: runId => call('app_orchestration_cancel', { runId }),
+    dshQueueGet: (connectionId, sessionId) =>
+      call('app_dsh_queue_get', { connectionId, sessionId }),
+    dshQueueSet: payload => call('app_dsh_queue_set', payload || {}),
+    dshQueueDispatch: (connectionId, sessionId, force = false) =>
+      call('app_dsh_queue_dispatch', { connectionId, sessionId, force }),
     nodeBootstrapWorkspace: ({
       connectionId = 'local',
       slug,

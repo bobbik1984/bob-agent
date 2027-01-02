@@ -26,6 +26,7 @@ pub mod gdrive_relay;
 pub mod oauth_mcp;
 pub mod offload;
 pub mod orchestration;
+pub mod session_queue;
 pub mod link_triage;
 pub mod html_review_guard;
 pub mod plugins;
@@ -572,6 +573,11 @@ pub fn handle_rpc_command(ctx: &mut NodeContext, command: &str, args: &Value) ->
         "app_orchestration_cancel" => orchestration::rpc_cancel(&ctx.runtime.data_dir, args),
         "app_orchestration_continue" => {
             orchestration::rpc_continue(&ctx.runtime.data_dir, args).map_err(|_| "ORCHESTRATION_CONTINUE_FAILED")
+        }
+        "app_dsh_queue_get" => session_queue::rpc_get(&ctx.runtime.data_dir, args),
+        "app_dsh_queue_set" => session_queue::rpc_set(&ctx.runtime.data_dir, args),
+        "app_dsh_queue_dispatch" => {
+            session_queue::rpc_dispatch(&ctx.runtime.data_dir, args).map_err(|_| "DSH_QUEUE_DISPATCH_FAILED")
         }
         "app_node_bootstrap_workspace" => {
             orchestration::execute_node_bootstrap_workspace(&ctx.runtime.data_dir, args)
@@ -4828,6 +4834,9 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                     "app_inbox_list"|"app_inbox_capture"|"app_inbox_triage_set"|"app_inbox_triage_close"|"app_inbox_resolution_set"|"app_inbox_update_content"|"app_inbox_triage_draft"|"app_inbox_check_implemented"|"app_link_triage"|
                     "app_host_workspaces_list"|"app_host_workspace_grant"|"app_host_workspace_revoke"|"app_host_queue_list"|"app_host_queue_enqueue"|"app_host_queue_reconcile")
                     || cmd.starts_with("app_assistant_")
+                    || cmd.starts_with("app_orchestration_")
+                    || cmd.starts_with("app_dsh_queue_")
+                    || cmd.starts_with("app_ticket_")
                     || matches!(cmd, "app_project_create" | "app_project_links" | "app_project_link_set" | "app_project_rename" | "app_project_archive" | "app_project_archived_list")
                     || cmd.starts_with("app_session_archive_")
                     || cmd.starts_with("app_html_review_")
@@ -5394,6 +5403,9 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 | "app_orchestration_accept"
                 | "app_orchestration_continue"
                 | "app_orchestration_cancel"
+                | "app_dsh_queue_get"
+                | "app_dsh_queue_set"
+                | "app_dsh_queue_dispatch"
         ) {
             let data_dir = guard.runtime.data_dir.clone();
             drop(guard);
@@ -5408,6 +5420,13 @@ fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<NodeContext>>) {
                 "app_orchestration_cancel" => {
                     orchestration::rpc_cancel(&data_dir, &args).map_err(str::to_owned)
                 }
+                "app_dsh_queue_get" => {
+                    session_queue::rpc_get(&data_dir, &args).map_err(str::to_owned)
+                }
+                "app_dsh_queue_set" => {
+                    session_queue::rpc_set(&data_dir, &args).map_err(str::to_owned)
+                }
+                "app_dsh_queue_dispatch" => session_queue::rpc_dispatch(&data_dir, &args),
                 _ => unreachable!(),
             };
             let (status, value) = match result {
@@ -6068,6 +6087,7 @@ pub fn spawn_node_server(config: BobNodeConfig) -> Result<RunningNodeServer, &'s
     });
 
     orchestration::spawn_orchestration_watcher(ctx.clone(), config.data_dir.clone(), stop.clone());
+    session_queue::spawn_session_queue_watcher(config.data_dir.clone(), stop.clone());
 
 
     std::thread::spawn(move || {

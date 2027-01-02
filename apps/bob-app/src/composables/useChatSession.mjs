@@ -3445,6 +3445,7 @@ const statusKeys = {
     if (mainSyncPulseTimer) clearTimeout(mainSyncPulseTimer);
     if (poll) clearInterval(poll);
     ctx.jarvisHome?.stopWorkerPolling?.();
+    ctx.jarvisHome?.stopOrchestrationPolling?.();
     ctx.dismissQuickTodoReceipt?.();
     clearEphemeralShareContext();
   }

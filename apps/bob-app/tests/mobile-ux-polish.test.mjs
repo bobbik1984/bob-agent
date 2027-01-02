@@ -233,6 +233,19 @@ test('resolveCalendarSwipeStep & 3-pane calendar carousel sync header, all-day r
     schedSrc.includes('touchId: touch.identifier') && schedSrc.includes('changed.some(item => item.identifier === st.touchId)'),
     'Multi-touch must cancel or track initiating touch identifier instead of prematurely committing swipe',
   );
+  assert.equal(
+    schedSrc.includes('e.currentTarget.setPointerCapture(e.pointerId)'),
+    false,
+    'Calendar event pointerdown must not eagerly capture pointer (prevents Android WebView swallowing tap-to-edit)',
+  );
+  assert.ok(
+    schedSrc.includes('@click.stop="pane.rel === 0 && eventClick(ev)"'),
+    'Calendar resize handles must still open the event editor on tap instead of swallowing click',
+  );
+  assert.ok(
+    schedSrc.includes("e.pointerType === 'touch'") && schedSrc.includes('touch-action: pan-y'),
+    'Touch calendar events must gate drag behind long-press and allow vertical scroll & instant tap-to-edit',
+  );
 
   const chatSrc = readFileSync(new URL('../src/components/PrimaryChatPane.vue', import.meta.url), 'utf8');
   const chatTemplate = chatSrc.slice(chatSrc.indexOf('<template>'), chatSrc.lastIndexOf('</template>'));

@@ -5,7 +5,13 @@ import QRCode from 'qrcode';
 import CaptureImage from './CaptureImage.vue';
 import CustomSelect from './CustomSelect.vue';
 import QrScanModal from './QrScanModal.vue';
-import { buildTicketDraftFromScan, normalizeCapturedPhotoPayload } from '../ticket-barcode.mjs';
+import {
+  buildTicketDraftFromScan,
+  hasExplicitClockTime,
+  mergeScannedFlightTicket,
+  normalizeCapturedPhotoPayload,
+  parseLocalDateTimeMs,
+} from '../ticket-barcode.mjs';
 
 const props = defineProps({
   notes: {
@@ -117,16 +123,19 @@ function parseTicketNote(note) {
   };
   const resolvedStartTime = combineDateTime(meta.start_time, meta.departure_time || meta.depart_time);
   const resolvedEndTime = combineDateTime(meta.end_time, meta.arrival_time || meta.arrive_time);
-  const parseLocalMs = str => {
-    if (!str) return 0;
-    const ms = Date.parse(String(str).replace(' ', 'T'));
-    return Number.isFinite(ms) ? ms : 0;
-  };
+  const hasStartClock = Boolean(
+    hasExplicitClockTime(resolvedStartTime) ||
+      (Number(parsed?.start_at_ms || 0) > 0 && !resolvedStartTime),
+  );
+  const hasEndClock = Boolean(
+    hasExplicitClockTime(resolvedEndTime) ||
+      (Number(parsed?.end_at_ms || 0) > 0 && !resolvedEndTime),
+  );
   const startAtMs =
     Number(parsed?.start_at_ms || 0) ||
-    parseLocalMs(resolvedStartTime) ||
-    (rawDate ? parseLocalMs(`${rawDate} 00:00`) : 0);
-  const endAtMs = Number(parsed?.end_at_ms || 0) || parseLocalMs(resolvedEndTime) || 0;
+    parseLocalDateTimeMs(resolvedStartTime) ||
+    (rawDate ? parseLocalDateTimeMs(rawDate) : 0);
+  const endAtMs = Number(parsed?.end_at_ms || 0) || parseLocalDateTimeMs(resolvedEndTime) || 0;
 
   const airline = meta.airline || meta.carrier || '';
   const aircraft = meta.aircraft || '';
@@ -144,6 +153,7 @@ function parseTicketNote(note) {
 
   const normalizedMeta = {
     category,
+    date: rawDate || (/^\d{4}-\d{2}-\d{2}/.test(resolvedStartTime) ? resolvedStartTime.slice(0, 10) : ''),
     origin:
       meta.origin ||
       meta.departure_airport ||
@@ -254,6 +264,8 @@ function parseTicketNote(note) {
     category,
     startAtMs: Number.isFinite(startAtMs) ? startAtMs : 0,
     endAtMs: Number.isFinite(endAtMs) ? endAtMs : 0,
+    hasStartClock,
+    hasEndClock,
     updatedAt: note.updated_at || 0,
     meta: normalizedMeta,
     terminalBadge: extractTerminalBadge(normalizedMeta),
@@ -270,16 +282,24 @@ const tickets = computed(() =>
     .sort((a, b) => (b.startAtMs || b.updatedAt) - (a.startAtMs || a.updatedAt)),
 );
 
+function isTicketExpired(item, now = Date.now()) {
+  if (!item || !item.startAtMs) return false;
+  if (!item.hasStartClock) {
+    // Date-only passes stay upcoming for the full local calendar day.
+    return item.startAtMs + 24 * 3600 * 1000 < now;
+  }
+  return item.startAtMs < now - 4 * 3600 * 1000;
+}
+
 const walletGroups = computed(() => {
   const now = Date.now();
-  const expiryCutoff = now - 4 * 3600 * 1000;
   const upcoming = [];
   const undated = [];
   const expired = [];
   for (const item of tickets.value) {
     if (!item.startAtMs) {
       undated.push(item);
-    } else if (item.startAtMs >= expiryCutoff) {
+    } else if (!isTicketExpired(item, now)) {
       upcoming.push(item);
     } else {
       expired.push(item);
@@ -294,11 +314,7 @@ const activeTicket = computed(() => {
   return tickets.value.find(item => item.id === activeModalId.value) || null;
 });
 
-const activeTicketExpired = computed(() => {
-  const item = activeTicket.value;
-  if (!item || !item.startAtMs) return false;
-  return item.startAtMs < Date.now() - 4 * 3600 * 1000;
-});
+const activeTicketExpired = computed(() => isTicketExpired(activeTicket.value));
 
 function normalizeCategory(cat) {
   switch (cat) {
@@ -349,6 +365,17 @@ function passSubText(item) {
 function formatCountdownText(item, expired) {
   if (expired) return t('ticketCountdownArchived');
   if (!item.startAtMs) return t('ticketCountdownUndated');
+  if (!item.hasStartClock) {
+    const now = new Date();
+    const todayMid = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const target = new Date(item.startAtMs);
+    const targetMid = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+    const dayDiff = Math.round((targetMid - todayMid) / 86400000);
+    if (dayDiff < 0) return t('ticketCountdownArchived');
+    if (dayDiff === 0) return t('ticketCountdownToday');
+    if (dayDiff === 1) return t('ticketCountdownTomorrow');
+    return t('ticketCountdownDays', { count: dayDiff });
+  }
   const diffMs = item.startAtMs - Date.now();
   if (diffMs <= 0) return t('ticketCountdownSoon');
   const hours = Math.ceil(diffMs / 3600000);
@@ -360,6 +387,9 @@ function formatCountdownText(item, expired) {
 function formatStatusChip(item, expired) {
   if (expired) return t('ticketStatusExpired');
   if (!item.startAtMs) return t('ticketStatusUndated');
+  if (!item.hasStartClock) {
+    return formatCountdownText(item, false);
+  }
   const diffMs = item.startAtMs - Date.now();
   if (diffMs > 0 && diffMs < 14 * 86400000) {
     return formatCountdownText(item, false);
@@ -393,9 +423,13 @@ function formatTicketTime(ms, rawStr) {
   }
 }
 
-function formatClockOnly(ms, rawStr) {
-  if (rawStr && rawStr.includes(' ')) {
-    return rawStr.split(' ')[1].slice(0, 5);
+function formatClockOnly(ms, rawStr, hasClock = true) {
+  if (!hasClock) return '--:--';
+  const raw = String(rawStr || '').trim();
+  if (raw) {
+    const m = /(?:^|[ T])(\d{1,2}:\d{2})/.exec(raw);
+    if (m) return m[1].padStart(5, '0');
+    return '--:--';
   }
   if (!ms) return '--:--';
   try {
@@ -408,8 +442,8 @@ function formatClockOnly(ms, rawStr) {
 function formatDateOnly(ms, rawStr) {
   let targetMs = ms;
   if (!targetMs && rawStr) {
-    const parsed = Date.parse(rawStr.replace(' ', 'T'));
-    if (Number.isFinite(parsed)) targetMs = parsed;
+    const parsed = parseLocalDateTimeMs(rawStr);
+    if (parsed > 0) targetMs = parsed;
   }
   if (!targetMs) {
     if (rawStr && rawStr.includes(' ')) return rawStr.split(' ')[0];
@@ -539,7 +573,8 @@ function showTicketNotice(message, tone = 'info', ttlMs = 6000) {
 }
 
 function openEditForm(item) {
-  const toLocalInput = (ms, raw) => {
+  const toLocalInput = (ms, raw, hasClock) => {
+    if (!hasClock) return '';
     if (raw && raw.includes(' ')) return raw.replace(' ', 'T').slice(0, 16);
     if (!ms) return '';
     const d = new Date(ms);
@@ -553,8 +588,8 @@ function openEditForm(item) {
     origin: item.meta.origin || '',
     destination: item.meta.destination || '',
     venue: item.meta.venue || '',
-    startTime: toLocalInput(item.startAtMs, item.meta.start_time),
-    endTime: toLocalInput(item.endAtMs, item.meta.end_time),
+    startTime: toLocalInput(item.startAtMs, item.meta.start_time, item.hasStartClock),
+    endTime: toLocalInput(item.endAtMs, item.meta.end_time, item.hasEndClock),
     seat: item.meta.seat || '',
     coach: item.meta.coach || '',
     gate: item.meta.gate || '',
@@ -584,12 +619,16 @@ function submitTicketForm() {
   const normalizeDt = v => (v ? v.replace('T', ' ') : '');
   const startStr = normalizeDt(form.startTime);
   const endStr = normalizeDt(form.endTime);
-  const startAt = form.startTime ? Date.parse(form.startTime) : null;
-  const endAt = form.endTime ? Date.parse(form.endTime) : null;
+  const startAt = form.startTime ? parseLocalDateTimeMs(form.startTime) : 0;
+  const endAt = form.endTime ? parseLocalDateTimeMs(form.endTime) : 0;
 
   const existing = tickets.value.find(item => item.id === form.id);
+  const preservedDateOnly = !startStr && existing && !existing.hasStartClock
+    ? (existing.meta.start_time || existing.meta.date || null)
+    : null;
   const preservedExtra = existing
     ? {
+        date: existing.meta.date || null,
         airline: existing.meta.airline || null,
         aircraft: existing.meta.aircraft || null,
         duration: existing.meta.duration || null,
@@ -611,17 +650,18 @@ function submitTicketForm() {
     id: form.id || `ticket-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: autoTitle,
     category: form.category || 'general',
-    startAt: Number.isFinite(startAt) ? startAt : null,
-    endAt: Number.isFinite(endAt) ? endAt : null,
+    startAt: startAt > 0 ? startAt : null,
+    endAt: endAt > 0 ? endAt : null,
     notesSummary: summaryParts.join(' · '),
     ticketMeta: {
       ...preservedExtra,
       category: form.category || 'general',
+      date: startStr ? startStr.slice(0, 10) : preservedExtra.date || null,
       origin: form.origin.trim() || null,
       destination: form.destination.trim() || null,
       venue: form.venue.trim() || null,
       number: form.number.trim() || null,
-      start_time: startStr || null,
+      start_time: startStr || preservedDateOnly,
       end_time: endStr || null,
       seat: form.seat.trim() || null,
       coach: form.coach.trim() || null,
@@ -644,8 +684,15 @@ function handleTicketCodeScanned(raw) {
     return;
   }
   if (draft.autoSaveable && draft.payload) {
-    emit('save-ticket', draft.payload);
-    showTicketNotice(t('ticketScanSavedBanner', { title: draft.payload.title }), 'info', 7000);
+    const { payload, merged } = mergeScannedFlightTicket(tickets.value, draft.payload);
+    emit('save-ticket', payload);
+    showTicketNotice(
+      t(merged ? 'ticketScanMergedBanner' : 'ticketScanSavedBanner', {
+        title: payload.ticketMeta?.number || payload.title,
+      }),
+      'info',
+      7000,
+    );
     return;
   }
   openCreateForm(draft.formPrefill);
@@ -1111,8 +1158,8 @@ onUnmounted(() => {
                     <span class="pass-station-name align-end">{{ item.meta.destination || '--' }}</span>
                   </div>
                   <div class="pass-times-row">
-                    <strong class="pass-clock" :class="{ 'is-empty': !item.startAtMs && !item.meta.start_time }">
-                      {{ formatClockOnly(item.startAtMs, item.meta.start_time) }}
+                    <strong class="pass-clock" :class="{ 'is-empty': !item.hasStartClock }">
+                      {{ formatClockOnly(item.startAtMs, item.meta.start_time, item.hasStartClock) }}
                     </strong>
                     <div class="pass-track">
                       <span class="pass-track-dot"></span>
@@ -1123,8 +1170,8 @@ onUnmounted(() => {
                       <span class="pass-track-line"></span>
                       <span class="pass-track-dot"></span>
                     </div>
-                    <strong class="pass-clock" :class="{ 'is-empty': !item.endAtMs && !item.meta.end_time }">
-                      {{ (item.endAtMs || item.meta.end_time) ? formatClockOnly(item.endAtMs, item.meta.end_time) : '--:--' }}
+                    <strong class="pass-clock" :class="{ 'is-empty': !item.hasEndClock }">
+                      {{ formatClockOnly(item.endAtMs, item.meta.end_time, item.hasEndClock) }}
                     </strong>
                   </div>
                 </template>
@@ -1376,8 +1423,8 @@ onUnmounted(() => {
                   <span class="pass-station-name align-end">{{ activeTicket.meta.destination || '--' }}</span>
                 </div>
                 <div class="pass-times-row modal-times-row">
-                  <strong class="pass-clock modal-clock" :class="{ 'is-empty': !activeTicket.startAtMs && !activeTicket.meta.start_time }">
-                    {{ formatClockOnly(activeTicket.startAtMs, activeTicket.meta.start_time) }}
+                  <strong class="pass-clock modal-clock" :class="{ 'is-empty': !activeTicket.hasStartClock }">
+                    {{ formatClockOnly(activeTicket.startAtMs, activeTicket.meta.start_time, activeTicket.hasStartClock) }}
                   </strong>
                   <div
                     v-if="!(splitStationCode(activeTicket.meta.origin).code || splitStationCode(activeTicket.meta.destination).code)"
@@ -1391,8 +1438,8 @@ onUnmounted(() => {
                     <span class="pass-track-line"></span>
                     <span class="pass-track-dot"></span>
                   </div>
-                  <strong class="pass-clock modal-clock" :class="{ 'is-empty': !activeTicket.endAtMs && !activeTicket.meta.end_time }">
-                    {{ (activeTicket.endAtMs || activeTicket.meta.end_time) ? formatClockOnly(activeTicket.endAtMs, activeTicket.meta.end_time) : '--:--' }}
+                  <strong class="pass-clock modal-clock" :class="{ 'is-empty': !activeTicket.hasEndClock }">
+                    {{ formatClockOnly(activeTicket.endAtMs, activeTicket.meta.end_time, activeTicket.hasEndClock) }}
                   </strong>
                 </div>
               </div>
