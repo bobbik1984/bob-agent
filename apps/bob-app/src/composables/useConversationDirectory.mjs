@@ -76,7 +76,26 @@ export function useConversationDirectory(props) {
    else delete next[key];
    remoteTitles.value = next;
   }
-  if (typeof window !== 'undefined') window.addEventListener('bob:remote-title-changed', onRemoteTitleChanged);
+  const liveOverrides = ref({});
+  function onSessionLiveState(event) {
+   const detail = event?.detail;
+   if (!detail?.connectionId || !detail?.sessionId) return;
+   const uid = `${detail.connectionId}:${detail.sessionId}`;
+   const st = String(detail.state || '').trim();
+   const prev = liveOverrides.value[uid];
+   if (prev?.state === st && prev?.reason === String(detail.reason || '')) return;
+   const next = { ...liveOverrides.value };
+   if (st === 'running' || st === 'waiting' || st === 'error' || st === 'idle') {
+    next[uid] = { state: st, reason: String(detail.reason || ''), at: Date.now() };
+   } else {
+    delete next[uid];
+   }
+   liveOverrides.value = next;
+  }
+  if (typeof window !== 'undefined') {
+   window.addEventListener('bob:remote-title-changed', onRemoteTitleChanged);
+   window.addEventListener('bob:session-live-state', onSessionLiveState);
+  }
   watch([()=>props.catalog,()=>props.syncRevision],()=>{loadLinks();void loadRemoteTitles();});
   const listKey=n=>readingKey(n.id,'directory',n.baseUrl||n.url||'');
   const display=nodes=>{const labels=new Map(deviceGroups(nodes).map(g=>[g.id,g.label]));const seenUids=new Set();const next=[];for(const n of nodes){for(const s of (cachedNodes.get(listKey(n))||[])){const uid=`${n.id}:${s.id}`;if(seenUids.has(uid))continue;seenUids.add(uid);next.push({...s,node:{...n,label:labels.get(n.deviceId||n.id)},remote:true,directoryStale:s.directoryStale||pathState(n)!=='readable',uid});}}if(JSON.stringify(next)!==JSON.stringify(remote.value))remote.value=next;};
@@ -112,9 +131,31 @@ export function useConversationDirectory(props) {
     }
    }));
    if(g!==generation)return;loading.value=false;}
+  let silentInFlight=false;
+  async function silentRefresh(){
+   if(silentInFlight||loading.value)return;
+   if(typeof document!=='undefined'&&document.visibilityState==='hidden')return;
+   const nodes=(props.nodes||[]).filter(n=>n.enabled!==false);
+   if(!nodes.length)return;
+   silentInFlight=true;
+   const g=generation;
+   try{
+    await Promise.all(nodes.map(async n=>{
+     const k=listKey(n), revision=readingCache.revision();
+     try{
+      const rows=await singleFlight(k,()=>checkPath(n,kernelBridge));
+      if(!Array.isArray(rows)||g!==generation)return;
+      cachedNodes.set(k,rows);
+      display(nodes);
+      await readingCache.put(k,rows,undefined,revision);
+     }catch{}
+    }));
+   }finally{silentInFlight=false;}
+  }
+  const livePollTimer=typeof setInterval==='function'?setInterval(()=>{void silentRefresh();},15000):null;
   watch(()=>JSON.stringify((props.nodes||[]).map(n=>[n.id,n.deviceId,n.enabled,n.baseUrl])),()=>{selectedNodes.value=deviceFilterKeys(selectedNodes.value,props.nodes||[]);return refresh()},{immediate:true});
   watch(()=>props.creationRevision,()=>refresh());
-  onUnmounted(()=>{if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);if(typeof window!=='undefined')window.removeEventListener('bob:remote-title-changed',onRemoteTitleChanged);generation++});
+  onUnmounted(()=>{if(rodTimer&&typeof clearInterval==='function')clearInterval(rodTimer);if(livePollTimer&&typeof clearInterval==='function')clearInterval(livePollTimer);if(typeof window!=='undefined'){window.removeEventListener('bob:remote-title-changed',onRemoteTitleChanged);window.removeEventListener('bob:session-live-state',onSessionLiveState);}generation++});
   const activeCatalogProjects = computed(() => activeProjects(props.catalog));
   const selectableProjectValue=s=>{const pid=association(s)?.project_id||s.project_id||'';if(pid===TEST_ARCHIVE_PROJECT_ID)return TEST_ARCHIVE_PROJECT_ID;return activeCatalogProjects.value.some(p=>p.id===pid)?pid:'';};
   async function renameRemote(session, clean) {
@@ -156,6 +197,6 @@ export function useConversationDirectory(props) {
     filterOptions, refresh, failures, loading, settledCount, totalCount, rodFrame, ryWorkCount,
     associationError, linksAvailable, linking, setProject, selectableProjectValue, activeCatalogProjects,
     isPinned, togglePin, groups, legacy, renameRemote,
-    rows, remote,
+    rows, remote, liveOverrides,
   };
 }

@@ -5524,6 +5524,22 @@ svg {
   animation: bobLivePulse 1.5s ease-in-out infinite;
 }
 
+.session-live-dot.state-running {
+  background: var(--accent-primary);
+  animation: bobLivePulse 1.5s ease-in-out infinite;
+}
+
+.session-live-dot.state-waiting {
+  background: var(--color-warning);
+  animation: bobLivePulse 1.3s ease-in-out infinite;
+}
+
+.session-live-dot.state-error {
+  background: var(--color-error);
+  animation: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-error) 24%, transparent);
+}
+
 .directory-row-title {
   display: inline-flex;
   align-items: center;
@@ -5557,6 +5573,16 @@ svg {
   line-height: 1.3;
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.group-live-pill.is-waiting {
+  background: var(--warning-soft);
+  color: var(--warning-text, var(--color-warning));
+}
+
+.group-live-pill.is-error {
+  background: var(--error-soft);
+  color: var(--error-text, var(--color-error));
 }
 
 .topbar-node-menu {

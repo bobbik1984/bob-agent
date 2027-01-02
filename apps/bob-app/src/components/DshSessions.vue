@@ -1425,6 +1425,18 @@ async function refreshActivity(g,id){
  }catch{if(g===generation)nodeActivity.value=null}
 }
 const activityLabel=computed(()=>stripDots(dshQuestionBlocking.value?t('dshQuestionWaiting'):sending.value?t('dshSendingWaitReceipt'):waitingNativeApproval(nativeDrafts.value)?t('nativeApprovalPending'):isExternalTerminalWaitingApproval.value?t('externalTerminalWaitingActivity',{harness:agentLabel.value}):isExternalCodexRunning.value&&!awaitingReply.value?t('codexExternalActiveBadge'):isExternalHolderBusy.value&&!awaitingReply.value?t('externalTerminalRunningActivity',{harness:agentLabel.value,pid:activeTerminalHolder.value?.pid||'?'}):replying.value?t('dshReplying'):nodeActivity.value?.running===true?t('dshNodeProcessing'):awaitingReply.value?t('dshAwaitingReply'):''));
+const currentSessionLiveState=computed(()=>{
+ if(!selected.value?.id||!connection.value)return '';
+ if(dshQuestionBlocking.value||waitingNativeApproval(nativeDrafts.value)||pendingNativeApprovals.value.length>0||isExternalTerminalWaitingApproval.value||(pendingPermissionElevation.value&&pendingPermissionElevation.value.sessionId===selected.value.id))return 'waiting';
+ const activelyRunning=Boolean(sending.value||replying.value||awaitingReply.value||nodeActivity.value?.running===true||isExternalHolderBusy.value);
+ if(!activelyRunning&&(error.value||pending.value?.execution_status==='error'||pending.value?.execution_status==='unknown'))return 'error';
+ if(activelyRunning)return 'running';
+ return 'idle';
+});
+watch([connection,()=>selected.value?.id,currentSessionLiveState,error],([cid,sid,st,err])=>{
+ if(typeof window==='undefined'||!cid||!sid||!st)return;
+ window.dispatchEvent(new CustomEvent('bob:session-live-state',{detail:{connectionId:cid,sessionId:sid,state:st,reason:st==='error'?String(err||''):''}}));
+},{immediate:true});
 const agentLabel=computed(()=>{const h=selected.value?.harness||history.value?.harness||'';const sid=String(selected.value?.id||'');if(h==='agy'||sid.startsWith('agy:'))return t('agyAgent');if(h==='grok'||sid.startsWith('grok:'))return 'Grok';if(h==='copilot'||sid.startsWith('copilot:'))return 'Copilot';if(h==='kimi'||sid.startsWith('kimi:'))return 'Kimi Code';if(h==='qoder'||sid.startsWith('qoder:'))return 'Qoder';if(h==='zcode'||sid.startsWith('zcode:'))return 'ZCode';if(h==='workbuddy'||sid.startsWith('workbuddy:'))return 'WorkBuddy';if(h==='goose'||sid.startsWith('goose:'))return 'Goose';if(h==='claude'||selected.value?.toolLabel==='Claude')return t('claudeAgent');if(h==='pi'||selected.value?.toolLabel==='Pi')return 'Pi';if(h==='codex'||selected.value?.toolLabel==='Codex')return 'Codex';return t('dshAgent');});
 function formatMessageTime(ts){
  if(ts===null||ts===undefined||ts===''||typeof ts==='boolean')return '';

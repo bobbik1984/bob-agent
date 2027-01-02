@@ -184,6 +184,72 @@ def _sessions_with_bob_streams():
     except Exception:
         return set()
 
+
+def _collect_live_session_states():
+    """Fast read-only snapshot of per-session live states ('running' | 'waiting' | 'error') from receipts.sqlite."""
+    conn = _readonly_receipts_conn()
+    if conn is None:
+        return {}
+    now_ms = _now()
+    states = {}
+    seen_latest = set()
+    prefix_map = {
+        'claude': 'claude-jsonl', 'grok': 'grok', 'codex': 'codex', 'agy': 'agy',
+        'pi': 'pi', 'copilot': 'copilot', 'kimi': 'kimi', 'qoder': 'qoder',
+        'zcode': 'zcode', 'workbuddy': 'workbuddy', 'goose': 'goose',
+    }
+    try:
+        with closing(conn) as db:
+            tbls = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if 'requests' not in tbls:
+                return {}
+            for sid, raw_body in db.execute('SELECT session, body FROM requests ORDER BY rowid DESC LIMIT 250').fetchall():
+                if not sid:
+                    continue
+                body = _j(raw_body)
+                if not isinstance(body, dict):
+                    continue
+                keys = [sid]
+                native_sid = str(body.get('native_session_id') or '').strip()
+                setup_harness = str(body.get('setup_harness') or '').strip().lower()
+                if native_sid and sid.startswith('setup:') and setup_harness in prefix_map:
+                    mapped = f"{prefix_map[setup_harness]}:{native_sid}"
+                    if mapped not in keys:
+                        keys.append(mapped)
+                for k in keys:
+                    if k in seen_latest:
+                        continue
+                    seen_latest.add(k)
+                    st = str(body.get('execution_status') or '').strip().lower()
+                    pid = body.get('pid')
+                    started_at = int(body.get('started_at') or 0)
+                    ended_at = int(body.get('ended_at') or started_at or 0)
+                    if st in ('accepted', 'running'):
+                        alive = bool(pid and _pid_alive(pid))
+                        fresh_start = bool(started_at and (now_ms - started_at) < 30_000)
+                        if alive or fresh_start:
+                            states[k] = {'state': 'running', 'reason': ''}
+                    elif st in ('error', 'unknown'):
+                        if ended_at and (now_ms - ended_at) < 1_200_000:
+                            states[k] = {'state': 'error', 'reason': str(body.get('error_code') or st)}
+            if 'native_permissions' in tbls:
+                for sid, raw_body in db.execute('SELECT session, body FROM native_permissions').fetchall():
+                    if not sid:
+                        continue
+                    entry = _j(raw_body)
+                    if not isinstance(entry, dict):
+                        continue
+                    if entry.get('status') != 'pending':
+                        continue
+                    exp = int(entry.get('expires_at') or 0)
+                    if exp and now_ms >= exp:
+                        continue
+                    if states.get(sid, {}).get('state') == 'running':
+                        states[sid] = {'state': 'waiting', 'reason': str(entry.get('title') or 'approval')}
+    except Exception:
+        pass
+    return states
+
 MAX_ROWS = 200
 REQUIRED = {'conversation_id', 'title', 'workspace_uris', 'last_modified_time', 'step_count', 'status'}
 SKIP_TYPES = (
@@ -225,15 +291,16 @@ def discover(data_dir, limit=100):
             raise ValueError('AGY_INDEX_SCHEMA_UNSUPPORTED')
         pred = "WHERE COALESCE(parent_conversation_id,'')=''" if 'parent_conversation_id' in cols else ''
         prev_col = "substr(preview,1,240)" if 'preview' in cols else "''"
+        wait_col = "COALESCE(has_waiting_steps,0)" if 'has_waiting_steps' in cols else "0"
         rows = db.execute(
             'SELECT conversation_id,substr(title,1,512),substr(workspace_uris,1,16385),'
-            'last_modified_time,step_count,status,' + prev_col + ' FROM conversation_summaries ' + pred +
+            'last_modified_time,step_count,status,' + prev_col + ',' + wait_col + ' FROM conversation_summaries ' + pred +
             ' ORDER BY last_modified_time DESC,conversation_id LIMIT ?', (limit + 1,)
         ).fetchall()
     active_sups = _active_agy_supervisors()
     streamed_sids = _sessions_with_bob_streams()
     out = []
-    for sid, title, enc, mod, cnt, st, prev in rows[:limit]:
+    for sid, title, enc, mod, cnt, st, prev, has_wait in rows[:limit]:
         try:
             if str(uuid.UUID(sid)) != sid:
                 raise ValueError()
@@ -250,7 +317,18 @@ def discover(data_dir, limit=100):
         full_sid = f'agy:{sid}'
         has_bob_stream = full_sid in streamed_sids
         readable = bool(has_tr or has_bob_stream)
-        cli_interrupted = bool(str(st or '').upper() == 'RUNNING' and full_sid not in active_sups)
+        st_upper = str(st or '').upper()
+        is_db_running = st_upper in ('RUNNING', 'CASCADE_RUN_STATUS_RUNNING')
+        ext_live_state = ''
+        ext_live_reason = ''
+        if (bool(has_wait) or is_db_running) and full_sid not in active_sups:
+            holder = _safe_agy_holder(full_sid, str(root))
+            if holder.get('waiting_approval'):
+                ext_live_state = 'waiting'
+                ext_live_reason = str(holder.get('waiting_tool') or 'approval')
+            elif holder.get('busy'):
+                ext_live_state = 'running'
+        cli_interrupted = bool(is_db_running and full_sid not in active_sups and not ext_live_state)
         resumable = bool(has_tr or loc or uris or has_bob_stream)
         prev_clean = _clean(prev) if prev else ''
         eff_title = title if (title and str(title).strip()) else (prev_clean or title)
@@ -260,7 +338,7 @@ def discover(data_dir, limit=100):
             fp_tr, ls_tr = _seek_digest(tf, 'agy')
             fp = fp_tr or fp
             ls = ls_tr or ls
-        out.append({
+        item_row = {
             'id': full_sid, 'nativeSessionId': sid, 'harness': 'agy', 'toolLabel': 'AGY',
             'title': eff_title, 'workspaceUris': uris,
             'updatedAt': mod, 'stepCount': cnt, 'nativeStatus': st, 'sourceKind': 'agy_index',
@@ -269,7 +347,14 @@ def discover(data_dir, limit=100):
             'historyReason': None if readable else ('AGY_HISTORY_CODEC_UNSUPPORTED' if loc else 'AGY_HISTORY_NOT_LOCAL'),
             'cliInterrupted': cli_interrupted, 'resumable': resumable,
             'resumeVerified': readable, 'bobInitiated': has_bob_stream,
-        })
+        }
+        if ext_live_state:
+            item_row['liveState'] = ext_live_state
+            item_row['running'] = (ext_live_state == 'running')
+            item_row['waitingApproval'] = (ext_live_state == 'waiting')
+            if ext_live_reason:
+                item_row['liveError'] = ext_live_reason
+        out.append(item_row)
     return {'schemaVersion': 1, 'sessions': out, 'hasMore': len(rows) > limit,
             'authentication': 'unverified', 'source': 'local_readonly_index'}
 
@@ -739,6 +824,26 @@ def discover_multi(cfg):
         discover_control_plane(cfg.get('controlPlaneDbs'), cfg.get('harnesses')),
     ):
         s.extend(x for x in extra if not _is_opt_runtime_session(x))
+    live_states = _collect_live_session_states()
+    if live_states:
+        for item in s:
+            sid = str(item.get('id') or '').strip()
+            if not sid and item.get('nativeSessionId'):
+                sid = f"agy:{item['nativeSessionId']}"
+            ls_info = live_states.get(sid)
+            if not ls_info:
+                continue
+            st = ls_info.get('state') or ''
+            existing = str(item.get('liveState') or '')
+            # Live waiting/running from Bob receipts overrides idle/stale; keep external waiting if Bob has no active waiting
+            chosen = st if st in ('waiting', 'running') else (existing or st)
+            if chosen:
+                item['liveState'] = chosen
+                item['running'] = (chosen == 'running')
+                item['waitingApproval'] = (chosen == 'waiting')
+                item['hasError'] = (chosen == 'error')
+                if ls_info.get('reason') and chosen in ('error', 'waiting'):
+                    item['liveError'] = ls_info['reason']
     return {'schemaVersion': 1, 'sessions': s, 'hasMore': False, 'authentication': 'unverified', 'source': 'local_readonly_index'}
 
 def _tstep(name, d):

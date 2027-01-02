@@ -1029,6 +1029,10 @@ fn normalize(connection: &str, s: &Value)->Result<Value,&'static str>{
         let readable=s["historyReadable"].as_bool().unwrap_or(true);
         let resumable=s["resumable"].as_bool().unwrap_or(readable);
         let cli_interrupted=s["cliInterrupted"].as_bool().unwrap_or(false);
+        let live_state=s["liveState"].as_str().unwrap_or("");
+        let running=s["running"].as_bool().unwrap_or(live_state=="running");
+        let waiting_approval=s["waitingApproval"].as_bool().unwrap_or(live_state=="waiting");
+        let has_error=s["hasError"].as_bool().unwrap_or(live_state=="error");
         return Ok(json!({
             "id":explicit_id,
             "nativeSessionId":native_id,
@@ -1048,6 +1052,11 @@ fn normalize(connection: &str, s: &Value)->Result<Value,&'static str>{
             "cliInterrupted":cli_interrupted,
             "resumable":resumable,
             "bobInitiated":s["bobInitiated"].as_bool().unwrap_or(false),
+            "liveState": if live_state.is_empty() { Value::Null } else { json!(live_state) },
+            "running": running,
+            "waitingApproval": waiting_approval,
+            "hasError": has_error,
+            "liveError": s["liveError"],
             "readOnlyDirectory":!readable
         }));
     }
@@ -1056,12 +1065,21 @@ fn normalize(connection: &str, s: &Value)->Result<Value,&'static str>{
     let uri=s["workspaceUris"].as_array().and_then(|x|x.first()).and_then(Value::as_str).unwrap_or("");
     let cli_interrupted=s["cliInterrupted"].as_bool().unwrap_or(false);
     let resumable=s["resumable"].as_bool().unwrap_or(!uri.is_empty() || s["historyReason"].as_str()==Some("AGY_HISTORY_CODEC_UNSUPPORTED"));
+    let live_state=s["liveState"].as_str().unwrap_or("");
+    let running=s["running"].as_bool().unwrap_or(live_state=="running");
+    let waiting_approval=s["waitingApproval"].as_bool().unwrap_or(live_state=="waiting");
+    let has_error=s["hasError"].as_bool().unwrap_or(live_state=="error");
     Ok(json!({"id":format!("agy:{id}"),"nativeSessionId":id,"connectionId":connection,
         "harness":"agy","toolLabel":"AGY","source_kind":"agy_native",
         "title":s["title"].as_str().filter(|x|!x.is_empty()).unwrap_or(id),
         "workspace":decode_file_uri(uri),"updated_at":s["updatedAt"],
         "nativeStatus":s["nativeStatus"],"cliInterrupted":cli_interrupted,"resumable":resumable,
         "bobInitiated":s["bobInitiated"].as_bool().unwrap_or(false),
+        "liveState": if live_state.is_empty() { Value::Null } else { json!(live_state) },
+        "running": running,
+        "waitingApproval": waiting_approval,
+        "hasError": has_error,
+        "liveError": s["liveError"],
         "historyReadable":false,"historyReason":s["historyReason"],"readOnlyDirectory":true}))
 }
 

@@ -209,6 +209,41 @@ def run_tests():
         assert probe._classify_acp_rpc_error({"code": -32000, "message": "Authentication required"}) == "HARNESS_AUTH_REQUIRED"
         assert probe._classify_acp_rpc_error({"code": -32603, "message": "other error"}) == "HARNESS_RESUME_REJECTED"
 
+        # 7. _collect_live_session_states surfaces running / waiting / recent error per session
+        receipts_db = root / "receipts.sqlite"
+        rcon = sqlite3.connect(receipts_db)
+        rcon.execute("CREATE TABLE requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, input_hash TEXT NOT NULL, body TEXT NOT NULL)")
+        rcon.execute("CREATE TABLE native_permissions (id TEXT PRIMARY KEY, request TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL)")
+        now_ms = int(time.time() * 1000)
+        rcon.execute(
+            "INSERT INTO requests VALUES (?, ?, ?, ?)",
+            ("r-run", "agy:run-1", "h1", json.dumps({"execution_status": "running", "pid": os.getpid(), "started_at": now_ms})),
+        )
+        rcon.execute(
+            "INSERT INTO requests VALUES (?, ?, ?, ?)",
+            ("r-wait", "codex:wait-1", "h2", json.dumps({"execution_status": "running", "pid": os.getpid(), "started_at": now_ms})),
+        )
+        rcon.execute(
+            "INSERT INTO native_permissions VALUES (?, ?, ?, ?)",
+            ("p-1", "r-wait", "codex:wait-1", json.dumps({"status": "pending", "title": "Bash", "expires_at": now_ms + 600000})),
+        )
+        rcon.execute(
+            "INSERT INTO requests VALUES (?, ?, ?, ?)",
+            ("r-err", "agy:err-1", "h3", json.dumps({"execution_status": "error", "error_code": "HARNESS_AUTH_REQUIRED", "ended_at": now_ms - 5000})),
+        )
+        rcon.commit()
+        rcon.close()
+        orig_ro = probe._readonly_receipts_conn
+        try:
+            probe._readonly_receipts_conn = lambda: sqlite3.connect(receipts_db.as_uri() + "?mode=ro", uri=True)
+            live = probe._collect_live_session_states()
+            assert live["agy:run-1"]["state"] == "running"
+            assert live["codex:wait-1"]["state"] == "waiting"
+            assert live["agy:err-1"]["state"] == "error"
+            assert live["agy:err-1"]["reason"] == "HARNESS_AUTH_REQUIRED"
+        finally:
+            probe._readonly_receipts_conn = orig_ro
+
     print("ALL_EXTERNAL_HOLDER_WAITING_TESTS_PASSED")
 
 

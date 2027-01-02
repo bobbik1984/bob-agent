@@ -1844,6 +1844,8 @@
   "orbStatusMixedRunning": "{local} 项后台 · {remote} 项跨节点运行中",
   "orbActiveWorkTitle": "正在推进的任务",
   "sessionRunningShort": "运行中",
+  "sessionWaitingShort": "等待确认或输入",
+  "sessionErrorShort": "执行出错",
   "nodeMenuAria": "节点与连接状态",
   "nodeMenuPrimaryTitle": "当前主控",
   "nodeMenuBoundTitle": "已绑定执行设备",

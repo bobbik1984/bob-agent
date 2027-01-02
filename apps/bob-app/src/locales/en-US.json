@@ -1842,6 +1842,8 @@
   "orbStatusMixedRunning": "{local} background · {remote} remote running",
   "orbActiveWorkTitle": "Active tasks",
   "sessionRunningShort": "Running",
+  "sessionWaitingShort": "Needs approval or input",
+  "sessionErrorShort": "Error",
   "nodeMenuAria": "Nodes and connection status",
   "nodeMenuPrimaryTitle": "Primary host",
   "nodeMenuBoundTitle": "Bound execution devices",

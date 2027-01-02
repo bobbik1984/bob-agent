@@ -8,7 +8,11 @@ import { nodeLabel as label, directoryStamp as stamp, groupIconKind, TEST_ARCHIV
 const props = defineProps({
   nodes: Array,
   activeRuns: { type: Array, default: () => [] },
+  orchestrationRuns: { type: Array, default: () => [] },
   activeTasks: { type: Array, default: () => [] },
+  workerTasks: { type: Array, default: () => [] },
+  pendingApprovals: { type: Array, default: () => [] },
+  mainStreaming: { type: Boolean, default: false },
   activeSessionId: { type: String, default: '' },
   activeConnectionId: { type: String, default: '' },
   catalog: Object,
@@ -32,7 +36,7 @@ const {
   toggleNodeFilter, toggleHarnessFilter, resetFilters, hasConnectedNodes, activeFilterCount,
   filterOptions, refresh, failures, loading, settledCount, totalCount, rodFrame, ryWorkCount,
   associationError, linksAvailable, linking, setProject, selectableProjectValue, activeCatalogProjects,
-  isPinned, togglePin, groups, legacy, renameRemote,
+  isPinned, togglePin, groups, legacy, renameRemote, liveOverrides,
 } = useConversationDirectory(props);
 
 const deleteDialog = ref(null);
@@ -242,15 +246,90 @@ const isSessionActive = s => {
   }
   return !props.activeConnectionId && s.id === props.activeSessionId;
 };
-const isSessionRunning = s => {
-  if (!s) return false;
-  if (s.has_running_execution || s.running || s.busy || s.status === 'running') return true;
-  if (s.remote) {
-    return (props.activeRuns || []).some(r => r && r.connection_id === s.node?.id && r.session_id === s.id);
+const RECENT_ERROR_WINDOW_MS = 20 * 60 * 1000;
+const sessionLiveState = s => {
+  if (!s) return '';
+  // 1. Live override from currently mounted remote session view (instant zero-latency sync)
+  if (s.remote && s.uid) {
+    const ov = liveOverrides.value?.[s.uid];
+    if (ov && (Date.now() - ov.at) < 90_000) {
+      if (ov.state === 'waiting' || ov.state === 'error' || ov.state === 'running') return ov.state;
+      if (ov.state === 'idle' && isSessionActive(s)) return '';
+    }
   }
-  return (props.activeTasks || []).some(tk => tk && tk.conversation_id === s.id);
+  const now = Date.now();
+  if (s.remote) {
+    const matchingRuns = (props.orchestrationRuns || []).filter(
+      r => r && r.connection_id === s.node?.id && r.session_id === s.id,
+    );
+    const activeMatch = (props.activeRuns || []).some(
+      r => r && r.connection_id === s.node?.id && r.session_id === s.id,
+    );
+    // Waiting confirmation / review takes priority over running
+    if (
+      s.liveState === 'waiting' ||
+      s.waitingApproval ||
+      matchingRuns.some(r => ['review_ready', 'waiting_review', 'awaiting_approval'].includes(String(r.status || '').toLowerCase()))
+    ) {
+      return 'waiting';
+    }
+    // Active execution (running)
+    if (
+      s.liveState === 'running' ||
+      s.has_running_execution ||
+      s.running ||
+      s.busy ||
+      s.status === 'running' ||
+      activeMatch ||
+      matchingRuns.some(r => ['dispatched', 'running', 'verifying', 'reviewing'].includes(String(r.status || '').toLowerCase()))
+    ) {
+      return 'running';
+    }
+    // Recent error state
+    if (
+      s.liveState === 'error' ||
+      s.hasError ||
+      matchingRuns.some(r => String(r.status || '').toLowerCase() === 'failed' && (!r.updated_at || now - Number(r.updated_at) < RECENT_ERROR_WINDOW_MS))
+    ) {
+      return 'error';
+    }
+    return '';
+  }
+  // Local / Main Agent conversations
+  const hasPendingApproval = (props.pendingApprovals || []).some(
+    a => a && (!a.status || a.status === 'pending') && (a.conversationId === s.id || a.conversation_id === s.id),
+  );
+  if (hasPendingApproval || s.liveState === 'waiting' || s.waitingApproval) return 'waiting';
+  const hasRunningLocal =
+    Boolean(s.has_running_execution || s.running || s.busy || s.status === 'running') ||
+    (props.activeTasks || []).some(tk => tk && tk.conversation_id === s.id) ||
+    (props.mainStreaming && isSessionActive(s));
+  if (hasRunningLocal) return 'running';
+  const hasRecentFailedTask = (props.workerTasks || []).some(
+    tk => tk && tk.conversation_id === s.id && String(tk.status || '').toLowerCase() === 'failed' && (!tk.updated_at || now - Number(tk.updated_at) < RECENT_ERROR_WINDOW_MS),
+  );
+  if (s.liveState === 'error' || s.hasError || hasRecentFailedTask) return 'error';
+  return '';
 };
-const groupRunningCount = group => (group?.items || []).filter(isSessionRunning).length;
+const isSessionRunning = s => sessionLiveState(s) === 'running';
+const sessionLiveTooltip = s => {
+  const st = sessionLiveState(s);
+  if (st === 'waiting') return t('sessionWaitingShort');
+  if (st === 'error') return t('sessionErrorShort');
+  if (st === 'running') return t('sessionRunningShort');
+  return '';
+};
+const groupLiveCounts = group => {
+  let error = 0, waiting = 0, running = 0;
+  for (const item of (group?.items || [])) {
+    const st = sessionLiveState(item);
+    if (st === 'error') error += 1;
+    else if (st === 'waiting') waiting += 1;
+    else if (st === 'running') running += 1;
+  }
+  return { error, waiting, running };
+};
+const groupRunningCount = group => groupLiveCounts(group).running;
 
 function confirmRename(session) {
   closeMenu();
@@ -416,7 +495,9 @@ const rowTooltip = s => {
       <svg v-else aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
       <span class="directory-heading-name">{{ group.isTestGroup ? t('testAndScratchSessions') : group.isUngroupedGroup ? t('ungroupedConversations') : group.isUnassignedGroup ? t('unassignedExplorations') : group.isRecentGroup ? t('modeRecentGroupTitle') : group.name }}</span>
       <small class="directory-heading-count">{{group.items.length}}</small>
-      <span v-if="groupRunningCount(group)>0" class="group-live-pill"><span class="session-live-dot" aria-hidden="true"></span>{{groupRunningCount(group)}}</span>
+      <span v-if="groupLiveCounts(group).error>0" class="group-live-pill is-error" :title="t('sessionErrorShort')"><span class="session-live-dot state-error" aria-hidden="true"></span>{{groupLiveCounts(group).error}}</span>
+      <span v-if="groupLiveCounts(group).waiting>0" class="group-live-pill is-waiting" :title="t('sessionWaitingShort')"><span class="session-live-dot state-waiting" aria-hidden="true"></span>{{groupLiveCounts(group).waiting}}</span>
+      <span v-if="groupLiveCounts(group).running>0" class="group-live-pill is-running" :title="t('sessionRunningShort')"><span class="session-live-dot state-running" aria-hidden="true"></span>{{groupLiveCounts(group).running}}</span>
       <span v-if="group.projectId" class="directory-group-actions">
        <button type="button" class="dir-ghost-btn" :title="t('newConversation')" :aria-label="t('newConversation')" @click.stop.prevent="emit('create-in-project', group.projectId)">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -435,7 +516,7 @@ const rowTooltip = s => {
       v-for="s in group.items"
       :key="s.uid"
       class="directory-compact-row"
-      :class="{ active: isSessionActive(s), 'is-running': isSessionRunning(s), 'menu-open': menuSession?.uid === s.uid }"
+      :class="{ active: isSessionActive(s), 'is-running': sessionLiveState(s) === 'running', 'is-waiting': sessionLiveState(s) === 'waiting', 'is-error': sessionLiveState(s) === 'error', 'menu-open': menuSession?.uid === s.uid }"
       :title="rowTooltip(s)"
       @click="select(s)"
      >
@@ -443,7 +524,7 @@ const rowTooltip = s => {
        <HarnessIcon :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" />
       </span>
       <span class="dir-row-title">{{ s.title }}</span>
-      <span v-if="isSessionRunning(s)" class="session-live-dot" :title="t('sessionRunningShort')" aria-hidden="true"></span>
+      <span v-if="sessionLiveState(s)" class="session-live-dot" :class="`state-${sessionLiveState(s)}`" :title="sessionLiveTooltip(s)" aria-hidden="true"></span>
       <span v-if="isPinned(s.uid)" class="dir-pin-mark" :title="t('unpinSessionLabel')" aria-hidden="true">
        <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
       </span>
@@ -474,7 +555,7 @@ const rowTooltip = s => {
      v-for="s in group.items"
      :key="s.uid"
      class="directory-compact-row standalone-row"
-     :class="{ active: isSessionActive(s), 'is-running': isSessionRunning(s), 'menu-open': menuSession?.uid === s.uid }"
+     :class="{ active: isSessionActive(s), 'is-running': sessionLiveState(s) === 'running', 'is-waiting': sessionLiveState(s) === 'waiting', 'is-error': sessionLiveState(s) === 'error', 'menu-open': menuSession?.uid === s.uid }"
      :title="rowTooltip(s)"
      @click="select(s)"
     >
@@ -482,7 +563,7 @@ const rowTooltip = s => {
       <HarnessIcon :class="{'tool-disabled':s.execution_enabled===false}" :title="s.execution_enabled===false?t('toolPolicyDisabled'):undefined" :session="s" :label="toolLabel(s)" />
      </span>
      <span class="dir-row-title">{{ s.title }}</span>
-     <span v-if="isSessionRunning(s)" class="session-live-dot" :title="t('sessionRunningShort')" aria-hidden="true"></span>
+     <span v-if="sessionLiveState(s)" class="session-live-dot" :class="`state-${sessionLiveState(s)}`" :title="sessionLiveTooltip(s)" aria-hidden="true"></span>
      <span v-if="isPinned(s.uid)" class="dir-pin-mark" :title="t('unpinSessionLabel')" aria-hidden="true">
       <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
      </span>
