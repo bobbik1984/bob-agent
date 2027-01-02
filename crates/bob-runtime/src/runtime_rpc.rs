@@ -493,7 +493,14 @@ pub fn dispatch_runtime_rpc(
             let mut bus = crate::tool_bus::BobToolBus::with_approval_store(data_dir)?;
             let mut app = LocalApp::open(&data_dir.join("kernel.sqlite"))
                 .map_err(|_| "KERNEL_STORE_UNAVAILABLE")?;
-            let outcome = bus.approve_once(approval_id, &mut app)?;
+            let outcome = bus
+                .approve_once(approval_id, &mut app)
+                .map_err(|e| match e.as_str() {
+                    "APPROVAL_NOT_FOUND" => "APPROVAL_NOT_FOUND",
+                    "APPROVAL_NOT_PENDING" => "APPROVAL_NOT_PENDING",
+                    "APPROVAL_EXPIRED" => "APPROVAL_EXPIRED",
+                    _ => "APPROVAL_EXECUTION_FAILED",
+                })?;
             match outcome {
                 crate::tool_bus::ToolBusOutcome::Executed { output, card } => {
                     Ok(json!({ "executed": true, "output": output, "card": card }))

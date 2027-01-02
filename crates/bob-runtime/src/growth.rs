@@ -513,6 +513,7 @@ pub fn propose_soul_update(
         created_at: now_ms,
         expires_at: now_ms + crate::tool_bus::APPROVAL_EXPIRY_MILLIS,
         status: crate::tool_bus::ApprovalStatus::Pending,
+        error_message: None,
     };
 
     if let Some(ref mut store) = bus.approval_store {

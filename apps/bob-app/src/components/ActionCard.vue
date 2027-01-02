@@ -238,10 +238,15 @@ const hasAnyItemCodeId = computed(() => normalizedItems.value.some(it => Boolean
 const decoratedFields = computed(() =>
   visibleFields.value.map(field => {
     const parsed = parseToneAndClean(field?.value);
+    const clean =
+      kind.value === 'approval' && parsed.text.length > 180
+        ? `${parsed.text.replace(/\s+/g, ' ').slice(0, 179)}…`
+        : parsed.text;
     return {
       label: field?.label || '',
-      value: parsed.text,
+      value: clean,
       tone: parsed.tone,
+      long: clean.length > 48 || clean.includes('\n'),
     };
   }),
 );
@@ -292,12 +297,36 @@ const compactSummary = computed(() => {
   return raw;
 });
 
+const APPROVAL_HIDDEN_KEYS = new Set([
+  'prompt',
+  'dod',
+  'content',
+  'script_content',
+  'scriptcontent',
+  'conversation_id',
+  'conversationid',
+  'project_id',
+  'projectid',
+  'request_id',
+  'requestid',
+  'autonomy_mode',
+  'autonomymode',
+  'max_auto_rounds',
+  'maxautorounds',
+]);
+
 const visibleFields = computed(() => {
   if (!Array.isArray(props.card?.fields)) return [];
   if (kind.value !== 'approval') return props.card.fields;
   return props.card.fields.filter(f => {
-    const lbl = String(f?.label || '').toLowerCase();
-    const val = String(f?.value || '');
+    const lbl = String(f?.label || '').trim().toLowerCase();
+    const val = String(f?.value || '').trim();
+    if (!val) return false;
+    if (APPROVAL_HIDDEN_KEYS.has(lbl)) return false;
+    // Hide raw 24+ hex node hashes when not human-readable
+    if ((lbl === 'connection_id' || lbl === 'connectionid') && /^[0-9a-f]{24,}$/i.test(val)) {
+      return false;
+    }
     // Hide long inline command/script walls from top-level KV rows; they live in collapsible Technical Details.
     if (['command', 'code', 'script', 'payload', 'body'].includes(lbl) && val.length > 120) {
       return false;
@@ -305,6 +334,10 @@ const visibleFields = computed(() => {
     return true;
   });
 });
+
+const hasExplicitProgressField = computed(() =>
+  visibleFields.value.some(f => /确认进度|confirmation|progress|scope/i.test(String(f?.label || ''))),
+);
 </script>
 
 <template>
@@ -450,7 +483,7 @@ const visibleFields = computed(() => {
           >{{ riskBadgeLabel }}</span>
         </div>
         <p v-if="compactSummary" class="card-summary">{{ compactSummary }}</p>
-        <p v-if="card.statusMessage" class="card-summary" style="color: var(--color-error, var(--danger)); margin-top: 4px;">{{ card.statusMessage }}</p>
+        <p v-if="card.statusMessage" class="card-summary card-error-msg">{{ card.statusMessage }}</p>
       </div>
 
       <span
@@ -462,12 +495,17 @@ const visibleFields = computed(() => {
 
     <!-- Key-Value Fields -->
     <div v-if="decoratedFields.length > 0" class="card-fields">
-      <div v-for="(field, index) in decoratedFields" :key="index" class="kv-row">
+      <div
+        v-for="(field, index) in decoratedFields"
+        :key="index"
+        class="kv-row"
+        :class="{ 'kv-row-stacked': field.long }"
+      >
         <span class="kv-label">
           <span v-if="field.tone !== 'neutral'" class="lin-dot" :class="`dot-${field.tone}`" aria-hidden="true"></span>
           <span>{{ field.label }}</span>
         </span>
-        <span class="kv-value">{{ field.value }}</span>
+        <span class="kv-value" :class="{ 'kv-value-long': field.long }">{{ field.value }}</span>
       </div>
     </div>
 
@@ -523,6 +561,7 @@ const visibleFields = computed(() => {
 
     <!-- Actions Section -->
     <footer v-if="isPending && (kind === 'approval' || kind === 'takeover' || kind === 'routine_draft')" class="card-actions">
+      <span v-if="kind === 'approval' && !hasExplicitProgressField" class="card-approval-hint">{{ t('cardApprovalFinalHint') }}</span>
       <!-- Secondary dismiss/reject button -->
       <button
         type="button"
@@ -817,6 +856,16 @@ const visibleFields = computed(() => {
   flex-shrink: 0;
 }
 
+.status-badge.status-running {
+  background: var(--accent-soft);
+  color: var(--accent-primary);
+}
+
+.status-badge.status-failed {
+  background: var(--error-soft);
+  color: var(--error-text);
+}
+
 .status-badge.status-approved {
   background: var(--success-soft);
   color: var(--success-text);
@@ -837,6 +886,12 @@ const visibleFields = computed(() => {
   font-size: var(--text-xs);
   color: var(--text-secondary);
   line-height: 1.5;
+}
+
+.card-error-msg {
+  color: var(--error-text, var(--color-error));
+  margin-top: 0.25rem;
+  font-weight: 500;
 }
 
 .lin-dot {
@@ -900,12 +955,32 @@ const visibleFields = computed(() => {
   flex-shrink: 0;
 }
 
+.kv-row-stacked {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+}
+
 .kv-value {
   color: var(--text-primary);
   font-weight: 450;
   text-align: right;
   word-break: break-word;
   font-variant-numeric: tabular-nums;
+}
+
+.kv-value-long {
+  text-align: left;
+  width: 100%;
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+
+.card-approval-hint {
+  margin-right: auto;
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+  line-height: 1.4;
 }
 
 .card-items {

@@ -342,6 +342,7 @@ mod tests {
             created_at,
             expires_at: created_at + 600_000,
             status: ApprovalStatus::Pending,
+            error_message: None,
         }
     }
 

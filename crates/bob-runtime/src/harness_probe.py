@@ -166,6 +166,10 @@ def environment():
     home = Path.home()
     env['PATH'] = os.pathsep.join(str(home / p) for p in
         ['.local/bin', '.npm-global/bin', '.cargo/bin', '.grok/bin']) + os.pathsep + env.get('PATH', '')
+    if sys.platform.startswith('linux') and not str(env.get('AGY_CLI_FORCE_FILE_TOKEN_STORAGE') or '').strip():
+        cli_dir = home / '.gemini' / 'antigravity-cli'
+        if (cli_dir / 'antigravity-oauth-token-unified').is_file() or (cli_dir / 'antigravity-oauth-token').is_file():
+            env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
     return env
 
 

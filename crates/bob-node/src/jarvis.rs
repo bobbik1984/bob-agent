@@ -73,6 +73,17 @@ pub fn card_to_wire(c: &StructuredCard) -> Value {
     })
 }
 
+pub fn approval_status_to_wire(s: bob_runtime::tool_bus::ApprovalStatus) -> &'static str {
+    match s {
+        bob_runtime::tool_bus::ApprovalStatus::Pending => "pending",
+        bob_runtime::tool_bus::ApprovalStatus::Approved => "approved",
+        bob_runtime::tool_bus::ApprovalStatus::Rejected => "rejected",
+        bob_runtime::tool_bus::ApprovalStatus::Expired => "expired",
+        bob_runtime::tool_bus::ApprovalStatus::Failed => "failed",
+        bob_runtime::tool_bus::ApprovalStatus::AutoDismissed => "auto_dismissed",
+    }
+}
+
 pub fn approval_card_to_wire(approval: &PendingApprovalCard) -> Value {
     json!({
         "id": approval.id,
@@ -84,7 +95,8 @@ pub fn approval_card_to_wire(approval: &PendingApprovalCard) -> Value {
         "fields": approval.card.fields,
         "technical_detail": approval.card.technical_detail,
         "technicalDetail": approval.card.technical_detail,
-        "status": "pending",
+        "status": approval_status_to_wire(approval.status),
+        "statusMessage": approval.error_message,
         "created_at": approval.created_at,
         "expires_at": approval.expires_at,
     })
@@ -2076,15 +2088,21 @@ pub fn approve(state: &Arc<Mutex<NodeContext>>, args: &Value) -> Result<Value, &
         crate::browser_ws::register_browser_tools(&mut bus, &data_dir);
     crate::orchestration::register_orchestration_tools(&mut bus, &data_dir);
         let mut store = PendingApprovalStore::open(&data_dir).map_err(|_| "APPROVALS_OPEN_FAILED")?;
-        store
-            .approve_once(approval_id, &bus, &mut guard.app)
-            .map_err(|_| "APPROVE_FAILED")?;
-        Ok(json!({
-            "ok": true,
-            "approvalId": approval_id,
-            "reply": "",
-            "cards": [],
-        }))
+        match store.approve_once(approval_id, &bus, &mut guard.app) {
+            Ok(_) => Ok(json!({
+                "ok": true,
+                "approvalId": approval_id,
+                "reply": "",
+                "cards": [],
+            })),
+            Err(err) => Ok(json!({
+                "ok": false,
+                "approvalId": approval_id,
+                "error": err,
+                "reply": format!("执行失败（{err}）"),
+                "cards": [],
+            })),
+        }
     }
 }
 
@@ -2237,15 +2255,21 @@ pub fn approve_with_ctx(ctx: &mut NodeContext, args: &Value) -> Result<Value, &'
         crate::browser_ws::register_browser_tools(&mut bus, &data_dir);
     crate::orchestration::register_orchestration_tools(&mut bus, &data_dir);
         let mut store = PendingApprovalStore::open(&data_dir).map_err(|_| "APPROVALS_OPEN_FAILED")?;
-        store
-            .approve_once(approval_id, &bus, &mut ctx.app)
-            .map_err(|_| "APPROVE_FAILED")?;
-        Ok(json!({
-            "ok": true,
-            "approvalId": approval_id,
-            "reply": "",
-            "cards": [],
-        }))
+        match store.approve_once(approval_id, &bus, &mut ctx.app) {
+            Ok(_) => Ok(json!({
+                "ok": true,
+                "approvalId": approval_id,
+                "reply": "",
+                "cards": [],
+            })),
+            Err(err) => Ok(json!({
+                "ok": false,
+                "approvalId": approval_id,
+                "error": err,
+                "reply": format!("执行失败（{err}）"),
+                "cards": [],
+            })),
+        }
     }
 }
 
@@ -2373,15 +2397,21 @@ pub fn approve_direct(data_dir: &Path, args: &Value) -> Result<Value, &'static s
     crate::orchestration::register_orchestration_tools(&mut bus, data_dir);
         let mut store =
             PendingApprovalStore::open(data_dir).map_err(|_| "APPROVALS_OPEN_FAILED")?;
-        store
-            .approve_once(approval_id, &bus, &mut app)
-            .map_err(|_| "APPROVE_FAILED")?;
-        Ok(json!({
-            "ok": true,
-            "approvalId": approval_id,
-            "reply": "",
-            "cards": [],
-        }))
+        match store.approve_once(approval_id, &bus, &mut app) {
+            Ok(_) => Ok(json!({
+                "ok": true,
+                "approvalId": approval_id,
+                "reply": "",
+                "cards": [],
+            })),
+            Err(err) => Ok(json!({
+                "ok": false,
+                "approvalId": approval_id,
+                "error": err,
+                "reply": format!("执行失败（{err}）"),
+                "cards": [],
+            })),
+        }
     }
 }
 
@@ -2993,6 +3023,7 @@ mod tests {
             created_at: 1000,
             expires_at: 2000,
             status: bob_runtime::tool_bus::ApprovalStatus::Pending,
+            error_message: None,
         };
         let wire_appr = event_to_wire_json(&JarvisStreamEvent::ApprovalRequired { approval }, None);
         assert_eq!(wire_appr["type"], "approval_required");

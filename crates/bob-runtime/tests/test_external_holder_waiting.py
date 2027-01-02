@@ -198,6 +198,17 @@ def run_tests():
             probe._proc_fd_targets = orig_fds
             probe._is_bob_owned_proc = orig_owned
 
+        # 6. Headless Linux AGY env preparation + ACP auth error classification
+        token_file = cli_dir / "antigravity-oauth-token-unified"
+        token_file.write_text("dummy", encoding="utf-8")
+        linux_env = probe._prepare_agy_env({"PATH": "/usr/bin", "OPENROUTER_API_KEY": "sk-x"}, home_dir=root, platform="linux")
+        assert linux_env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") == "1"
+        assert "OPENROUTER_API_KEY" not in linux_env
+        win_env = probe._prepare_agy_env({"PATH": "C:\\bin"}, home_dir=root, platform="win32")
+        assert "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" not in win_env
+        assert probe._classify_acp_rpc_error({"code": -32000, "message": "Authentication required"}) == "HARNESS_AUTH_REQUIRED"
+        assert probe._classify_acp_rpc_error({"code": -32603, "message": "other error"}) == "HARNESS_RESUME_REJECTED"
+
     print("ALL_EXTERNAL_HOLDER_WAITING_TESTS_PASSED")
 
 

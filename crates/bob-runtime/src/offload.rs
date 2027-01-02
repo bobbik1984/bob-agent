@@ -1061,6 +1061,20 @@ fn node_label_for(nodes: &[(String, String, String, bool)], conn_id: &str) -> St
     conn_id.chars().take(12).collect()
 }
 
+/// Resolves a connection ID (including 64-char hex node IDs) into a friendly display label
+/// such as `"DevNode"`, `"GpuPc"`, or `"local"`.
+pub fn display_node_label(data_dir: &Path, conn_id: &str) -> String {
+    let trimmed = conn_id.trim();
+    if trimmed.is_empty() {
+        return "auto".to_string();
+    }
+    if trimmed.eq_ignore_ascii_case("local") {
+        return "local".to_string();
+    }
+    let nodes = load_node_label_map(data_dir);
+    node_label_for(&nodes, trimmed)
+}
+
 fn collect_cached_session_workspaces(data_dir: &Path) -> HashMap<(String, String), String> {
     let mut map = HashMap::new();
     let Ok(entries) = std::fs::read_dir(data_dir) else {

@@ -382,18 +382,30 @@ export function useJarvisHome(ctx = {}) {
     return list;
   }
 
+  const TERMINAL_CARD_STATUSES = new Set(['approved', 'rejected', 'failed', 'expired', 'auto_dismissed']);
+
   function upsertApproval(card) {
-    const idx = pendingApprovals.value.findIndex(a => a.id === card.id);
+    const normalized = {
+      ...card,
+      ...(card?.error_message && !card?.statusMessage ? { statusMessage: card.error_message } : {}),
+    };
+    const idx = pendingApprovals.value.findIndex(a => a.id === normalized.id);
     if (idx !== -1) {
-      pendingApprovals.value.splice(idx, 1, { ...pendingApprovals.value[idx], ...card });
+      const prev = pendingApprovals.value[idx];
+      const incomingStatus = normalized.status || 'pending';
+      // Never let a racing/stale poll revert an already-resolved or failed card back to pending.
+      if (TERMINAL_CARD_STATUSES.has(prev?.status) && incomingStatus === 'pending') {
+        return;
+      }
+      pendingApprovals.value.splice(idx, 1, { ...prev, ...normalized });
     } else {
-      pendingApprovals.value.push(card);
+      pendingApprovals.value.push(normalized);
     }
-    if (card?.id && (!card.status || card.status === 'pending')) {
+    if (normalized?.id && (!normalized.status || normalized.status === 'pending')) {
       globalThis.__bobApprovalNotifications?.notifyPendingApproval?.({
-        id: String(card.id),
-        title: String(card.title || 'Bob'),
-        body: String(card.summary || card.technicalDetail || ''),
+        id: String(normalized.id),
+        title: String(normalized.title || 'Bob'),
+        body: String(normalized.summary || normalized.technicalDetail || ''),
       });
     }
   }

@@ -787,6 +787,7 @@ pub fn register_browser_tools(bus: &mut BobToolBus, data_dir: &Path) {
                         created_at: (now * 1000) as i64,
                         expires_at: ((now + 600) * 1000) as i64,
                         status: ApprovalStatus::Pending,
+                        error_message: None,
                     };
 
                     if let Ok(mut store) = PendingApprovalStore::open(&d) {
@@ -965,6 +966,7 @@ pub fn register_browser_tools(bus: &mut BobToolBus, data_dir: &Path) {
                     created_at: (now * 1000) as i64,
                     expires_at: ((now + 600) * 1000) as i64,
                     status: ApprovalStatus::Pending,
+                    error_message: None,
                 };
 
                 if let Ok(mut store) = PendingApprovalStore::open(&d) {

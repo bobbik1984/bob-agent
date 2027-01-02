@@ -4823,6 +4823,32 @@ def _strip_payg_env(env):
     return cleaned
 
 
+def _prepare_agy_env(env, home_dir=None, platform=None):
+    cleaned = _strip_payg_env(env)
+    if not isinstance(cleaned, dict):
+        return cleaned
+    plat = platform if platform is not None else sys.platform
+    if plat.startswith('linux') and not str(cleaned.get('AGY_CLI_FORCE_FILE_TOKEN_STORAGE') or '').strip():
+        home = Path(home_dir) if home_dir is not None else Path.home()
+        cli_dir = home / '.gemini' / 'antigravity-cli'
+        if (cli_dir / 'antigravity-oauth-token-unified').is_file() or (cli_dir / 'antigravity-oauth-token').is_file():
+            cleaned['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] = '1'
+    return cleaned
+
+
+def _classify_acp_rpc_error(err_obj):
+    if isinstance(err_obj, dict):
+        code = err_obj.get('code')
+        msg = str(err_obj.get('message') or '').lower()
+        if code == -32000 or 'authentication required' in msg or 'not signed in' in msg or 'auth_required' in msg:
+            return 'HARNESS_AUTH_REQUIRED'
+    elif isinstance(err_obj, str):
+        low = err_obj.lower()
+        if 'authentication required' in low or 'not signed in' in low or 'auth_required' in low:
+            return 'HARNESS_AUTH_REQUIRED'
+    return 'HARNESS_RESUME_REJECTED'
+
+
 class AgyAcpSession:
     """One official connection; load replay is never a new execution event."""
     def __init__(self, exe, raw, cwd, env, acp_cmd=None):
@@ -4831,7 +4857,7 @@ class AgyAcpSession:
         self.available_models = []
         cmd = acp_cmd or [exe, 'acp', '--stdio']
         target_name = os.path.basename(str(cmd[0] if cmd else exe)).lower()
-        effective_env = _strip_payg_env(env) if target_name.startswith('agy') else env
+        effective_env = _prepare_agy_env(env) if target_name.startswith('agy') else env
         self.pipe = NativePipe(cmd, cwd, effective_env)
         try:
             result = self.control('initialize', {'protocolVersion': 1,
@@ -4913,7 +4939,7 @@ class AgyAcpSession:
             # Consume these without storing them under the next request ID.
             if frame.get('method'): continue
             if frame.get('id') != wanted: continue
-            if 'error' in frame: raise ValueError('HARNESS_RESUME_REJECTED')
+            if 'error' in frame: raise ValueError(_classify_acp_rpc_error(frame.get('error')))
             return frame.get('result') or {}
         raise ValueError('HARNESS_TIMEOUT')
 

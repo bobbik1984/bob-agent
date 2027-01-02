@@ -75,6 +75,8 @@ pub enum ApprovalStatus {
     Approved,
     Rejected,
     Expired,
+    #[serde(alias = "failed")]
+    Failed,
     #[serde(alias = "auto_dismissed")]
     AutoDismissed,
 }
@@ -88,6 +90,8 @@ pub struct PendingApprovalCard {
     pub created_at: i64,
     pub expires_at: i64,
     pub status: ApprovalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,31 +203,40 @@ impl PendingApprovalStore {
         approval_id: &str,
         bus: &BobToolBus,
         app: &mut LocalApp,
-    ) -> Result<ToolBusOutcome, &'static str> {
+    ) -> Result<ToolBusOutcome, String> {
         let now = crate::now_millis();
         let approval = self
             .data
             .approvals
             .iter_mut()
             .find(|a| a.id == approval_id)
-            .ok_or("APPROVAL_NOT_FOUND")?;
+            .ok_or_else(|| "APPROVAL_NOT_FOUND".to_string())?;
 
         if approval.status != ApprovalStatus::Pending {
-            return Err("APPROVAL_NOT_PENDING");
+            return Err("APPROVAL_NOT_PENDING".to_string());
         }
         if now >= approval.expires_at {
             approval.status = ApprovalStatus::Expired;
             let _ = self.save_atomic();
-            return Err("APPROVAL_EXPIRED");
+            return Err("APPROVAL_EXPIRED".to_string());
         }
 
-        let outcome = bus
-            .execute_bypassing_approval(&approval.tool_name, &approval.args, app)
-            .map_err(|_| "APPROVAL_EXECUTION_FAILED")?;
-
-        approval.status = ApprovalStatus::Approved;
-        let _ = self.save_atomic();
-        Ok(outcome)
+        let tool_name = approval.tool_name.clone();
+        let args = approval.args.clone();
+        match bus.execute_bypassing_approval(&tool_name, &args, app) {
+            Ok(outcome) => {
+                approval.status = ApprovalStatus::Approved;
+                approval.error_message = None;
+                let _ = self.save_atomic();
+                Ok(outcome)
+            }
+            Err(err) => {
+                approval.status = ApprovalStatus::Failed;
+                approval.error_message = Some(err.clone());
+                let _ = self.save_atomic();
+                Err(format!("APPROVAL_EXECUTION_FAILED: {err}"))
+            }
+        }
     }
 
     pub fn reject(&mut self, approval_id: &str) -> Result<(String, Value), &'static str> {
@@ -1481,6 +1494,7 @@ impl BobToolBus {
                         created_at: now,
                         expires_at: now + APPROVAL_EXPIRY_MILLIS,
                         status: ApprovalStatus::Pending,
+                        error_message: None,
                     };
                     if let Some(store) = self.approval_store.as_mut() {
                         let _ = store.insert(pending.clone());
@@ -1514,6 +1528,7 @@ impl BobToolBus {
                         created_at: now,
                         expires_at: now + APPROVAL_EXPIRY_MILLIS,
                         status: ApprovalStatus::Pending,
+                        error_message: None,
                     };
                     if let Some(store) = self.approval_store.as_mut() {
                         let _ = store.insert(pending.clone());
@@ -1537,6 +1552,7 @@ impl BobToolBus {
                         created_at: now,
                         expires_at: now + APPROVAL_EXPIRY_MILLIS,
                         status: ApprovalStatus::Pending,
+                        error_message: None,
                     };
                     if let Some(store) = self.approval_store.as_mut() {
                         let _ = store.insert(pending.clone());
@@ -3317,6 +3333,34 @@ impl BobToolBus {
         }
     }
 
+    fn resolve_node_display(&self, raw_conn: &str) -> String {
+        let trimmed = raw_conn.trim();
+        if trimmed.is_empty() {
+            return "自动选择".to_string();
+        }
+        if let Some(dir) = self.data_dir.as_deref() {
+            return crate::offload::display_node_label(dir, trimmed);
+        }
+        if trimmed.len() > 24 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+            return trimmed.chars().take(12).collect();
+        }
+        trimmed.to_string()
+    }
+
+    fn truncate_single_line(raw: &str, max_chars: usize) -> String {
+        let collapsed: String = raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let count = collapsed.chars().count();
+        if count <= max_chars {
+            collapsed
+        } else {
+            let cut: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+            format!("{cut}…")
+        }
+    }
+
     fn create_approval_card(
         &self,
         approval_id: &str,
@@ -3324,81 +3368,189 @@ impl BobToolBus {
         args: &Value,
     ) -> StructuredCard {
         let title = match spec.name.as_str() {
-            "schedule_delete" => "Confirm Schedule Deletion".to_string(),
-            "dispatch_to_node_session" => "Confirm Remote Node Task Dispatch".to_string(),
-            "node_bootstrap_workspace" => "Confirm Project Workspace Bootstrap".to_string(),
-            "offload_compute_job" => "Confirm Stateless GPU / Compute Offload".to_string(),
-            "mcp_add" => "Confirm External Remote MCP Server Addition".to_string(),
-            "soul_update" => "Confirm SOUL Persona Evolution".to_string(),
-            "host_write_file" => "Confirm Host File Write".to_string(),
-            "host_run_command" => "Confirm Host Command Execution".to_string(),
-            other => format!("Approve Action: {}", other),
+            "schedule_delete" => "确认删除日程/待办".to_string(),
+            "dispatch_to_node_session" => "确认派发远程节点任务".to_string(),
+            "node_bootstrap_workspace" => "确认初始化项目工作区".to_string(),
+            "offload_compute_job" => "确认派发算力 / GPU 任务".to_string(),
+            "mcp_add" => "确认接入外部 MCP 服务".to_string(),
+            "soul_update" => "确认更新 Bob 助手设定".to_string(),
+            "host_write_file" => "确认写入本机文件".to_string(),
+            "host_run_command" => "确认执行本机命令".to_string(),
+            other => format!("确认执行操作：{other}"),
         };
+
+        let mut fields: Vec<CardField> = Vec::new();
         let summary = match spec.name.as_str() {
             "schedule_delete" => {
                 let id = args.get("id").and_then(Value::as_str).unwrap_or("unknown");
-                format!("Requesting confirmation to delete schedule item '{}'", id)
+                fields.push(CardField {
+                    label: "条目 ID".to_string(),
+                    value: id.to_string(),
+                });
+                fields.push(CardField {
+                    label: "确认进度".to_string(),
+                    value: "最终确认 · 批准后立即删除".to_string(),
+                });
+                format!("即将删除日程/待办条目「{id}」。")
             }
             "dispatch_to_node_session" => {
-                let conn = args
+                let raw_conn = args
                     .get("connection_id")
+                    .or_else(|| args.get("connectionId"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                let node_display = raw_conn
+                    .map(|c| self.resolve_node_display(c))
+                    .unwrap_or_else(|| "自动路由节点".to_string());
                 let proj = args
                     .get("project")
                     .or_else(|| args.get("project_id"))
+                    .or_else(|| args.get("projectId"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let target_desc = match (proj, conn) {
-                    (Some(p), Some(c)) => format!("project '{p}' on node '{c}'"),
-                    (Some(p), None) => format!("project '{p}' (auto-routed node)"),
-                    (None, Some(c)) => format!("node '{c}'"),
-                    (None, None) => "target node".to_string(),
-                };
+                let task_title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let goal = args
+                    .get("goal")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let prompt = args
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
                 let sess = args
                     .get("session_id")
+                    .or_else(|| args.get("sessionId"))
                     .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty());
-                let harness = args.get("harness").and_then(Value::as_str).unwrap_or("codex");
-                let mode = args.get("autonomy_mode").and_then(Value::as_str).unwrap_or("L1");
-                let verify_suffix = if args
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let harness = args
+                    .get("harness")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("codex");
+                let model = args
+                    .get("model")
+                    .or_else(|| args.get("modelOverride"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let ws = args
+                    .get("workspace")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let mode = args
+                    .get("autonomy_mode")
+                    .or_else(|| args.get("autonomyMode"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("L1");
+                let stage = args
+                    .get("stage")
+                    .and_then(Value::as_str)
+                    .unwrap_or("execute");
+                let has_verify = args
                     .get("verify_offload")
                     .or_else(|| args.get("verifyOffload"))
-                    .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
-                {
-                    " + auto GPU render & visual review"
-                } else {
-                    ""
+                    .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
+                let dod_count = args
+                    .get("dod")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+
+                let harness_label = match harness.to_ascii_lowercase().as_str() {
+                    "agy" => "AGY",
+                    "codex" => "Codex",
+                    "claude" => "Claude",
+                    "dsh" => "DSH",
+                    "grok" => "Grok",
+                    "pi" => "Pi",
+                    "copilot" => "Copilot",
+                    _ => harness,
                 };
-                if let Some(s) = sess {
-                    format!(
-                        "Requesting authorization to dispatch prompt to {} (session '{}', mode {}{})",
-                        target_desc, s, mode, verify_suffix
-                    )
-                } else {
-                    let ws = args.get("workspace").and_then(Value::as_str).unwrap_or("");
-                    if ws.is_empty() {
-                        format!(
-                            "Requesting authorization to run {} task for {} (mode {}{})",
-                            harness, target_desc, mode, verify_suffix
-                        )
-                    } else {
-                        format!(
-                            "Requesting authorization to start new {} session for {} in '{}' (mode {}{})",
-                            harness, target_desc, ws, mode, verify_suffix
-                        )
-                    }
+                let target_tool = match model {
+                    Some(m) => format!("{node_display} · {harness_label} ({m})"),
+                    None => format!("{node_display} · {harness_label}"),
+                };
+
+                if let Some(t) = task_title {
+                    fields.push(CardField {
+                        label: "任务".to_string(),
+                        value: Self::truncate_single_line(t, 96),
+                    });
                 }
+                fields.push(CardField {
+                    label: "执行节点与工具".to_string(),
+                    value: target_tool,
+                });
+                if let Some(w) = ws {
+                    fields.push(CardField {
+                        label: "工作目录".to_string(),
+                        value: w.to_string(),
+                    });
+                } else if let Some(p) = proj {
+                    fields.push(CardField {
+                        label: "所属项目".to_string(),
+                        value: p.to_string(),
+                    });
+                }
+                let session_mode = if sess.is_some() { "续接已有会话" } else { "新建独立会话" };
+                let auto_desc = match mode {
+                    "L2" => "自动迭代修错 (L2)",
+                    "L3" => "多轮自主推进 (L3)",
+                    _ => "单轮完成后汇报 (L1)",
+                };
+                let mut exec_parts = vec![session_mode.to_string(), auto_desc.to_string()];
+                if has_verify {
+                    exec_parts.push("含 GPU 渲染与视觉评审".to_string());
+                }
+                if dod_count > 0 {
+                    exec_parts.push(format!("{dod_count} 项验收条件"));
+                }
+                fields.push(CardField {
+                    label: "执行方式".to_string(),
+                    value: exec_parts.join(" · "),
+                });
+                fields.push(CardField {
+                    label: "确认进度".to_string(),
+                    value: if stage == "release" {
+                        "发布前最终确认 · 批准后才推进发布".to_string()
+                    } else {
+                        "最终确认 · 批准后直接派发后台运行，无需再次审批".to_string()
+                    },
+                });
+
+                let concise_goal = goal
+                    .or(task_title)
+                    .unwrap_or(prompt);
+                Self::truncate_single_line(concise_goal, 130)
             }
             "node_bootstrap_workspace" => {
-                let conn = args.get("connection_id").and_then(Value::as_str).unwrap_or("local");
+                let raw_conn = args.get("connection_id").and_then(Value::as_str).unwrap_or("local");
+                let node_display = self.resolve_node_display(raw_conn);
                 let slug = args.get("slug").and_then(Value::as_str).unwrap_or("");
-                if let Some(url) = args.get("git_url").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-                    format!("Requesting authorization to clone '{}' into '{}' on node '{}' and authorize workspace", url, slug, conn)
+                let git_url = args.get("git_url").and_then(Value::as_str).filter(|s| !s.trim().is_empty());
+                fields.push(CardField { label: "目标节点".to_string(), value: node_display.clone() });
+                if !slug.is_empty() {
+                    fields.push(CardField { label: "目录名称".to_string(), value: slug.to_string() });
+                }
+                if let Some(url) = git_url {
+                    fields.push(CardField { label: "Git 仓库".to_string(), value: Self::truncate_single_line(url, 100) });
+                }
+                fields.push(CardField { label: "确认进度".to_string(), value: "最终确认 · 批准后立即创建并授权工作区".to_string() });
+                if let Some(url) = git_url {
+                    format!("将在 {node_display} 克隆仓库并授权工作区「{slug}」（{url}）。")
                 } else {
-                    format!("Requesting authorization to create and authorize workspace '{}' on node '{}'", slug, conn)
+                    format!("将在 {node_display} 创建并授权项目目录「{slug}」。")
                 }
             }
             "offload_compute_job" => {
@@ -3414,19 +3566,26 @@ impl BobToolBus {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                let src = args
+                let raw_src = args
                     .get("source_connection_id")
                     .or_else(|| args.get("sourceConnectionId"))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or(proj)
-                    .unwrap_or("auto-project");
-                let tgt = args
+                    .filter(|s| !s.is_empty());
+                let src_display = raw_src
+                    .map(|c| self.resolve_node_display(c))
+                    .or_else(|| proj.map(ToString::to_string))
+                    .unwrap_or_else(|| "自动定位项目".to_string());
+                let raw_tgt = args
                     .get("target_connection_id")
                     .or_else(|| args.get("targetConnectionId"))
                     .and_then(Value::as_str)
                     .unwrap_or("auto");
+                let tgt_display = if raw_tgt.eq_ignore_ascii_case("auto") {
+                    "自动挑选在线 GPU 节点".to_string()
+                } else {
+                    self.resolve_node_display(raw_tgt)
+                };
                 let mut details: Vec<String> = Vec::new();
                 if let Some(m) = args.get("mode").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                     details.push(format!("mode={m}"));
@@ -3465,58 +3624,76 @@ impl BobToolBus {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
                 if has_inline_script {
-                    details.push("EXECUTES INLINE SCRIPT ON WORKER".to_string());
+                    details.push("含自定义脚本执行".to_string());
                 } else if let Some(sp) = script_path {
-                    details.push(format!("EXECUTES SCRIPT '{sp}' ON WORKER"));
-                } else if jt == "godot_run" {
-                    details.push("EXECUTES GODOT PROJECT ON WORKER".to_string());
+                    details.push(format!("脚本 {sp}"));
                 }
-                let detail_str = if details.is_empty() {
-                    String::new()
-                } else {
-                    format!(" [{}]", details.join(", "))
-                };
-                format!(
-                    "Requesting authorization to run stateless '{}' offload (source '{}', target '{}'){}",
-                    jt, src, tgt, detail_str
-                )
+                fields.push(CardField { label: "算力类型".to_string(), value: jt.to_string() });
+                fields.push(CardField { label: "来源项目".to_string(), value: src_display.clone() });
+                fields.push(CardField { label: "目标算力节点".to_string(), value: tgt_display.clone() });
+                if !details.is_empty() {
+                    fields.push(CardField { label: "参数摘要".to_string(), value: details.join(" · ") });
+                }
+                fields.push(CardField { label: "确认进度".to_string(), value: "最终确认 · 批准后直接派发算力执行".to_string() });
+                format!("将把「{src_display}」的 {jt} 任务派发至 {tgt_display} 执行。")
             }
             "mcp_add" => {
                 let name = args.get("name").and_then(Value::as_str).unwrap_or("unknown");
                 let url = args.get("url").and_then(Value::as_str).unwrap_or("");
-                format!(
-                    "Requesting authorization to connect external remote HTTPS MCP server '{}' at '{}'",
-                    name, url
-                )
+                fields.push(CardField { label: "服务名称".to_string(), value: name.to_string() });
+                fields.push(CardField { label: "服务地址".to_string(), value: Self::truncate_single_line(url, 120) });
+                fields.push(CardField { label: "确认进度".to_string(), value: "最终确认 · 批准后立即接入".to_string() });
+                format!("即将接入外部 HTTPS MCP 服务「{name}」。")
             }
             "soul_update" => {
-                "Requesting confirmation to evolve Bob's core persona in SOUL.md based on recent interaction insights.".to_string()
+                fields.push(CardField { label: "目标文件".to_string(), value: "SOUL.md".to_string() });
+                fields.push(CardField { label: "确认进度".to_string(), value: "最终确认 · 批准后更新助手设定".to_string() });
+                "基于近期协作偏好更新 Bob 助手核心设定（SOUL.md）。".to_string()
             }
             "host_write_file" => {
                 let p = args.get("file_path").or_else(|| args.get("path")).and_then(Value::as_str).unwrap_or("unknown");
                 let len = args.get("content").and_then(Value::as_str).map(|s| s.len()).unwrap_or(0);
-                format!("Requesting authorization to write file '{}' ({} bytes)", p, len)
+                fields.push(CardField { label: "目标文件".to_string(), value: p.to_string() });
+                fields.push(CardField { label: "写入大小".to_string(), value: format!("{len} 字节") });
+                fields.push(CardField { label: "确认进度".to_string(), value: "单步写入确认".to_string() });
+                format!("即将写入文件「{p}」（{len} 字节）。")
             }
             "host_run_command" => {
                 let cmd = args.get("command").and_then(Value::as_str).unwrap_or("");
                 let cwd = args.get("cwd").and_then(Value::as_str).unwrap_or("workspace");
-                format!("Requesting authorization to execute command '{}' in '{}'", cmd, cwd)
+                let cmd_preview = Self::truncate_single_line(cmd, 110);
+                fields.push(CardField { label: "命令摘要".to_string(), value: cmd_preview.clone() });
+                fields.push(CardField { label: "工作目录".to_string(), value: cwd.to_string() });
+                fields.push(CardField { label: "确认进度".to_string(), value: "单步命令确认 · 完整脚本见下方细节".to_string() });
+                format!("将在 {cwd} 执行命令：{cmd_preview}")
             }
-            _ => spec.description.clone(),
+            _ => {
+                if let Value::Object(map) = args {
+                    for (k, v) in map {
+                        let low = k.to_ascii_lowercase();
+                        if matches!(
+                            low.as_str(),
+                            "prompt" | "dod" | "content" | "script_content" | "scriptcontent" | "conversation_id" | "conversationid" | "request_id" | "requestid"
+                        ) {
+                            continue;
+                        }
+                        let raw_val = match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        fields.push(CardField {
+                            label: k.clone(),
+                            value: Self::truncate_single_line(&raw_val, 140),
+                        });
+                    }
+                }
+                Self::truncate_single_line(&spec.description, 140)
+            }
         };
 
-        let mut fields = Vec::new();
-        if let Value::Object(map) = args {
-            for (k, v) in map {
-                fields.push(CardField {
-                    label: k.clone(),
-                    value: match v {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    },
-                });
-            }
-        }
+        let technical_detail = serde_json::to_string_pretty(args)
+            .or_else(|_| serde_json::to_string(args))
+            .unwrap_or_default();
 
         StructuredCard {
             id: approval_id.to_string(),
@@ -3528,7 +3705,7 @@ impl BobToolBus {
             fields,
             items: Vec::new(),
             status: Some("pending".to_string()),
-            technical_detail: Some(serde_json::to_string(args).unwrap_or_default()),
+            technical_detail: Some(technical_detail),
         }
     }
 
@@ -3549,17 +3726,17 @@ impl BobToolBus {
         &mut self,
         approval_id: &str,
         app: &mut LocalApp,
-    ) -> Result<ToolBusOutcome, &'static str> {
+    ) -> Result<ToolBusOutcome, String> {
         let approval = self
             .approval_store
             .as_ref()
             .and_then(|s| s.get(approval_id))
             .cloned()
-            .ok_or("APPROVAL_NOT_FOUND")?;
+            .ok_or_else(|| "APPROVAL_NOT_FOUND".to_string())?;
 
         let now = crate::now_millis();
         if approval.status != ApprovalStatus::Pending {
-            return Err("APPROVAL_NOT_PENDING");
+            return Err("APPROVAL_NOT_PENDING".to_string());
         }
         if now >= approval.expires_at {
             if let Some(store) = self.approval_store.as_mut() {
@@ -3568,21 +3745,31 @@ impl BobToolBus {
                     let _ = store.save_atomic();
                 }
             }
-            return Err("APPROVAL_EXPIRED");
+            return Err("APPROVAL_EXPIRED".to_string());
         }
 
-        let outcome = self
-            .execute_bypassing_approval(&approval.tool_name, &approval.args, app)
-            .map_err(|_| "APPROVAL_EXECUTION_FAILED")?;
-
-        if let Some(store) = self.approval_store.as_mut() {
-            if let Some(a) = store.data.approvals.iter_mut().find(|a| a.id == approval_id) {
-                a.status = ApprovalStatus::Approved;
-                let _ = store.save_atomic();
+        match self.execute_bypassing_approval(&approval.tool_name, &approval.args, app) {
+            Ok(outcome) => {
+                if let Some(store) = self.approval_store.as_mut() {
+                    if let Some(a) = store.data.approvals.iter_mut().find(|a| a.id == approval_id) {
+                        a.status = ApprovalStatus::Approved;
+                        a.error_message = None;
+                        let _ = store.save_atomic();
+                    }
+                }
+                Ok(outcome)
+            }
+            Err(err) => {
+                if let Some(store) = self.approval_store.as_mut() {
+                    if let Some(a) = store.data.approvals.iter_mut().find(|a| a.id == approval_id) {
+                        a.status = ApprovalStatus::Failed;
+                        a.error_message = Some(err.clone());
+                        let _ = store.save_atomic();
+                    }
+                }
+                Err(format!("APPROVAL_EXECUTION_FAILED: {err}"))
             }
         }
-
-        Ok(outcome)
     }
 
     pub fn reject(&mut self, approval_id: &str) -> Result<(String, Value), &'static str> {
@@ -5081,6 +5268,83 @@ mod tests {
             err.contains("KB_SEARCH_SCOPE_REQUIRED"),
             "expected KB_SEARCH_SCOPE_REQUIRED, got: {err}"
         );
+    }
+
+    #[test]
+    fn approval_card_summarizes_dispatch_and_failed_approve_stops_zombie_pending() {
+        let td = tempfile::tempdir().unwrap();
+        let mut app = create_test_app(td.path());
+        let mut bus = BobToolBus::with_approval_store(td.path()).unwrap();
+
+        let giant_prompt = format!("LONG_RAW_PROMPT_HEADER\n{}", "detail line ".repeat(200));
+        let dispatch_args = json!({
+            "connection_id": "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff",
+            "conversation_id": "assistant:test-conv",
+            "project_id": "demo_proj",
+            "harness": "agy",
+            "model": "gemini-4-neon-high",
+            "workspace": "/home/dev/demo-proj",
+            "title": "Demo Handoff Task",
+            "goal": "Hand off Demo project cleanly from Codex to AGY",
+            "stage": "execute",
+            "autonomy_mode": "L1",
+            "dod": ["check 1", "check 2"],
+            "prompt": giant_prompt
+        });
+
+        let outcome = bus
+            .execute(
+                "dispatch_to_node_session",
+                &dispatch_args,
+                ToolExecutionMode::Interactive,
+                &mut app,
+            )
+            .unwrap();
+        let ToolBusOutcome::RequiresApproval { approval } = outcome else {
+            panic!("expected RequiresApproval");
+        };
+
+        // Top-level summary & fields must be concise and MUST NOT dump raw prompt or 64-char hex hash
+        assert!(approval.card.summary.contains("Hand off Demo project"));
+        assert!(!approval.card.summary.contains("LONG_RAW_PROMPT_HEADER"));
+        assert!(!approval.card.summary.contains("11112222333344445555666677778888"));
+        assert!(approval.card.fields.iter().all(|f| !f.value.contains("LONG_RAW_PROMPT_HEADER")));
+        assert!(approval.card.fields.iter().all(|f| f.label != "prompt" && f.label != "dod" && f.label != "conversation_id"));
+        assert!(approval.card.fields.iter().any(|f| f.label == "确认进度" && f.value.contains("最终确认")));
+        // Full prompt remains inspectable inside technical_detail
+        assert!(approval
+            .card
+            .technical_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("LONG_RAW_PROMPT_HEADER"));
+
+        // Register a failing custom handler to simulate remote dispatch execution error
+        let spec = bus.get_spec("dispatch_to_node_session").cloned().unwrap();
+        bus.register_custom_tool(
+            spec,
+            Arc::new(|_args, _app| Err("NODE_SESSION_SETUP_FAILED: HARNESS_AUTH_REQUIRED".to_string())),
+        );
+
+        let err = bus.approve_once(&approval.id, &mut app).unwrap_err();
+        assert!(
+            err.contains("HARNESS_AUTH_REQUIRED"),
+            "expected real error propagated, got: {err}"
+        );
+
+        // Must transition to Failed (NOT stay stuck as zombie Pending!)
+        let mut store = PendingApprovalStore::open(td.path()).unwrap();
+        assert!(
+            store.list_pending(now_ms_for_test()).is_empty(),
+            "failed approval must not remain in list_pending"
+        );
+        let stored = store.get(&approval.id).unwrap();
+        assert_eq!(stored.status, ApprovalStatus::Failed);
+        assert!(stored
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("HARNESS_AUTH_REQUIRED"));
     }
 
     fn now_ms_for_test() -> i64 {
