@@ -65,12 +65,24 @@ const holderHarness=computed(()=>{
   if(sid.startsWith('claude-jsonl:'))return 'claude';
   if(sid.startsWith('codex:'))return 'codex';
   if(sid.startsWith('agy:'))return 'agy';
-  return '';
+  if(sid.startsWith('grok:'))return 'grok';
+  const idx=sid.indexOf(':');
+  return idx>0?sid.slice(0,idx):'';
 });
 const holderMode=computed(()=>activeTerminalHolder.value?.mode||'');
 const isRemoteProtected=computed(()=>Boolean(activeTerminalHolder.value?.busy&&activeTerminalHolder.value?.remote_control));
 const isClaudeRemoteControl=isRemoteProtected;
 const isExternalHolderBusy=computed(()=>Boolean(activeTerminalHolder.value?.busy&&!activeTerminalHolder.value?.remote_control));
+const isExternalTerminalWaitingApproval=computed(()=>Boolean((isExternalHolderBusy.value&&activeTerminalHolder.value?.waiting_approval)||isExternalCodexWaitingApproval.value));
+const externalWaitingSummary=computed(()=>{
+  const h=activeTerminalHolder.value;
+  if(!h?.waiting_approval)return '';
+  const parts=[];
+  if(h.waiting_tool)parts.push(String(h.waiting_tool));
+  if(Number.isFinite(Number(h.waiting_step))&&Number(h.waiting_step)>0)parts.push(t('externalTerminalWaitingStep',{step:Number(h.waiting_step)}));
+  if(h.waiting_detail)parts.push(String(h.waiting_detail));
+  return parts.join(' · ');
+});
 const isClaudeTerminalBusy=isExternalHolderBusy;
 const activeBobHolder=computed(()=>bobHolderOverride.value!==null?bobHolderOverride.value:(history.value?.bob_holder||null));
 const isBobBackgroundIdleHeld=computed(()=>Boolean(activeBobHolder.value?.held&&!activeBobHolder.value?.running));
@@ -78,6 +90,8 @@ const holderBusyBadgeKey=computed(()=>{
   if(holderMode.value==='codex_app_server')return 'codexAppServerBusyBadge';
   if(holderMode.value==='codex_terminal'||holderHarness.value==='codex')return 'codexTerminalBusyBadge';
   if(holderHarness.value==='agy')return 'agyTerminalBusyBadge';
+  if(holderMode.value==='grok_terminal'||holderHarness.value==='grok')return 'grokTerminalBusyBadge';
+  if(holderMode.value==='cli_terminal')return 'cliTerminalBusyBadge';
   return 'claudeTerminalBusyBadge';
 });
 const remoteProtectedTitleKey=computed(()=>(holderHarness.value==='agy'||holderMode.value==='agy_ide')?'agyIdeProtectedTitle':'claudeRemoteControlTitle');
@@ -88,6 +102,9 @@ const TAKEOVER_KEY_MAP={
   codex:{title:'codexTakeoverConfirmTitle',desc:'codexTakeoverConfirmDesc'},
   agy_terminal:{title:'agyTakeoverConfirmTitle',desc:'agyTakeoverConfirmDesc'},
   agy:{title:'agyTakeoverConfirmTitle',desc:'agyTakeoverConfirmDesc'},
+  grok_terminal:{title:'grokTakeoverConfirmTitle',desc:'grokTakeoverConfirmDesc'},
+  grok:{title:'grokTakeoverConfirmTitle',desc:'grokTakeoverConfirmDesc'},
+  cli_terminal:{title:'cliTakeoverConfirmTitle',desc:'cliTakeoverConfirmDesc'},
   claude:{title:'claudeTakeoverConfirmTitle',desc:'claudeTakeoverConfirmDesc'},
 };
 const activeTakeoverKeys=computed(()=>{
@@ -170,6 +187,10 @@ async function handoffToTerminal(){
 }
 function confirmTakeoverSend(){
   if(!draft.value.trim()&&!attachments.value.length)draft.value=t('agyResumeDefaultPrompt');
+  void send({takeover:true});
+}
+function takeoverExternalWaitingContinue(){
+  if(!draft.value.trim()&&!attachments.value.length)draft.value=t('externalTerminalTakeoverResumePrompt');
   void send({takeover:true});
 }
 const permissionModeOptions=computed(()=>{
@@ -1403,7 +1424,7 @@ async function refreshActivity(g,id){
   if(stop?.checking&&dshStop.value===stop&&row?.running===false)settleDshIdle();
  }catch{if(g===generation)nodeActivity.value=null}
 }
-const activityLabel=computed(()=>stripDots(dshQuestionBlocking.value?t('dshQuestionWaiting'):sending.value?t('dshSendingWaitReceipt'):waitingNativeApproval(nativeDrafts.value)?t('nativeApprovalPending'):isExternalCodexWaitingApproval.value?t('codexExternalWaitingApproval'):isExternalCodexRunning.value&&!awaitingReply.value?t('codexExternalActiveBadge'):replying.value?t('dshReplying'):nodeActivity.value?.running===true?t('dshNodeProcessing'):awaitingReply.value?t('dshAwaitingReply'):''));
+const activityLabel=computed(()=>stripDots(dshQuestionBlocking.value?t('dshQuestionWaiting'):sending.value?t('dshSendingWaitReceipt'):waitingNativeApproval(nativeDrafts.value)?t('nativeApprovalPending'):isExternalTerminalWaitingApproval.value?t('externalTerminalWaitingActivity',{harness:agentLabel.value}):isExternalCodexRunning.value&&!awaitingReply.value?t('codexExternalActiveBadge'):isExternalHolderBusy.value&&!awaitingReply.value?t('externalTerminalRunningActivity',{harness:agentLabel.value,pid:activeTerminalHolder.value?.pid||'?'}):replying.value?t('dshReplying'):nodeActivity.value?.running===true?t('dshNodeProcessing'):awaitingReply.value?t('dshAwaitingReply'):''));
 const agentLabel=computed(()=>{const h=selected.value?.harness||history.value?.harness||'';const sid=String(selected.value?.id||'');if(h==='agy'||sid.startsWith('agy:'))return t('agyAgent');if(h==='grok'||sid.startsWith('grok:'))return 'Grok';if(h==='copilot'||sid.startsWith('copilot:'))return 'Copilot';if(h==='kimi'||sid.startsWith('kimi:'))return 'Kimi Code';if(h==='qoder'||sid.startsWith('qoder:'))return 'Qoder';if(h==='zcode'||sid.startsWith('zcode:'))return 'ZCode';if(h==='workbuddy'||sid.startsWith('workbuddy:'))return 'WorkBuddy';if(h==='goose'||sid.startsWith('goose:'))return 'Goose';if(h==='claude'||selected.value?.toolLabel==='Claude')return t('claudeAgent');if(h==='pi'||selected.value?.toolLabel==='Pi')return 'Pi';if(h==='codex'||selected.value?.toolLabel==='Codex')return 'Codex';return t('dshAgent');});
 function formatMessageTime(ts){
  if(ts===null||ts===undefined||ts===''||typeof ts==='boolean')return '';
@@ -1710,7 +1731,7 @@ async function refresh(){if(!canReadOrResume(selected.value)){error.value=t(sele
   if(first||deltaAdded){emitTopbarPhase('syncing');clearTimeout(syncPulseTimer);syncPulseTimer=setTimeout(()=>emitTopbarPhase(),700);}else{emitTopbarPhase();}
   await nextTick();if(g===generation&&!disposed&&follow&&chatScroll.following&&reader.value)scrollToBottom();
   lastTop=reader.value?.scrollTop||0;saveHistory();
- }catch(e){if(g===generation){error.value=fault(e);nodeActivity.value=null;if(history.value!==null){clearTimeout(syncTimer);syncStatus.value='offline_cached';}}}finally{if(g===generation){busy.value=false;const pollMs=(dshStop.value||dshQuestionBlocking.value||awaitingReply.value||replying.value||nodeActivity.value?.running)?1800:/^(agy|claude-jsonl|codex|pi):/.test(id)?5000:60000;if(olderRequested&&reader.value?.scrollTop<=24){olderRequested=false;loadOlder()}else{olderRequested=false;timer=setTimeout(refresh,pollMs)}}}
+ }catch(e){if(g===generation){error.value=fault(e);nodeActivity.value=null;if(history.value!==null){clearTimeout(syncTimer);syncStatus.value='offline_cached';}}}finally{if(g===generation){busy.value=false;const pollMs=(dshStop.value||dshQuestionBlocking.value||awaitingReply.value||replying.value||nodeActivity.value?.running)?1800:isExternalHolderBusy.value?3000:/^(agy|claude-jsonl|codex|grok|pi|copilot|kimi|qoder|zcode|workbuddy|goose):/.test(id)?5000:60000;if(olderRequested&&reader.value?.scrollTop<=24){olderRequested=false;loadOlder()}else{olderRequested=false;timer=setTimeout(refresh,pollMs)}}}
 }
 async function loadOlder(){
  if(!history.value?.has_more||loadingOlder.value||busy.value||preview.value)return;
@@ -2457,6 +2478,20 @@ onUnmounted(()=>{flushPendingRemoteSteerOnUnmount();if(typeof document!=='undefi
   </div>
   <div v-if="selected && (awayFromLatest || hasNewMessages)" class="dsh-new-msg-bar"><button type="button" class="dsh-new-msg-btn" @click="scrollToBottom" :aria-label="t('chatJumpLatest')" :title="t('chatJumpLatest')"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button></div>
   <form v-if="selected" class="dsh-compose" @submit.prevent="send()">
+   <div v-if="isExternalTerminalWaitingApproval && !isRemoteProtected && !takeoverPrompt" class="dsh-external-waiting-bar" role="status" aria-live="polite">
+    <div class="dsh-external-waiting-head">
+     <span class="dsh-external-waiting-title">
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      <strong>{{ t('externalTerminalWaitingTitle', { harness: agentLabel, pid: activeTerminalHolder?.pid || '?' }) }}</strong>
+     </span>
+    </div>
+    <p v-if="externalWaitingSummary" class="dsh-external-waiting-detail"><code>{{ externalWaitingSummary }}</code></p>
+    <p class="dsh-external-waiting-desc">{{ t('externalTerminalWaitingDesc') }}</p>
+    <div class="dsh-takeover-actions">
+     <button type="button" class="dsh-takeover-primary" :disabled="sending" @click="takeoverExternalWaitingContinue">{{ t('externalTerminalTakeoverContinueBtn') }}</button>
+     <button type="button" class="dsh-takeover-secondary" :disabled="busy" @click="forceRefresh">{{ t('externalTerminalRefreshBtn') }}</button>
+    </div>
+   </div>
    <div v-if="takeoverPrompt && !isRemoteProtected" class="dsh-takeover-card" @keydown.esc.stop.prevent="cancelTakeover" role="alertdialog" :aria-label="t(activeTakeoverKeys.title)">
     <div class="dsh-takeover-body">
      <strong>{{ t(activeTakeoverKeys.title) }}</strong>
@@ -2762,6 +2797,14 @@ onUnmounted(()=>{flushPendingRemoteSteerOnUnmount();if(typeof document!=='undefi
 .dsh-interrupted-text p{margin:0;font-size:.8rem;color:var(--text-secondary);line-height:1.4}
 .dsh-interrupted-actions{display:flex;gap:8px;flex-wrap:wrap}
 .dsh-takeover-card{padding:10px 12px;border-radius:var(--radius-card);border:1px solid var(--accent-primary);background:var(--bg-secondary);display:flex;flex-direction:column;gap:8px}
+.dsh-external-waiting-bar{width:100%;box-sizing:border-box;padding:10px 12px;border-radius:var(--radius-card);border:1px solid var(--color-warning);background:color-mix(in srgb, var(--color-warning) 10%, var(--bg-secondary));display:flex;flex-direction:column;gap:6px}
+.dsh-sessions.embedded .dsh-external-waiting-bar{width:min(100%, 46rem);margin:0 auto}
+.dsh-external-waiting-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dsh-external-waiting-title{display:inline-flex;align-items:center;gap:6px;font-size:.86rem;color:var(--text-primary)}
+.dsh-external-waiting-title svg{color:var(--color-warning);flex-shrink:0}
+.dsh-external-waiting-detail{margin:0}
+.dsh-external-waiting-detail code{display:block;padding:5px 8px;border-radius:var(--radius-btn);background:var(--bg-primary);border:1px solid var(--border-color);color:var(--text-primary);font-size:.76rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.dsh-external-waiting-desc{margin:0;font-size:.79rem;color:var(--text-secondary);line-height:1.45}
 .dsh-takeover-body strong{display:block;font-size:.85rem;color:var(--text-primary);margin-bottom:2px}.dsh-takeover-body p{margin:0;font-size:.8rem;color:var(--text-secondary)}
 .dsh-takeover-actions{display:flex;gap:8px;flex-wrap:wrap}
 .dsh-takeover-primary,.dsh-takeover-secondary{padding:5px 12px;border-radius:var(--radius-btn);font-size:.78rem;font-weight:600;cursor:pointer;border:1px solid var(--border-color)}

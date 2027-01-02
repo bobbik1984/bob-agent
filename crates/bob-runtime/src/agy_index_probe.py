@@ -1469,11 +1469,27 @@ def read_session_page(cfg, sid):
     if cfg.get('mode') == 'page':
         holder = None
         if sid.startswith('claude-jsonl:'):
-            holder = _safe_claude_holder(sid)
+            c_jpath = ''
+            cdir = cfg.get('claudeDataDir') or ''
+            if cdir:
+                cm = list((Path(cdir) / 'projects').glob(f"*/{sid.split(':', 1)[1]}.jsonl"))
+                if cm:
+                    c_jpath = str(cm[0])
+            holder = _safe_claude_holder(sid, c_jpath)
         elif sid.startswith('codex:'):
             holder = _safe_codex_holder(sid, jpath if sid.startswith('codex:') else '')
         elif sid.startswith('agy:'):
             holder = _safe_agy_holder(sid, cfg.get('agyDataDir') or '')
+        elif sid.startswith('grok:'):
+            g_jpath = ''
+            gdir = cfg.get('grokDataDir') or str(Path.home() / '.grok')
+            if gdir:
+                gm = list((Path(gdir) / 'sessions').glob(f"*/{sid.split(':', 1)[1]}/chat_history.jsonl"))
+                if gm:
+                    g_jpath = str(gm[0])
+            holder = _safe_grok_holder(sid, gdir, g_jpath)
+        elif ':' in sid and sid.split(':', 1)[0] in ('pi', 'copilot', 'kimi', 'qoder', 'zcode', 'workbuddy', 'goose'):
+            holder = _safe_generic_cli_holder(sid, jpath)
         if holder is not None:
             out['terminal_holder'] = holder
         if sid.startswith(ALL_APPROVAL_PREFIXES):
@@ -3028,29 +3044,236 @@ def _claude_pid_has_remote_control(pid):
         return False
 
 
-def _inspect_claude_session_holder(exe, raw, env):
-    result=subprocess.run([exe,'agents','--json'],cwd=str(Path.home()),env=env,
-        stdin=subprocess.DEVNULL,capture_output=True,timeout=8)
-    if result.returncode or len(result.stdout)>1048576:raise ValueError()
-    rows=json.loads(result.stdout)
-    if not isinstance(rows,list) or len(rows)>1024:raise ValueError()
-    for row in rows:
-        if not isinstance(row,dict) or not isinstance(row.get('sessionId'),str) or not row['sessionId']:
-            raise ValueError()
-        if row['sessionId']==raw:
-            pid=int(row.get('pid') or 0)
-            remote=_claude_pid_has_remote_control(pid)
+def _compact_tool_arg_preview(raw_args):
+    if isinstance(raw_args, str):
+        s = raw_args.strip()
+        if s.startswith('{'):
+            try:
+                raw_args = json.loads(s)
+            except Exception:
+                return s[:200]
+        else:
+            return s[:200]
+    if isinstance(raw_args, dict):
+        for k in ('command', 'cmd', 'script', 'file_path', 'path', 'filePath', 'url', 'query', 'repository_full_name'):
+            v = raw_args.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip().replace('\n', ' ')[:200]
+        try:
+            return json.dumps(raw_args, ensure_ascii=False)[:200]
+        except Exception:
+            return ''
+    return ''
+
+
+def _detect_jsonl_pending_tool(path_str, harness='', min_idle_secs=4.0):
+    if not path_str:
+        return {}
+    p = Path(path_str)
+    try:
+        st = p.stat()
+    except OSError:
+        return {}
+    if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+        return {}
+    if min_idle_secs > 0 and (time.time() - st.st_mtime) < min_idle_secs:
+        return {}
+    try:
+        with open(p, 'rb') as fh:
+            if st.st_size > 32768:
+                fh.seek(st.st_size - 32768)
+                fh.readline()
+            tail = fh.read().decode('utf-8', 'replace')
+    except OSError:
+        return {}
+    pending = {}
+    order = []
+    explicit_wait = None
+    for line in tail.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            o = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(o, dict):
+            continue
+        otype = str(o.get('type') or '')
+        payload = o.get('payload') if isinstance(o.get('payload'), dict) else {}
+        ptype = str(payload.get('type') or '')
+        # Codex JSONL events
+        if otype == 'event_msg':
+            if ptype in ('exec_approval_request', 'apply_patch_approval_request', 'request_user_input'):
+                tool = str(payload.get('tool_name') or ptype)[:80]
+                detail = _compact_tool_arg_preview(payload.get('command') or payload.get('message') or payload)
+                explicit_wait = (tool, detail)
+            elif ptype in ('task_complete', 'turn_aborted', 'agent_message'):
+                pending.clear()
+                order.clear()
+                explicit_wait = None
+        elif otype == 'response_item':
+            if ptype in ('function_call', 'custom_tool_call'):
+                cid = str(payload.get('call_id') or payload.get('id') or len(order))
+                tname = str(payload.get('name') or 'tool')[:80]
+                detail = _compact_tool_arg_preview(payload.get('arguments') or payload.get('input') or '')
+                pending[cid] = (tname, detail)
+                order.append(cid)
+            elif ptype in ('function_call_output', 'custom_tool_call_output'):
+                cid = str(payload.get('call_id') or payload.get('id') or '')
+                pending.pop(cid, None)
+                explicit_wait = None
+            elif ptype == 'message' and payload.get('role') == 'assistant':
+                pending.clear()
+                order.clear()
+                explicit_wait = None
+        # Claude JSONL entries
+        elif otype == 'assistant':
+            msg = o.get('message') if isinstance(o.get('message'), dict) else o
+            content = msg.get('content')
+            saw_tool = False
+            for tc in (msg.get('tool_calls') or []):
+                if isinstance(tc, dict):
+                    fn = tc.get('function') if isinstance(tc.get('function'), dict) else tc
+                    cid = str(tc.get('id') or tc.get('call_id') or len(order))
+                    tname = str(fn.get('name') or tc.get('name') or 'tool')[:80]
+                    detail = _compact_tool_arg_preview(fn.get('arguments') or tc.get('input') or '')
+                    pending[cid] = (tname, detail)
+                    order.append(cid)
+                    saw_tool = True
+            if isinstance(content, list):
+                for b in content:
+                    if isinstance(b, dict) and b.get('type') == 'tool_use':
+                        cid = str(b.get('id') or len(order))
+                        tname = str(b.get('name') or 'tool')[:80]
+                        detail = _compact_tool_arg_preview(b.get('input') or '')
+                        pending[cid] = (tname, detail)
+                        order.append(cid)
+                        saw_tool = True
+            if not saw_tool and ((isinstance(content, str) and content.strip()) or (isinstance(content, list) and any(isinstance(b, dict) and b.get('type') == 'text' and str(b.get('text') or '').strip() for b in content))):
+                pending.clear()
+                order.clear()
+                explicit_wait = None
+        elif otype == 'user':
+            msg = o.get('message') if isinstance(o.get('message'), dict) else o
+            content = msg.get('content')
+            if isinstance(content, list):
+                for b in content:
+                    if isinstance(b, dict) and b.get('type') == 'tool_result':
+                        cid = str(b.get('tool_use_id') or b.get('id') or '')
+                        pending.pop(cid, None)
+                        explicit_wait = None
+        # Grok / generic flat JSONL entries
+        elif otype in ('tool_call', 'function_call'):
+            cid = str(o.get('id') or o.get('call_id') or len(order))
+            tname = str(o.get('name') or 'tool')[:80]
+            detail = _compact_tool_arg_preview(o.get('arguments') or o.get('input') or '')
+            pending[cid] = (tname, detail)
+            order.append(cid)
+        elif otype in ('tool_result', 'function_call_output'):
+            cid = str(o.get('tool_call_id') or o.get('call_id') or o.get('id') or '')
+            if cid and cid in pending:
+                pending.pop(cid, None)
+            elif pending:
+                pending.clear()
+                order.clear()
+            explicit_wait = None
+    if explicit_wait is not None:
+        return {
+            'waiting_approval': True,
+            'waiting_tool': explicit_wait[0],
+            'waiting_detail': explicit_wait[1],
+        }
+    for cid in reversed(order):
+        if cid in pending:
+            tname, detail = pending[cid]
             return {
-                'busy':True,
-                'pid':pid,
-                'name':str(row.get('name') or '')[:200],
-                'kind':str(row.get('kind') or 'interactive')[:64],
-                'status':str(row.get('status') or 'idle')[:64],
-                'remote_control':remote,
-                'harness':'claude',
-                'mode':'claude_remote_control' if remote else 'claude_terminal',
+                'waiting_approval': True,
+                'waiting_tool': tname,
+                'waiting_detail': detail,
             }
-    return {'busy':False,'remote_control':False,'harness':'claude'}
+    return {}
+
+
+def _apply_waiting_metadata(holder, waiting_info):
+    if not isinstance(holder, dict) or not holder.get('busy') or not isinstance(waiting_info, dict):
+        return holder
+    if waiting_info.get('waiting_approval'):
+        holder['waiting_approval'] = True
+        holder['status'] = 'waiting_approval'
+        if waiting_info.get('waiting_tool'):
+            holder['waiting_tool'] = str(waiting_info['waiting_tool'])[:80]
+        if waiting_info.get('waiting_step') is not None:
+            holder['waiting_step'] = int(waiting_info['waiting_step'])
+        if waiting_info.get('waiting_detail'):
+            holder['waiting_detail'] = str(waiting_info['waiting_detail'])[:240]
+    return holder
+
+
+def _inspect_claude_session_holder(exe, raw, env, jpath=''):
+    holder = None
+    try:
+        result=subprocess.run([exe,'agents','--json'],cwd=str(Path.home()),env=env,
+            stdin=subprocess.DEVNULL,capture_output=True,timeout=8)
+        if not result.returncode and len(result.stdout)<=1048576:
+            rows=json.loads(result.stdout)
+            if isinstance(rows,list) and len(rows)<=1024:
+                for row in rows:
+                    if not isinstance(row,dict) or not isinstance(row.get('sessionId'),str) or not row['sessionId']:
+                        continue
+                    if row['sessionId']==raw:
+                        pid=int(row.get('pid') or 0)
+                        remote=_claude_pid_has_remote_control(pid)
+                        st_txt=str(row.get('status') or 'idle')[:64]
+                        holder={
+                            'busy':True,
+                            'pid':pid,
+                            'name':str(row.get('name') or '')[:200],
+                            'kind':str(row.get('kind') or 'interactive')[:64],
+                            'status':st_txt,
+                            'remote_control':remote,
+                            'harness':'claude',
+                            'mode':'claude_remote_control' if remote else 'claude_terminal',
+                        }
+                        if any(tok in st_txt.lower() for tok in ('wait','perm','approv','input','block')):
+                            holder['waiting_approval']=True
+                            holder['status']='waiting_approval'
+                        break
+    except Exception:
+        pass
+    if holder is None:
+        for pid, argv in _iter_same_uid_procs():
+            if _is_bob_owned_proc(pid):
+                continue
+            joined = '\0'.join(argv).lower()
+            if any(tag in joined for tag in ('native_worker', 'external_observer', 'agy_supervisor', 'stream-json')):
+                continue
+            b0 = Path(argv[0]).name.lower() if argv else ''
+            b1 = Path(argv[1]).name.lower() if len(argv) > 1 else ''
+            if b0 not in ('claude', 'claude.exe') and not (b0 in ('node', 'node.exe', 'nodejs') and b1 in ('claude', 'claude.exe')):
+                continue
+            matched = any(raw in a for a in argv)
+            if not matched:
+                targets = _proc_fd_targets(pid)
+                matched = any((jpath and t == jpath) or raw in t for t in targets)
+            if matched:
+                remote = _claude_pid_has_remote_control(pid)
+                holder = {
+                    'busy': True,
+                    'pid': int(pid),
+                    'name': 'Claude CLI',
+                    'kind': 'interactive',
+                    'status': 'running',
+                    'remote_control': remote,
+                    'harness': 'claude',
+                    'mode': 'claude_remote_control' if remote else 'claude_terminal',
+                }
+                break
+    if holder is None:
+        return {'busy':False,'remote_control':False,'harness':'claude'}
+    if not holder.get('remote_control') and not holder.get('waiting_approval') and jpath:
+        _apply_waiting_metadata(holder, _detect_jsonl_pending_tool(jpath, 'claude'))
+    return holder
 
 
 def _release_claude_terminal_holder(exe, raw, env):
@@ -3080,14 +3303,13 @@ def _release_claude_terminal_holder(exe, raw, env):
     return holder
 
 
-def _safe_claude_holder(sid):
+def _safe_claude_holder(sid, jpath=''):
     if not isinstance(sid,str) or not sid.startswith('claude-jsonl:'):return None
     raw=sid.split(':',1)[1]
     env=_augment_user_path()
-    exe=shutil.which('claude',path=env['PATH'])
-    if not exe:return None
+    exe=shutil.which('claude',path=env['PATH']) or 'claude'
     try:
-        return _inspect_claude_session_holder(exe,raw,env)
+        return _inspect_claude_session_holder(exe,raw,env,jpath)
     except Exception:
         return None
 
@@ -3461,7 +3683,7 @@ def _inspect_codex_session_holder(raw, jpath=''):
                         'mode': 'codex_terminal',
                         'can_hot_interrupt': False,
                     }
-                return {
+                holder = {
                     'busy': True,
                     'pid': int(pid),
                     'name': 'Codex CLI',
@@ -3472,6 +3694,7 @@ def _inspect_codex_session_holder(raw, jpath=''):
                     'mode': 'codex_terminal',
                     'can_hot_interrupt': False,
                 }
+                return _apply_waiting_metadata(holder, _detect_jsonl_pending_tool(jpath, 'codex'))
         for lp in lock_paths:
             if lp.is_file() and _win_file_lock_held(lp) and not _inspect_bob_holder(f'codex:{raw}').get('held'):
                 return {
@@ -3498,7 +3721,7 @@ def _inspect_codex_session_holder(raw, jpath=''):
             targets = _proc_fd_targets(pid)
             matched = any(t == jpath or raw in t for t in targets)
         if matched:
-            return {
+            holder = {
                 'busy': True,
                 'pid': pid,
                 'name': 'Codex CLI',
@@ -3509,6 +3732,7 @@ def _inspect_codex_session_holder(raw, jpath=''):
                 'mode': 'codex_terminal',
                 'can_hot_interrupt': False,
             }
+            return _apply_waiting_metadata(holder, _detect_jsonl_pending_tool(jpath, 'codex'))
     return {'busy': False, 'remote_control': False, 'harness': 'codex'}
 
 
@@ -3591,7 +3815,7 @@ def _classify_agy_process(pid, argv, fd_targets, raw, adir=''):
     if not head_match:
         return None
     ref_match = any(raw in a for a in argv) or any(
-        raw in t and (not adir or adir in t or 'conversations' in t or 'brain' in t)
+        raw in t and (not adir or adir in t or 'conversations' in t or 'brain' in t or 'presence' in t or 'antigravity' in t)
         for t in (fd_targets or ())
     )
     if not ref_match:
@@ -3633,24 +3857,111 @@ def _classify_agy_process(pid, argv, fd_targets, raw, adir=''):
     }
 
 
+_AGY_CONFIRM_SURFACE_RE = re.compile(r'Surfacing tool confirmation:\s*"([^"]+)"\s+at step\s+(\d+)')
+_AGY_CONFIRM_RESPOND_RE = re.compile(r'(?:Responding to tool confirmation:\s*convID=([^,\s]+),\s*stepIdx=(\d+)|Tool confirmation for conversation\s+([^\s]+)\s+step\s+(\d+))')
+
+
+def _parse_agy_log_waiting(log_path, raw):
+    try:
+        st = Path(log_path).stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+            return {}
+        with open(log_path, 'rb') as fh:
+            if st.st_size > 32768:
+                fh.seek(st.st_size - 32768)
+                fh.readline()
+            text = fh.read().decode('utf-8', 'replace')
+    except OSError:
+        return {}
+    pending = None
+    for line in text.splitlines():
+        m_surf = _AGY_CONFIRM_SURFACE_RE.search(line)
+        if m_surf:
+            pending = (m_surf.group(1).strip()[:80], int(m_surf.group(2)))
+            continue
+        m_resp = _AGY_CONFIRM_RESPOND_RE.search(line)
+        if m_resp:
+            cid = (m_resp.group(1) or m_resp.group(3) or '').strip()
+            step_str = m_resp.group(2) or m_resp.group(4) or ''
+            if (not cid or cid == raw) and (pending is None or not step_str or int(step_str) == pending[1]):
+                pending = None
+    if pending:
+        return {
+            'waiting_approval': True,
+            'waiting_tool': pending[0],
+            'waiting_step': pending[1],
+        }
+    return {}
+
+
+def _inspect_agy_waiting_state(raw, fd_targets=(), adir=''):
+    waiting = {}
+    cli_roots = []
+    if adir:
+        cli_roots.append(Path(adir))
+    default_cli = Path.home() / '.gemini' / 'antigravity-cli'
+    if default_cli not in cli_roots:
+        cli_roots.append(default_cli)
+    for root in cli_roots:
+        db_path = root / 'conversation_summaries.db'
+        if not db_path.is_file():
+            continue
+        try:
+            conn = sqlite3.connect(f'file:{db_path.as_posix()}?mode=ro', uri=True, timeout=2)
+            with closing(conn):
+                row = conn.execute(
+                    'SELECT status, has_waiting_steps, step_count FROM conversation_summaries WHERE conversation_id=?',
+                    (raw,),
+                ).fetchone()
+                if row and int(row[1] or 0) > 0:
+                    waiting['waiting_approval'] = True
+                    if row[2] is not None:
+                        waiting['waiting_step'] = int(row[2])
+                    break
+        except Exception:
+            continue
+    log_candidates = [t for t in (fd_targets or ()) if 'cli-' in os.path.basename(t) and t.endswith('.log')]
+    if not log_candidates and waiting.get('waiting_approval'):
+        for root in cli_roots:
+            log_dir = root / 'log'
+            if log_dir.is_dir():
+                recent = sorted(log_dir.glob('cli-*.log'), key=lambda p: p.stat().st_mtime, reverse=True)
+                if recent:
+                    log_candidates.append(str(recent[0]))
+                    break
+    for lp in log_candidates[:2]:
+        parsed = _parse_agy_log_waiting(lp, raw)
+        if parsed.get('waiting_approval'):
+            waiting.update(parsed)
+            break
+    return waiting
+
+
 def _inspect_agy_session_holder(raw, adir=''):
     if not isinstance(raw, str) or not raw:
         return {'busy': False, 'remote_control': False, 'harness': 'agy'}
     cli_holder = None
-    if os.name == 'nt' and adir:
-        conv_pb = Path(adir) / 'conversations' / f'{raw}.pb'
-        if conv_pb.is_file():
-            for pid, app_name in _win_file_holder_pids(conv_pb):
-                if pid <= 0 or pid == os.getpid() or _is_bob_owned_proc(pid):
+    if os.name == 'nt':
+        lock_roots = [Path(adir)] if adir else []
+        default_cli = Path.home() / '.gemini' / 'antigravity-cli'
+        if default_cli not in lock_roots:
+            lock_roots.append(default_cli)
+        for root in lock_roots:
+            for cand in (root / 'presence' / f'{raw}.lock', root / 'conversations' / f'{raw}.pb'):
+                if not cand.is_file():
                     continue
-                argv = _proc_cmdline_parts(pid) or ([app_name] if app_name else [])
-                hit = _classify_agy_process(pid, argv, [str(conv_pb)], raw, adir)
-                if not hit:
-                    continue
-                if hit.get('remote_control'):
-                    return hit
-                if cli_holder is None:
-                    cli_holder = hit
+                for pid, app_name in _win_file_holder_pids(cand):
+                    if pid <= 0 or pid == os.getpid() or _is_bob_owned_proc(pid):
+                        continue
+                    argv = _proc_cmdline_parts(pid) or ([app_name] if app_name else [])
+                    hit = _classify_agy_process(pid, argv, [str(cand)], raw, adir)
+                    if not hit:
+                        continue
+                    _apply_waiting_metadata(hit, _inspect_agy_waiting_state(raw, [str(cand)], adir))
+                    if hit.get('remote_control'):
+                        return hit
+                    if cli_holder is None:
+                        cli_holder = hit
     for pid, argv in _iter_same_uid_procs():
         if _is_bob_owned_proc(pid):
             continue
@@ -3661,10 +3972,11 @@ def _inspect_agy_session_holder(raw, adir=''):
         )
         if not head_match:
             continue
-        fd_targets = _proc_fd_targets(pid) if not any(raw in a for a in argv) else ()
+        fd_targets = _proc_fd_targets(pid)
         hit = _classify_agy_process(pid, argv, fd_targets, raw, adir)
         if not hit:
             continue
+        _apply_waiting_metadata(hit, _inspect_agy_waiting_state(raw, fd_targets, adir))
         if hit.get('remote_control'):
             return hit
         if cli_holder is None:
@@ -3709,6 +4021,176 @@ def _safe_agy_holder(sid, adir=''):
     raw = sid.split(':', 1)[1]
     try:
         return _inspect_agy_session_holder(raw, adir)
+    except Exception:
+        return None
+
+
+def _inspect_grok_session_holder(raw, gdir='', jpath=''):
+    if not isinstance(raw, str) or not raw:
+        return {'busy': False, 'remote_control': False, 'harness': 'grok'}
+    if not jpath and gdir:
+        gm = list((Path(gdir) / 'sessions').glob(f'*/{raw}/chat_history.jsonl'))
+        if gm:
+            jpath = str(gm[0])
+    if os.name == 'nt' and jpath and Path(jpath).is_file():
+        for pid, app_name in _win_file_holder_pids(Path(jpath)):
+            if pid <= 0 or pid == os.getpid() or _is_bob_owned_proc(pid):
+                continue
+            parts = _proc_cmdline_parts(pid)
+            joined = '\0'.join(parts).lower()
+            if any(tag in joined for tag in ('native_worker', 'external_observer', 'agy_supervisor', 'bob-receipt-reader')):
+                continue
+            if 'grok' in joined or 'grok' in (app_name or '').lower():
+                holder = {
+                    'busy': True,
+                    'pid': int(pid),
+                    'name': 'Grok CLI',
+                    'kind': 'interactive',
+                    'status': 'running',
+                    'remote_control': False,
+                    'harness': 'grok',
+                    'mode': 'grok_terminal',
+                    'can_hot_interrupt': False,
+                }
+                return _apply_waiting_metadata(holder, _detect_jsonl_pending_tool(jpath, 'grok'))
+    for pid, argv in _iter_same_uid_procs():
+        if _is_bob_owned_proc(pid):
+            continue
+        joined = '\0'.join(argv).lower()
+        if any(tag in joined for tag in ('native_worker', 'external_observer', 'agy_supervisor', 'bob-receipt-reader')):
+            continue
+        b0 = Path(argv[0]).name.lower() if argv else ''
+        b1 = Path(argv[1]).name.lower() if len(argv) > 1 else ''
+        if b0 not in ('grok', 'grok.exe') and not (b0 in ('node', 'node.exe', 'nodejs', 'bun', 'bun.exe') and 'grok' in b1):
+            continue
+        matched = any(raw in a for a in argv)
+        if not matched:
+            targets = _proc_fd_targets(pid)
+            matched = any((jpath and t == jpath) or raw in t for t in targets)
+        if matched:
+            holder = {
+                'busy': True,
+                'pid': int(pid),
+                'name': 'Grok CLI',
+                'kind': 'interactive',
+                'status': 'running',
+                'remote_control': False,
+                'harness': 'grok',
+                'mode': 'grok_terminal',
+                'can_hot_interrupt': False,
+            }
+            return _apply_waiting_metadata(holder, _detect_jsonl_pending_tool(jpath, 'grok'))
+    return {'busy': False, 'remote_control': False, 'harness': 'grok'}
+
+
+def _release_grok_terminal_holder(raw, gdir='', jpath=''):
+    holder = _inspect_grok_session_holder(raw, gdir, jpath)
+    if not holder.get('busy'):
+        return holder
+    pid = int(holder.get('pid') or 0)
+    if pid <= 0 or pid == os.getpid() or _is_bob_owned_proc(pid):
+        raise ValueError('HARNESS_SESSION_BUSY')
+    try:
+        proc_dir = Path('/proc') / str(pid)
+        if hasattr(os, 'getuid') and proc_dir.exists() and proc_dir.stat().st_uid != os.getuid():
+            raise ValueError('HARNESS_SESSION_BUSY')
+        parts = _proc_cmdline_parts(pid)
+        cmdline = ' '.join(parts).lower() if parts else 'grok'
+        if 'grok' not in cmdline or 'native_worker' in cmdline:
+            raise ValueError('HARNESS_SESSION_BUSY')
+        _terminate_external_pid(pid)
+    except ValueError:
+        raise
+    except OSError:
+        pass
+    deadline = time.monotonic() + 3.5
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        holder = _inspect_grok_session_holder(raw, gdir, jpath)
+        if not holder.get('busy'):
+            return holder
+    return holder
+
+
+def _safe_grok_holder(sid, gdir='', jpath=''):
+    if not isinstance(sid, str) or not sid.startswith('grok:'):
+        return None
+    raw = sid.split(':', 1)[1]
+    try:
+        return _inspect_grok_session_holder(raw, gdir, jpath)
+    except Exception:
+        return None
+
+
+def _inspect_generic_cli_holder(tool, raw, jpath=''):
+    if not tool or not isinstance(raw, str) or not raw:
+        return {'busy': False, 'remote_control': False, 'harness': tool or 'cli'}
+    for pid, argv in _iter_same_uid_procs():
+        if _is_bob_owned_proc(pid):
+            continue
+        joined = '\0'.join(argv).lower()
+        if any(tag in joined for tag in ('native_worker', 'external_observer', 'agy_supervisor', 'bob-receipt-reader')):
+            continue
+        head_match = any(Path(a).name.lower() in (tool, f'{tool}.exe') for a in argv[:3] if a)
+        if not head_match:
+            continue
+        matched = any(raw in a for a in argv)
+        if not matched:
+            targets = _proc_fd_targets(pid)
+            matched = any((jpath and t == jpath) or raw in t for t in targets)
+        if matched:
+            holder = {
+                'busy': True,
+                'pid': int(pid),
+                'name': f'{tool.upper()} CLI',
+                'kind': 'interactive',
+                'status': 'running',
+                'remote_control': False,
+                'harness': tool,
+                'mode': 'cli_terminal',
+                'can_hot_interrupt': False,
+            }
+            if jpath and jpath.endswith('.jsonl'):
+                _apply_waiting_metadata(holder, _detect_jsonl_pending_tool(jpath, tool))
+            return holder
+    return {'busy': False, 'remote_control': False, 'harness': tool}
+
+
+def _release_generic_cli_holder(tool, raw, jpath=''):
+    holder = _inspect_generic_cli_holder(tool, raw, jpath)
+    if not holder.get('busy'):
+        return holder
+    pid = int(holder.get('pid') or 0)
+    if pid <= 0 or pid == os.getpid() or _is_bob_owned_proc(pid):
+        raise ValueError('HARNESS_SESSION_BUSY')
+    try:
+        proc_dir = Path('/proc') / str(pid)
+        if hasattr(os, 'getuid') and proc_dir.exists() and proc_dir.stat().st_uid != os.getuid():
+            raise ValueError('HARNESS_SESSION_BUSY')
+        parts = _proc_cmdline_parts(pid)
+        cmdline = ' '.join(parts).lower() if parts else tool
+        if tool not in cmdline or 'native_worker' in cmdline:
+            raise ValueError('HARNESS_SESSION_BUSY')
+        _terminate_external_pid(pid)
+    except ValueError:
+        raise
+    except OSError:
+        pass
+    deadline = time.monotonic() + 3.5
+    while time.monotonic() < deadline:
+        time.sleep(0.25)
+        holder = _inspect_generic_cli_holder(tool, raw, jpath)
+        if not holder.get('busy'):
+            return holder
+    return holder
+
+
+def _safe_generic_cli_holder(sid, jpath=''):
+    if not isinstance(sid, str) or ':' not in sid:
+        return None
+    tool, raw = sid.split(':', 1)
+    try:
+        return _inspect_generic_cli_holder(tool, raw, jpath)
     except Exception:
         return None
 
@@ -5442,6 +5924,24 @@ def prompt_session(cfg):
             if str(exc)=='HARNESS_SESSION_BUSY':
                 holder=_safe_agy_holder(sid,adir) or {'busy':True,'remote_control':False,'harness':'agy','mode':'agy_terminal'}
                 return {'status':'not_accepted','execution_status':'not_accepted','session_id':sid,'request_id':rid,'reason':'HARNESS_SESSION_BUSY','terminal_holder':holder}
+    elif sid.startswith('grok:'):
+        raw=sid.split(':',1)[1];gdir=cfg.get('grokDataDir') or str(Path.home() / '.grok')
+        try:
+            holder=_release_grok_terminal_holder(raw,gdir,jpath) if takeover else _inspect_grok_session_holder(raw,gdir,jpath)
+            if holder.get('busy'):
+                return {'status':'not_accepted','execution_status':'not_accepted','session_id':sid,'request_id':rid,'reason':'HARNESS_SESSION_BUSY','terminal_holder':holder}
+        except ValueError:
+            holder=_safe_grok_holder(sid,gdir,jpath) or {'busy':True,'remote_control':False,'harness':'grok','mode':'grok_terminal'}
+            return {'status':'not_accepted','execution_status':'not_accepted','session_id':sid,'request_id':rid,'reason':'HARNESS_SESSION_BUSY','terminal_holder':holder}
+    elif ':' in sid and sid.split(':',1)[0] in ('pi','copilot','kimi','qoder','zcode','workbuddy','goose'):
+        tool,raw=sid.split(':',1)
+        try:
+            holder=_release_generic_cli_holder(tool,raw,jpath) if takeover else _inspect_generic_cli_holder(tool,raw,jpath)
+            if holder.get('busy'):
+                return {'status':'not_accepted','execution_status':'not_accepted','session_id':sid,'request_id':rid,'reason':'HARNESS_SESSION_BUSY','terminal_holder':holder}
+        except ValueError:
+            holder=_safe_generic_cli_holder(sid,jpath) or {'busy':True,'remote_control':False,'harness':tool,'mode':'cli_terminal'}
+            return {'status':'not_accepted','execution_status':'not_accepted','session_id':sid,'request_id':rid,'reason':'HARNESS_SESSION_BUSY','terminal_holder':holder}
     attachments = cfg.get('attachments') or []
     if isinstance(attachments, list) and attachments:
         att_dir = Path(wcwd) / '.bob_attachments'
