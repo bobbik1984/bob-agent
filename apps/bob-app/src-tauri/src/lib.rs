@@ -1347,6 +1347,8 @@ fn configure<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R>
             identity_commands::app_identity_create,
             identity_commands::app_identity_public,
             scan_commands::app_scan_pairing_code,
+            scan_commands::app_scan_code,
+            scan_commands::app_take_photo,
             pairing_commands::app_pairing_capabilities,
             pairing_commands::app_pairing_qr_create,
             pairing_commands::app_pairing_qr_propose,

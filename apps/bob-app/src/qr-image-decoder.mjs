@@ -496,13 +496,19 @@ let reuseCanvas = null;
 export async function decodeQrFromImageSource(source, dims = {}) {
   if (!source) return null;
   if (typeof globalThis.BarcodeDetector === 'function') {
-    try {
-      const detector = new globalThis.BarcodeDetector({ formats: ['qr_code'] });
-      const hits = await detector.detect(source);
-      const raw = hits?.[0]?.rawValue;
-      if (raw) return String(raw);
-    } catch {
-      /* Fall back to pure-JS decoder. */
+    for (const formats of [
+      ['qr_code', 'aztec', 'pdf417', 'data_matrix', 'code_128', 'ean_13', 'code_39'],
+      ['qr_code'],
+    ]) {
+      try {
+        const detector = new globalThis.BarcodeDetector({ formats });
+        const hits = await detector.detect(source);
+        const raw = hits?.[0]?.rawValue;
+        if (raw) return String(raw);
+        break;
+      } catch {
+        /* Try narrower format list or fall back to pure-JS decoder. */
+      }
     }
   }
   if (typeof document === 'undefined') return null;

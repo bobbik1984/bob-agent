@@ -1,6 +1,7 @@
 <script setup>
 import { inject, onUnmounted, ref, watch } from 'vue';
 import JarvisOrb from './JarvisOrb.vue';
+import QrScanModal from './QrScanModal.vue';
 
 const {
   t,
@@ -27,6 +28,18 @@ const {
   quickNoteMediaId,
   quickNoteFileRef,
   quickNoteCameraRef,
+  quickNoteScanning,
+  quickNoteScanModalOpen,
+  quickNoteScanResult,
+  quickNoteScanSaving,
+  triggerQuickScan,
+  applyQuickScanCode,
+  saveQuickScanAsTicket,
+  openQuickScanUrl,
+  insertQuickScanToDraft,
+  copyQuickScanResult,
+  clearQuickScanResult,
+  triggerQuickCamera,
   selectCaptureImage,
   quickNoteImageBusy,
   quickNoteRecognizing,
@@ -169,7 +182,7 @@ async function handleQuickTodoAction() {
         <input ref="quickNoteFileRef" class="capture-file-input" type="file" accept="image/png,image/jpeg,image/webp" @change="selectCaptureImage" />
         <input ref="quickNoteCameraRef" class="capture-file-input" type="file" accept="image/png,image/jpeg,image/webp" capture="environment" @change="selectCaptureImage" />
 
-        <!-- 4 Direct One-Tap Actions (zero clutter, zero explanatory copy) -->
+        <!-- 5 Direct One-Tap Actions: Voice, Scan, Camera, Gallery, Todo -->
         <div class="pocket-quick-grid">
           <button
             type="button"
@@ -189,8 +202,21 @@ async function handleQuickTodoAction() {
           <button
             type="button"
             class="pocket-quick-tile"
+            :disabled="quickNoteBusy || quickNoteScanning"
+            @click="triggerQuickScan"
+          >
+            <svg class="pocket-tile-svg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" />
+              <line x1="6" y1="12" x2="18" y2="12" />
+            </svg>
+            <span>{{ t(quickNoteScanning ? 'quickActionScanning' : 'quickActionScan') }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="pocket-quick-tile"
             :disabled="quickNoteBusy || quickNoteImageBusy || quickNoteRecognizing"
-            @click="quickNoteCameraRef?.click()"
+            @click="triggerQuickCamera"
           >
             <svg class="pocket-tile-svg" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 6h4l2-3h4l2 3h4v15H4z" />
@@ -225,6 +251,77 @@ async function handleQuickTodoAction() {
             </svg>
             <span>{{ t(quickNoteText.trim() ? 'quickActionSaveTodo' : 'quickActionOpenTodo') }}</span>
           </button>
+        </div>
+
+        <!-- Scanned QR / Barcode Result Card (Zero Image Saved) -->
+        <div v-if="quickNoteScanResult" class="pocket-scan-result" role="status">
+          <div class="pocket-scan-result-head">
+            <span class="pocket-scan-kind-badge">
+              {{
+                t(
+                  quickNoteScanResult.kind === 'boarding_pass'
+                    ? 'quickScanKindBoardingPass'
+                    : quickNoteScanResult.kind === 'url'
+                      ? 'quickScanKindUrl'
+                      : quickNoteScanResult.kind === 'pairing'
+                        ? 'quickScanKindPairing'
+                        : 'quickScanKindText',
+                )
+              }}
+            </span>
+            <span class="pocket-scan-no-image">{{ t('quickScanNoImageStored') }}</span>
+            <button
+              type="button"
+              class="pocket-scan-dismiss"
+              :aria-label="t('close')"
+              @click="clearQuickScanResult"
+            >
+              {{ t('close') }}
+            </button>
+          </div>
+
+          <div v-if="quickNoteScanResult.kind === 'boarding_pass' && quickNoteScanResult.bcbp" class="pocket-scan-bp-summary">
+            <strong>
+              {{ [quickNoteScanResult.bcbp.flightCode, `${quickNoteScanResult.bcbp.origin} → ${quickNoteScanResult.bcbp.destination}`].filter(Boolean).join(' · ') }}
+            </strong>
+            <small>
+              {{
+                [
+                  quickNoteScanResult.bcbp.dateStr,
+                  quickNoteScanResult.bcbp.seat ? `${t('ticketSeatLabel')} ${quickNoteScanResult.bcbp.seat}` : '',
+                  quickNoteScanResult.bcbp.passengerName,
+                  quickNoteScanResult.bcbp.pnr,
+                ].filter(Boolean).join(' · ')
+              }}
+            </small>
+          </div>
+          <p v-else class="pocket-scan-raw">{{ quickNoteScanResult.raw }}</p>
+
+          <div class="pocket-scan-actions">
+            <button
+              v-if="quickNoteScanResult.kind === 'boarding_pass'"
+              type="button"
+              class="btn primary tiny"
+              :disabled="quickNoteScanSaving || quickNoteScanResult.savedTicket"
+              @click="saveQuickScanAsTicket"
+            >
+              {{ t(quickNoteScanResult.savedTicket ? 'quickScanSavedToWallet' : 'quickScanSaveToWallet') }}
+            </button>
+            <button
+              v-if="quickNoteScanResult.kind === 'url'"
+              type="button"
+              class="btn primary tiny"
+              @click="openQuickScanUrl"
+            >
+              {{ t('quickScanOpenUrl') }}
+            </button>
+            <button type="button" class="mini-ghost-btn" @click="insertQuickScanToDraft">
+              {{ t('quickScanInsertDraft') }}
+            </button>
+            <button type="button" class="mini-ghost-btn" @click="copyQuickScanResult">
+              {{ t(quickNoteScanResult.copied ? 'ticketCopiedBtn' : 'ticketCopyBtn') }}
+            </button>
+          </div>
         </div>
 
         <p v-if="quickNoteVoiceNotice" class="pocket-inline-status" role="status">{{ quickNoteVoiceNotice }}</p>
@@ -270,4 +367,14 @@ async function handleQuickTodoAction() {
         <p v-if="quickNoteImageError" class="pocket-inline-error" role="alert">{{ t(quickNoteImageError) }}</p>
       </div>
     </div>
+
+    <Teleport to="body">
+      <QrScanModal
+        v-if="quickNoteScanModalOpen"
+        mode="general"
+        :auto-start="true"
+        @detected="applyQuickScanCode"
+        @close="quickNoteScanModalOpen = false"
+      />
+    </Teleport>
 </template>

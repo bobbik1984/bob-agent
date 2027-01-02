@@ -64,6 +64,8 @@ export function createKernelBridge(invoke, isAvailable) {
       args !== undefined ? call('app_pairing_qr_create', args) : call('app_pairing_qr_create'),
     pairingQrPropose: invitationCode => call('app_pairing_qr_propose', { invitationCode }),
     scanPairingCode: () => call('app_scan_pairing_code'),
+    scanCode: () => call('app_scan_code'),
+    takePhoto: () => call('app_take_photo'),
     nodeDiscover: address => call('app_node_discover', { address }),
     nodeConnect: payload => call('app_node_connect', payload),
     securityLockStatus: () => call('app_security_lock_status'),

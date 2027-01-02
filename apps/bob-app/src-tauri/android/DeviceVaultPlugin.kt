@@ -1,27 +1,40 @@
 package org.bobagent.vault
 
+import android.Manifest
 import android.app.Activity
 import android.app.KeyguardManager
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.MediaStore
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.system.Os
 import android.system.OsConstants
+import android.util.Base64
 import android.webkit.WebView
 import androidx.activity.result.ActivityResult
+import androidx.core.content.FileProvider
+import app.tauri.PermissionState
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
@@ -75,11 +88,21 @@ class DeviceAuthArgs {
     var subtitle: String = ""
 }
 
+/** Dedicated FileProvider subclass so our camera capture authority never collides with Tauri's default FileProvider. */
+class BobCameraFileProvider : FileProvider()
+
 /** Rust-only native bridge; its Rust invoke handler rejects all WebView calls.
  * Plaintext never enters files, preferences or logs. Android backup excludes it.
  */
-@TauriPlugin
+@TauriPlugin(
+    permissions = [
+        Permission(strings = [Manifest.permission.CAMERA], alias = "camera")
+    ]
+)
 class DeviceVaultPlugin(private val host: Activity) : Plugin(host) {
+    @Volatile
+    private var pendingPhotoFile: File? = null
+    private val cameraBusy = AtomicBoolean(false)
     override fun load(webView: WebView) {
         super.load(webView)
         host.runOnUiThread {
@@ -465,6 +488,134 @@ class DeviceVaultPlugin(private val host: Activity) : Plugin(host) {
             put("authenticated", ok)
             put("status", if (ok) "ok" else "cancelled")
         })
+    }
+
+    @Command
+    fun takePhoto(invoke: Invoke) {
+        if (!cameraBusy.compareAndSet(false, true)) {
+            invoke.resolve(JSObject().apply { put("status", "busy") })
+            return
+        }
+        try {
+            if (getPermissionState("camera") != PermissionState.GRANTED) {
+                requestPermissionForAlias("camera", invoke, "cameraPermissionResult")
+                return
+            }
+            launchCameraCapture(invoke)
+        } catch (_: Exception) {
+            cleanupPendingPhoto()
+            cameraBusy.set(false)
+            invoke.resolve(JSObject().apply { put("status", "unavailable") })
+        }
+    }
+
+    @PermissionCallback
+    fun cameraPermissionResult(invoke: Invoke) {
+        try {
+            if (getPermissionState("camera") != PermissionState.GRANTED) {
+                cameraBusy.set(false)
+                invoke.resolve(JSObject().apply { put("status", "permission_denied") })
+                return
+            }
+            launchCameraCapture(invoke)
+        } catch (_: Exception) {
+            cleanupPendingPhoto()
+            cameraBusy.set(false)
+            invoke.resolve(JSObject().apply { put("status", "unavailable") })
+        }
+    }
+
+    private fun launchCameraCapture(invoke: Invoke) {
+        val dir = File(host.cacheDir, "bob_camera_tmp").apply { mkdirs() }
+        val file = File(dir, "shot-${System.currentTimeMillis()}.jpg")
+        pendingPhotoFile = file
+        val uri = FileProvider.getUriForFile(
+            host,
+            "${host.packageName}.bobcamera.fileprovider",
+            file
+        )
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            clipData = ClipData.newUri(host.contentResolver, "photo", uri)
+            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(invoke, intent, "cameraCaptureResult")
+    }
+
+    private fun cleanupPendingPhoto() {
+        try {
+            pendingPhotoFile?.delete()
+        } catch (_: Exception) {
+        } finally {
+            pendingPhotoFile = null
+        }
+    }
+
+    private fun decodeAndCompressJpeg(file: File): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val maxDim = 2048
+        var sample = 1
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        var bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+            ?: throw IllegalStateException("DECODE_FAILED")
+        try {
+            val exif = ExifInterface(file.absolutePath)
+            val orientation = exif.getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+            val degrees = when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            if (degrees != 0f) {
+                val matrix = Matrix().apply { postRotate(degrees) }
+                val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+                if (rotated !== bmp) {
+                    bmp.recycle()
+                    bmp = rotated
+                }
+            }
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            return out.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    @ActivityCallback
+    fun cameraCaptureResult(invoke: Invoke, result: ActivityResult) {
+        val captured = pendingPhotoFile
+        pendingPhotoFile = null
+        if (result.resultCode != Activity.RESULT_OK || captured == null || !captured.isFile || captured.length() <= 0L) {
+            try { captured?.delete() } catch (_: Exception) {}
+            cameraBusy.set(false)
+            invoke.resolve(JSObject().apply { put("status", "cancelled") })
+            return
+        }
+        Thread {
+            try {
+                val jpegBytes = decodeAndCompressJpeg(captured)
+                val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+                invoke.resolve(JSObject().apply {
+                    put("status", "ok")
+                    put("mime", "image/jpeg")
+                    put("base64", b64)
+                })
+            } catch (_: Exception) {
+                invoke.resolve(JSObject().apply { put("status", "failed") })
+            } finally {
+                try { captured.delete() } catch (_: Exception) {}
+                cameraBusy.set(false)
+            }
+        }.start()
     }
 
     @Command

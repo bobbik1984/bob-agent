@@ -1,9 +1,11 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import QRCode from 'qrcode';
 import CaptureImage from './CaptureImage.vue';
 import CustomSelect from './CustomSelect.vue';
+import QrScanModal from './QrScanModal.vue';
+import { buildTicketDraftFromScan, normalizeCapturedPhotoPayload } from '../ticket-barcode.mjs';
 
 const props = defineProps({
   notes: {
@@ -23,7 +25,9 @@ const props = defineProps({
 const emit = defineEmits(['save-ticket', 'delete-ticket', 'recognize-ticket-file']);
 
 const { t, locale } = useI18n();
+const shell = inject('bobAppShell', null);
 const fileInputRef = ref(null);
+const cameraInputRef = ref(null);
 const showManualForm = ref(false);
 const activeModalId = ref(null);
 const copiedField = ref('');
@@ -31,7 +35,13 @@ const desktopLayout = ref('grid');
 const modalQrCanvas = ref(null);
 const archiveExpanded = ref(false);
 const fabSheetOpen = ref(false);
+const scanModalOpen = ref(false);
+const scanBusy = ref(false);
+const cameraBusy = ref(false);
+const ticketNotice = ref('');
+const ticketNoticeTone = ref('info');
 let copyTimer = null;
+let noticeTimer = null;
 
 const categoryOptions = computed(() => [
   { value: 'flight', label: t('ticketCategoryFlight') },
@@ -58,6 +68,7 @@ const form = reactive({
   passenger: '',
   pickupCode: '',
   bookingId: '',
+  qrPayload: '',
   mediaId: '',
 });
 
@@ -492,26 +503,39 @@ function copyCode(key, value) {
   }, 1500);
 }
 
-function openCreateForm() {
+function openCreateForm(prefill = null) {
   Object.assign(form, {
     id: `ticket-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    category: 'train',
-    title: '',
-    number: '',
-    origin: '',
-    destination: '',
-    venue: '',
-    startTime: '',
-    endTime: '',
-    seat: '',
-    coach: '',
-    gate: '',
-    passenger: '',
-    pickupCode: '',
-    bookingId: '',
-    mediaId: '',
+    category: prefill?.category || 'train',
+    title: prefill?.title || '',
+    number: prefill?.number || '',
+    origin: prefill?.origin || '',
+    destination: prefill?.destination || '',
+    venue: prefill?.venue || '',
+    startTime: prefill?.startTime || '',
+    endTime: prefill?.endTime || '',
+    seat: prefill?.seat || '',
+    coach: prefill?.coach || '',
+    gate: prefill?.gate || '',
+    passenger: prefill?.passenger || '',
+    pickupCode: prefill?.pickupCode || '',
+    bookingId: prefill?.bookingId || '',
+    qrPayload: prefill?.qrPayload || '',
+    mediaId: prefill?.mediaId || '',
   });
   showManualForm.value = true;
+}
+
+function showTicketNotice(message, tone = 'info', ttlMs = 6000) {
+  ticketNotice.value = message;
+  ticketNoticeTone.value = tone;
+  if (noticeTimer) clearTimeout(noticeTimer);
+  if (message && ttlMs > 0) {
+    noticeTimer = setTimeout(() => {
+      ticketNotice.value = '';
+      noticeTimer = null;
+    }, ttlMs);
+  }
 }
 
 function openEditForm(item) {
@@ -537,6 +561,7 @@ function openEditForm(item) {
     passenger: item.meta.passenger || '',
     pickupCode: item.meta.pickup_code || '',
     bookingId: item.meta.booking_id || '',
+    qrPayload: item.meta.qr_payload || '',
     mediaId: item.meta.media_id || '',
   });
   closePassModal();
@@ -604,10 +629,112 @@ function submitTicketForm() {
       passenger: form.passenger.trim() || null,
       pickup_code: form.pickupCode.trim() || null,
       booking_id: form.bookingId.trim() || null,
+      qr_payload: form.qrPayload.trim() || preservedExtra.qr_payload || null,
       media_id: form.mediaId || null,
     },
   });
   showManualForm.value = false;
+}
+
+function handleTicketCodeScanned(raw) {
+  scanModalOpen.value = false;
+  const draft = buildTicketDraftFromScan(raw);
+  if (!draft) {
+    showTicketNotice(t('quickScanDecodeFailed'), 'error');
+    return;
+  }
+  if (draft.autoSaveable && draft.payload) {
+    emit('save-ticket', draft.payload);
+    showTicketNotice(t('ticketScanSavedBanner', { title: draft.payload.title }), 'info', 7000);
+    return;
+  }
+  openCreateForm(draft.formPrefill);
+  showTicketNotice(t('ticketScanPrefilledBanner'), 'info', 7000);
+}
+
+async function triggerScanTicket() {
+  fabSheetOpen.value = false;
+  if (props.busy || props.recognizing || scanBusy.value) return;
+  ticketNotice.value = '';
+  const bridge = shell?.kernelBridge;
+  if (typeof bridge?.scanCode === 'function') {
+    scanBusy.value = true;
+    try {
+      const res = await bridge.scanCode();
+      const raw = typeof res === 'string' ? res : res?.code;
+      if (raw) handleTicketCodeScanned(raw);
+      return;
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('SCAN_CANCELLED')) return;
+      if (msg.includes('SCAN_PERMISSION_DENIED')) {
+        showTicketNotice(t('qrCameraDenied'), 'error');
+        return;
+      }
+      if (msg.includes('SCAN_BUSY')) {
+        showTicketNotice(t('qrCameraBusy'), 'error');
+        return;
+      }
+      if (msg.includes('SCAN_UNAVAILABLE') || msg.includes('SCAN_LAUNCH_FAILED')) {
+        showTicketNotice(t('qrCameraUnavailable'), 'error');
+        return;
+      }
+      // SCAN_UNSUPPORTED / web runtime falls through to Web QR modal.
+    } finally {
+      scanBusy.value = false;
+    }
+  }
+  scanModalOpen.value = true;
+}
+
+async function triggerCameraRecognize() {
+  fabSheetOpen.value = false;
+  if (props.busy || props.recognizing || cameraBusy.value) return;
+  ticketNotice.value = '';
+  const bridge = shell?.kernelBridge;
+  if (typeof bridge?.takePhoto === 'function') {
+    cameraBusy.value = true;
+    let fallbackToHtmlCapture = false;
+    try {
+      const res = await bridge.takePhoto();
+      const photo = normalizeCapturedPhotoPayload(res);
+      if (!photo) {
+        showTicketNotice(t('captureImageSaveFailed'), 'error');
+        return;
+      }
+      emit('recognize-ticket-file', photo);
+      return;
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('CAMERA_CANCELLED')) return;
+      if (msg.includes('CAMERA_PERMISSION_DENIED')) {
+        showTicketNotice(t('cameraPermissionDenied'), 'error');
+        return;
+      }
+      if (msg.includes('CAMERA_BUSY')) {
+        showTicketNotice(t('cameraBusy'), 'error');
+        return;
+      }
+      if (
+        msg.includes('CAMERA_UNAVAILABLE') ||
+        msg.includes('CAMERA_CAPTURE_FAILED') ||
+        msg.includes('CAMERA_FILE_ERROR') ||
+        msg.includes('CAMERA_ENCODE_FAILED') ||
+        msg.includes('CAMERA_LAUNCH_FAILED')
+      ) {
+        showTicketNotice(t('cameraUnavailable'), 'error');
+        return;
+      }
+      fallbackToHtmlCapture = true;
+    } finally {
+      cameraBusy.value = false;
+    }
+    if (fallbackToHtmlCapture) {
+      cameraInputRef.value?.click();
+    }
+    return;
+  }
+  cameraInputRef.value?.click();
 }
 
 function triggerFileRecognize() {
@@ -649,6 +776,7 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown);
   if (copyTimer) clearTimeout(copyTimer);
+  if (noticeTimer) clearTimeout(noticeTimer);
 });
 </script>
 
@@ -661,10 +789,31 @@ onUnmounted(() => {
       accept="image/png,image/jpeg,image/webp"
       @change="handleFileSelect"
     />
+    <input
+      ref="cameraInputRef"
+      type="file"
+      class="capture-file-input"
+      accept="image/png,image/jpeg,image/webp"
+      capture="environment"
+      @change="handleFileSelect"
+    />
 
     <div v-if="recognizing" class="ticket-recognizing-banner" role="status" aria-live="polite">
       <span class="ticket-recognizing-dot" aria-hidden="true"></span>
       <span>{{ t('ticketRecognizingBtn') }}</span>
+    </div>
+
+    <div
+      v-if="ticketNotice"
+      class="ticket-feedback-banner"
+      :class="{ 'is-error': ticketNoticeTone === 'error' }"
+      role="status"
+      aria-live="polite"
+    >
+      <span>{{ ticketNotice }}</span>
+      <button type="button" class="ticket-feedback-close" :aria-label="t('close')" @click="ticketNotice = ''">
+        ×
+      </button>
     </div>
 
     <div class="ticket-wallet-toolbar hub-card">
@@ -672,14 +821,30 @@ onUnmounted(() => {
         <button
           type="button"
           class="primary-action-btn"
+          :disabled="busy || recognizing || scanBusy"
+          @click="triggerScanTicket()"
+        >
+          <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" />
+            <line x1="6" y1="12" x2="18" y2="12" />
+          </svg>
+          <span>{{ t('ticketScanQrBtn') }}</span>
+        </button>
+        <button
+          type="button"
+          class="mini-ghost-btn"
+          :disabled="busy || recognizing || cameraBusy"
+          @click="triggerCameraRecognize()"
+        >
+          {{ t('ticketCameraRecognizeBtn') }}
+        </button>
+        <button
+          type="button"
+          class="mini-ghost-btn"
           :disabled="busy || recognizing"
           @click="triggerFileRecognize()"
         >
-          <svg class="inline-svg-xs" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 6h4l2-3h4l2 3h4v15H4z" />
-            <circle cx="12" cy="13" r="4" />
-          </svg>
-          <span>{{ t(recognizing ? 'ticketRecognizingBtn' : 'ticketUploadAndRecognizeBtn') }}</span>
+          {{ t(recognizing ? 'ticketRecognizingBtn' : 'ticketGalleryRecognizeBtn') }}
         </button>
         <button
           type="button"
@@ -787,6 +952,11 @@ onUnmounted(() => {
           v-model="form.bookingId"
           type="text"
           :placeholder="t('ticketBookingIdLabel')"
+        />
+        <input
+          v-model="form.qrPayload"
+          type="text"
+          :placeholder="t('ticketQrPayloadLabel')"
         />
       </div>
       <div class="ticket-form-actions">
@@ -1034,18 +1204,53 @@ onUnmounted(() => {
             <button
               type="button"
               class="ticket-sheet-row primary"
-              :disabled="busy || recognizing"
-              @click="triggerFileRecognize()"
+              :disabled="busy || recognizing || scanBusy"
+              @click="triggerScanTicket()"
             >
               <span class="ticket-sheet-icon accent" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3" />
+                  <line x1="6" y1="12" x2="18" y2="12" />
+                </svg>
+              </span>
+              <span class="ticket-sheet-copy">
+                <strong>{{ t('ticketScanQrBtn') }}</strong>
+                <small>{{ t('ticketScanQrDesc') }}</small>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="ticket-sheet-row"
+              :disabled="busy || recognizing || cameraBusy"
+              @click="triggerCameraRecognize()"
+            >
+              <span class="ticket-sheet-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M4 6h4l2-3h4l2 3h4v15H4z" />
                   <circle cx="12" cy="13" r="4" />
                 </svg>
               </span>
               <span class="ticket-sheet-copy">
-                <strong>{{ t(recognizing ? 'ticketRecognizingBtn' : 'ticketUploadAndRecognizeBtn') }}</strong>
-                <small>{{ t('ticketUploadAndRecognizeDesc') }}</small>
+                <strong>{{ t('ticketCameraRecognizeBtn') }}</strong>
+                <small>{{ t('ticketCameraRecognizeDesc') }}</small>
+              </span>
+            </button>
+            <button
+              type="button"
+              class="ticket-sheet-row"
+              :disabled="busy || recognizing"
+              @click="triggerFileRecognize()"
+            >
+              <span class="ticket-sheet-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="m3 17 6-6 4 4 3-3 5 5" />
+                  <circle cx="16" cy="7" r="1" />
+                </svg>
+              </span>
+              <span class="ticket-sheet-copy">
+                <strong>{{ t(recognizing ? 'ticketRecognizingBtn' : 'ticketGalleryRecognizeBtn') }}</strong>
+                <small>{{ t('ticketGalleryRecognizeDesc') }}</small>
               </span>
             </button>
             <button
@@ -1067,6 +1272,16 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+    </Teleport>
+
+    <Teleport to="body">
+      <QrScanModal
+        v-if="scanModalOpen"
+        mode="ticket"
+        :auto-start="true"
+        @detected="handleTicketCodeScanned"
+        @close="scanModalOpen = false"
+      />
     </Teleport>
 
     <!-- Boarding Pass Detail Modal -->
@@ -1333,6 +1548,33 @@ onUnmounted(() => {
   border-radius: 999px;
   background: var(--accent-primary);
   flex: none;
+}
+.ticket-feedback-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 30%, var(--line));
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+.ticket-feedback-banner.is-error {
+  background: var(--error-soft);
+  border-color: color-mix(in srgb, var(--color-error) 34%, var(--line));
+  color: var(--error-text);
+}
+.ticket-feedback-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0 4px;
+  cursor: pointer;
 }
 .ticket-wallet-toolbar {
   display: flex;

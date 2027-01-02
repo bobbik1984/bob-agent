@@ -52,11 +52,15 @@ def stage(app_root: Path) -> None:
     capture.set(f"{{{android_ns}}}screenOrientation", "fullSensor")
     capture.set(f"{{{tools_ns}}}replace", "android:screenOrientation")
     manifest.write_text(ET.tostring(document, encoding="unicode"), encoding="utf-8")
-    for locale, prompt in [("values", "Scan the pairing code shown on your Home"), ("values-zh-rCN", "扫描 Home 上显示的配对二维码")]:
+    for locale, pairing_prompt, general_prompt in [
+        ("values", "Scan the pairing code shown on your Home", "Scan any QR code, boarding pass, or barcode"),
+        ("values-zh-rCN", "扫描 Home 上显示的配对二维码", "对准二维码或条码（登机牌 / 车票 / 链接 / 配对码）"),
+    ]:
         resource = generated / "res" / locale / "bob_pairing_scanner.xml"
         resource.parent.mkdir(parents=True, exist_ok=True)
         root = ET.Element("resources")
-        ET.SubElement(root, "string", {"name": "bob_pairing_scan_prompt"}).text = prompt
+        ET.SubElement(root, "string", {"name": "bob_pairing_scan_prompt"}).text = pairing_prompt
+        ET.SubElement(root, "string", {"name": "bob_general_scan_prompt"}).text = general_prompt
         resource.write_text(ET.tostring(root, encoding="unicode"), encoding="utf-8")
     # ZXing's merged manifest declares CAMERA; no startup permission request is added.
 

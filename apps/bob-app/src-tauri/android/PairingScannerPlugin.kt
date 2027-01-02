@@ -22,6 +22,19 @@ class PairingScannerPlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun scanPairingCode(invoke: Invoke) {
+        launchScan(invoke, "bob_pairing_scan_prompt", listOf(ScanOptions.QR_CODE))
+    }
+
+    @Command
+    fun scanCode(invoke: Invoke) {
+        launchScan(
+            invoke,
+            "bob_general_scan_prompt",
+            listOf("QR_CODE", "AZTEC", "PDF_417", "DATA_MATRIX", "CODE_128", "EAN_13", "CODE_39")
+        )
+    }
+
+    private fun launchScan(invoke: Invoke, promptResName: String, formats: Collection<String>) {
         if (active) {
             respond(invoke, "busy")
             return
@@ -29,10 +42,13 @@ class PairingScannerPlugin(private val host: Activity) : Plugin(host) {
         active = true
         observe("scanning")
         try {
-            val promptId = host.resources.getIdentifier("bob_pairing_scan_prompt", "string", host.packageName)
+            var promptId = host.resources.getIdentifier(promptResName, "string", host.packageName)
+            if (promptId == 0) {
+                promptId = host.resources.getIdentifier("bob_pairing_scan_prompt", "string", host.packageName)
+            }
             if (promptId == 0) throw IllegalStateException()
             val options = ScanOptions()
-                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setDesiredBarcodeFormats(formats)
                 .setBeepEnabled(false)
                 .setBarcodeImageEnabled(false)
                 .addExtra(Intents.Scan.SHOW_MISSING_CAMERA_PERMISSION_DIALOG, false)
@@ -60,13 +76,15 @@ class PairingScannerPlugin(private val host: Activity) : Plugin(host) {
                 respond(invoke, "timeout")
                 return
             }
-            val contents = ScanContract().parseResult(result.resultCode, result.data).contents
+            val parsed = ScanContract().parseResult(result.resultCode, result.data)
+            val contents = parsed.contents
+            val formatName = parsed.formatName
             if (contents == null) {
                 respond(invoke, "cancelled")
             } else if (contents.isEmpty() || contents.toByteArray(Charsets.UTF_8).size > 8192 || contents.contains('\u0000')) {
                 respond(invoke, "invalid")
             } else {
-                respond(invoke, "ok", contents)
+                respond(invoke, "ok", contents, formatName)
             }
         } catch (_: Exception) {
             respond(invoke, "invalid")
@@ -80,13 +98,14 @@ class PairingScannerPlugin(private val host: Activity) : Plugin(host) {
         } catch (_: Exception) { /* Diagnostics must not change scan delivery. */ }
     }
 
-    private fun respond(invoke: Invoke, status: String, code: String? = null) {
+    private fun respond(invoke: Invoke, status: String, code: String? = null, format: String? = null) {
         // Outcome only, never scanned contents: diagnosis can distinguish a
         // decoded QR from timeout even if the WebView lifecycle loses a reply.
         observe(status)
         val response = JSObject()
         response.put("status", status)
         if (code != null) response.put("code", code)
+        if (!format.isNullOrBlank()) response.put("format", format)
         invoke.resolve(response)
     }
 }

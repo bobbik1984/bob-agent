@@ -206,6 +206,23 @@ pub(crate) async fn authenticate_device_owner<R: Runtime>(
         .map_err(|_| "SECURITY_LOCK_AUTH_FAILED")
 }
 
+#[derive(Deserialize, Serialize)]
+pub(crate) struct TakePhotoOutcome {
+    pub status: String,
+    pub mime: Option<String>,
+    pub base64: Option<String>,
+}
+
+pub(crate) async fn take_photo<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<TakePhotoOutcome, &'static str> {
+    let handle = app.state::<AndroidVault<R>>().0.clone();
+    handle
+        .run_mobile_plugin_async::<TakePhotoOutcome>("takePhoto", serde_json::json!({}))
+        .await
+        .map_err(|_| "CAMERA_UNAVAILABLE")
+}
+
 #[derive(Serialize)]
 struct OpenExternalUrlRequest<'a> {
     url: &'a str,

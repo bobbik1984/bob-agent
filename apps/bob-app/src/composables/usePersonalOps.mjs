@@ -1,5 +1,6 @@
 import { ref } from 'vue';
 import { classifyUniversalDrop, parseNaturalTodo } from '../quick-todo-parser.mjs';
+import { normalizeCapturedPhotoPayload } from '../ticket-barcode.mjs';
 
 export function usePersonalOps(ctx) {
   const {
@@ -624,7 +625,7 @@ async function handleDeleteNote(id) {
 }
 
 async function handleSaveTicket(payload) {
-  if (!payload?.title || personalBusy.value) return;
+  if (!payload?.title || personalBusy.value) return false;
   personalBusy.value = true;
   personalFault.value = null;
   try {
@@ -651,8 +652,10 @@ async function handleSaveTicket(payload) {
       if (idx >= 0) personalOps.value.notes[idx] = note;
       else personalOps.value.notes.unshift(note);
     }
+    return true;
   } catch (err) {
     personalFault.value = String(err?.message || err || 'TICKET_SAVE_FAILED');
+    return false;
   } finally {
     personalBusy.value = false;
   }
@@ -682,22 +685,34 @@ async function handleDeleteTicket(ticketItem) {
   }
 }
 
-async function handleRecognizeTicketFile(file) {
-  if (!file || recognizingTicket.value) return;
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 8 * 1024 * 1024) {
-    personalFault.value = t('captureImageInvalid');
-    return;
+async function handleRecognizeTicketFile(fileOrPhoto) {
+  if (!fileOrPhoto || recognizingTicket.value) return;
+  const directPhoto = normalizeCapturedPhotoPayload(fileOrPhoto);
+  if (!directPhoto) {
+    if (
+      !['image/png', 'image/jpeg', 'image/webp'].includes(fileOrPhoto.type) ||
+      fileOrPhoto.size > 8 * 1024 * 1024
+    ) {
+      personalFault.value = t('captureImageInvalid');
+      return;
+    }
   }
   recognizingTicket.value = true;
   personalFault.value = null;
   try {
-    const data = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-    const stored = await kernelBridge.captureMediaPut(file.type, data.split(',')[1]);
+    let mime = directPhoto?.mime || '';
+    let base64 = directPhoto?.base64 || '';
+    if (!directPhoto) {
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(fileOrPhoto);
+      });
+      mime = fileOrPhoto.type;
+      base64 = String(data || '').split(',')[1] || '';
+    }
+    const stored = await kernelBridge.captureMediaPut(mime, base64);
     let modelRef = null;
     try {
       const target = await kernelBridge.captureVisionTarget();

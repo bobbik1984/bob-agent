@@ -5,6 +5,12 @@ import {
   resolvePocketOrbDock,
   savePocketOrbPosition,
 } from '../mobile-ux-helpers.mjs';
+import {
+  buildTicketDraftFromScan,
+  classifyScannedCode,
+  normalizeCapturedPhotoPayload,
+} from '../ticket-barcode.mjs';
+import { openExternalUrl } from '../external-links.mjs';
 
 export function useQuickNote(ctx) {
   const {
@@ -33,6 +39,10 @@ const quickNoteImageError = ref('');
 const quickNoteSuggestion = ref(clientState.quickNote?.suggestion || '');
 const quickNoteVisionTarget = ref(null);
 const quickNoteRecognizing = ref(false);
+const quickNoteScanning = ref(false);
+const quickNoteScanModalOpen = ref(false);
+const quickNoteScanResult = ref(null);
+const quickNoteScanSaving = ref(false);
 const quickNoteFileRef = ref(null);
 const quickNoteCameraRef = ref(null);
 let quickNoteImageGeneration = 0;
@@ -289,6 +299,8 @@ watch(quickNoteOpen, (open, prev) => {
   if (prev && !open) {
     stopQuickNoteVoice();
     quickNoteVoiceNotice.value = '';
+    quickNoteScanModalOpen.value = false;
+    quickNoteScanResult.value = null;
     if (lastFocusedBeforeQuickNote) {
       const target = lastFocusedBeforeQuickNote;
       lastFocusedBeforeQuickNote = null;
@@ -325,6 +337,174 @@ async function loadCaptureVisionTarget() {
   try { quickNoteVisionTarget.value = await kernelBridge.captureVisionTarget(); }
   catch { quickNoteVisionTarget.value = null; }
 }
+
+function applyQuickScanCode(raw, format = '') {
+  quickNoteScanModalOpen.value = false;
+  const classified = classifyScannedCode(raw);
+  if (!classified) return;
+  quickNoteImageError.value = '';
+  quickNoteScanResult.value = {
+    ...classified,
+    format: String(format || ''),
+    savedTicket: false,
+    copied: false,
+  };
+}
+
+async function triggerQuickScan() {
+  if (quickNoteBusy.value || quickNoteScanning.value) return;
+  quickNoteImageError.value = '';
+  quickNoteVoiceNotice.value = '';
+  if (typeof kernelBridge?.scanCode === 'function') {
+    quickNoteScanning.value = true;
+    try {
+      const res = await kernelBridge.scanCode();
+      const raw = typeof res === 'string' ? res : res?.code;
+      const fmt = typeof res === 'object' && res ? res.format : '';
+      if (raw) applyQuickScanCode(raw, fmt);
+      return;
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('SCAN_CANCELLED')) return;
+      if (msg.includes('SCAN_PERMISSION_DENIED')) {
+        quickNoteImageError.value = 'qrCameraDenied';
+        return;
+      }
+      if (msg.includes('SCAN_BUSY')) {
+        quickNoteImageError.value = 'qrCameraBusy';
+        return;
+      }
+      if (msg.includes('SCAN_UNAVAILABLE') || msg.includes('SCAN_LAUNCH_FAILED')) {
+        quickNoteImageError.value = 'qrCameraUnavailable';
+        return;
+      }
+      // SCAN_UNSUPPORTED / non-Android web runtime falls through to Web QR modal.
+    } finally {
+      quickNoteScanning.value = false;
+    }
+  }
+  quickNoteScanModalOpen.value = true;
+}
+
+async function saveQuickScanAsTicket() {
+  const item = quickNoteScanResult.value;
+  if (!item?.raw || quickNoteScanSaving.value) return;
+  const draft = buildTicketDraftFromScan(item.raw);
+  if (!draft?.autoSaveable || !draft.payload) return;
+  if (typeof ctx.handleSaveTicket !== 'function') return;
+  quickNoteScanSaving.value = true;
+  quickNoteImageError.value = '';
+  try {
+    const ok = await ctx.handleSaveTicket(draft.payload);
+    if (ok === false) {
+      quickNoteImageError.value = 'quickScanSaveTicketFailed';
+      return;
+    }
+    if (quickNoteScanResult.value?.raw === item.raw) {
+      quickNoteScanResult.value = { ...quickNoteScanResult.value, savedTicket: true };
+    }
+    quickNoteSaved.value = true;
+  } catch {
+    quickNoteImageError.value = 'quickScanSaveTicketFailed';
+  } finally {
+    quickNoteScanSaving.value = false;
+  }
+}
+
+function openQuickScanUrl() {
+  const url = quickNoteScanResult.value?.url;
+  if (!url) return;
+  void openExternalUrl(url);
+}
+
+function insertQuickScanToDraft() {
+  const item = quickNoteScanResult.value;
+  if (!item?.raw) return;
+  const insertText =
+    item.kind === 'boarding_pass' && item.bcbp
+      ? [
+          [item.bcbp.flightCode, `${item.bcbp.origin}-${item.bcbp.destination}`].filter(Boolean).join(' '),
+          item.bcbp.dateStr,
+          item.bcbp.seat ? `${t('ticketSeatLabel')} ${item.bcbp.seat}` : '',
+          item.bcbp.pnr ? `PNR ${item.bcbp.pnr}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : item.raw;
+  quickNoteText.value = quickNoteText.value.trim()
+    ? `${quickNoteText.value.trim()}\n${insertText}`
+    : insertText;
+  quickNoteScanResult.value = null;
+  void nextTick(() => quickNoteInputRef.value?.focus?.());
+}
+
+function copyQuickScanResult() {
+  const item = quickNoteScanResult.value;
+  if (!item?.raw) return;
+  try {
+    navigator.clipboard?.writeText(item.raw);
+  } catch {}
+  quickNoteScanResult.value = { ...item, copied: true };
+}
+
+function clearQuickScanResult() {
+  quickNoteScanResult.value = null;
+}
+
+async function triggerQuickCamera() {
+  if (quickNoteBusy.value || quickNoteImageBusy.value || quickNoteRecognizing.value) return;
+  quickNoteImageError.value = '';
+  if (typeof kernelBridge?.takePhoto === 'function') {
+    const generation = ++quickNoteImageGeneration;
+    quickNoteImageBusy.value = true;
+    let fallbackToHtmlCapture = false;
+    try {
+      const res = await kernelBridge.takePhoto();
+      const photo = normalizeCapturedPhotoPayload(res);
+      if (!photo) {
+        quickNoteImageError.value = 'captureImageSaveFailed';
+        return;
+      }
+      const stored = await kernelBridge.captureMediaPut(photo.mime, photo.base64);
+      if (generation !== quickNoteImageGeneration) return;
+      quickNoteMediaId.value = stored.id;
+      quickNoteImage.value = `data:${photo.mime};base64,${photo.base64}`;
+      quickNoteSuggestion.value = '';
+      quickNoteSaved.value = false;
+      return;
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (msg.includes('CAMERA_CANCELLED')) return;
+      if (msg.includes('CAMERA_PERMISSION_DENIED')) {
+        quickNoteImageError.value = 'cameraPermissionDenied';
+        return;
+      }
+      if (msg.includes('CAMERA_BUSY')) {
+        quickNoteImageError.value = 'cameraBusy';
+        return;
+      }
+      if (
+        msg.includes('CAMERA_UNAVAILABLE') ||
+        msg.includes('CAMERA_CAPTURE_FAILED') ||
+        msg.includes('CAMERA_FILE_ERROR') ||
+        msg.includes('CAMERA_ENCODE_FAILED') ||
+        msg.includes('CAMERA_LAUNCH_FAILED')
+      ) {
+        quickNoteImageError.value = 'cameraUnavailable';
+        return;
+      }
+      fallbackToHtmlCapture = true;
+    } finally {
+      quickNoteImageBusy.value = false;
+    }
+    if (fallbackToHtmlCapture) {
+      quickNoteCameraRef.value?.click();
+    }
+    return;
+  }
+  quickNoteCameraRef.value?.click();
+}
+
 async function selectCaptureImage(event) {
   const file = event.target.files?.[0];
   event.target.value = '';
@@ -437,6 +617,10 @@ async function submitQuickNote() {
     quickNoteSuggestion,
     quickNoteVisionTarget,
     quickNoteRecognizing,
+    quickNoteScanning,
+    quickNoteScanModalOpen,
+    quickNoteScanResult,
+    quickNoteScanSaving,
     quickNoteFileRef,
     quickNoteCameraRef,
     quickNoteSaved,
@@ -456,6 +640,14 @@ async function submitQuickNote() {
     resetFabDragState,
     openQuickNoteOverlay,
     loadCaptureVisionTarget,
+    triggerQuickScan,
+    applyQuickScanCode,
+    saveQuickScanAsTicket,
+    openQuickScanUrl,
+    insertQuickScanToDraft,
+    copyQuickScanResult,
+    clearQuickScanResult,
+    triggerQuickCamera,
     selectCaptureImage,
     removeCaptureImage,
     recognizeCaptureImage,

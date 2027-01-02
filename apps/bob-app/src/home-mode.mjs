@@ -10,7 +10,10 @@ const listeners = new Set();
 
 const LOCAL_ONLY_EXACT = new Set([
   'app_system_bar_appearance',
+  'app_open_external_url',
   'app_scan_pairing_code',
+  'app_scan_code',
+  'app_take_photo',
   'app_remote_home_rpc',
   'app_local_archive_export',
   'app_remote_home_import_archive',
@@ -63,6 +66,7 @@ const REMOTE_HOME_PREFIXES = [
   'app_jarvis_',
   'app_schedule_',
   'app_note_',
+  'app_ticket_',
   'app_decision_',
   'app_capture_',
   'app_inbox_',

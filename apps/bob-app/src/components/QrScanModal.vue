@@ -1,10 +1,18 @@
 <script setup>
-import { computed, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { decodeQrFromImageSource, extractPairingCode } from '../qr-image-decoder.mjs';
 
-defineProps({
+const props = defineProps({
   inline: {
+    type: Boolean,
+    default: false,
+  },
+  mode: {
+    type: String,
+    default: 'pairing',
+  },
+  autoStart: {
     type: Boolean,
     default: false,
   },
@@ -12,6 +20,24 @@ defineProps({
 
 const emit = defineEmits(['detected', 'close']);
 const { t } = useI18n();
+
+const isPairingMode = computed(() => props.mode === 'pairing');
+const modalTitle = computed(() => {
+  if (props.mode === 'ticket') return t('ticketScanModalTitle');
+  if (props.mode === 'general') return t('quickScanModalTitle');
+  return t('qrScan');
+});
+const modalHint = computed(() => {
+  if (props.mode === 'ticket') return t('ticketScanWebHint');
+  if (props.mode === 'general') return t('quickScanWebHint');
+  return t('qrScanWebHint');
+});
+const manualLabel = computed(() => (isPairingMode.value ? t('qrPasteUriLabel') : t('quickScanPasteLabel')));
+const manualPlaceholder = computed(() =>
+  isPairingMode.value ? t('qrPasteUriPlaceholder') : t('quickScanPastePlaceholder'),
+);
+const manualActionLabel = computed(() => (isPairingMode.value ? t('qrUseUriBtn') : t('quickScanUseBtn')));
+const decodeErrorKey = computed(() => (isPairingMode.value ? 'qrDecodeImageFailed' : 'quickScanDecodeFailed'));
 
 const videoEl = ref(null);
 const cameraActive = ref(false);
@@ -46,8 +72,10 @@ function stopCamera() {
 }
 
 function acceptDecoded(raw) {
-  const clean = extractPairingCode(raw) || String(raw || '').trim();
-  if (!clean) return false;
+  const clean = isPairingMode.value
+    ? extractPairingCode(raw) || String(raw || '').trim()
+    : String(raw || '').replace(/^[\r\n]+|[\r\n]+$/g, '');
+  if (!clean.trim()) return false;
   stopCamera();
   errorKey.value = '';
   emit('detected', clean);
@@ -132,9 +160,9 @@ async function decodeImageBlob(blob) {
         URL.revokeObjectURL(url);
       }
     }
-    errorKey.value = 'qrDecodeImageFailed';
+    errorKey.value = decodeErrorKey.value;
   } catch {
-    errorKey.value = 'qrDecodeImageFailed';
+    errorKey.value = decodeErrorKey.value;
   } finally {
     busy.value = false;
   }
@@ -163,9 +191,11 @@ function onPaste(event) {
 
 function submitManual() {
   errorKey.value = '';
-  const code = extractPairingCode(manualText.value) || manualText.value.trim();
-  if (!code) {
-    errorKey.value = 'qrInvalid';
+  const code = isPairingMode.value
+    ? extractPairingCode(manualText.value) || manualText.value.trim()
+    : manualText.value.replace(/^[\r\n]+|[\r\n]+$/g, '');
+  if (!code.trim()) {
+    errorKey.value = isPairingMode.value ? 'qrInvalid' : 'quickScanEmptyError';
     return;
   }
   acceptDecoded(code);
@@ -176,6 +206,12 @@ function handleClose() {
   emit('close');
 }
 
+onMounted(() => {
+  if (props.autoStart && cameraSupported.value) {
+    void startCamera();
+  }
+});
+
 onUnmounted(stopCamera);
 </script>
 
@@ -184,18 +220,18 @@ onUnmounted(stopCamera);
     :class="inline ? 'qr-scanner-inline' : 'qr-scanner-backdrop'"
     :role="inline ? 'region' : 'dialog'"
     :aria-modal="inline ? undefined : 'true'"
-    :aria-label="t('qrScan')"
+    :aria-label="modalTitle"
     @paste="onPaste"
   >
     <div :class="inline ? 'qr-scanner-body' : 'qr-scanner-dialog'">
       <div v-if="!inline" class="qr-scanner-header">
-        <h3>{{ t('qrScan') }}</h3>
+        <h3>{{ modalTitle }}</h3>
         <button type="button" class="qr-scanner-close" :aria-label="t('qrClose')" @click="handleClose">
           ×
         </button>
       </div>
 
-      <p class="view-card-desc">{{ t('qrScanWebHint') }}</p>
+      <p class="view-card-desc">{{ modalHint }}</p>
 
       <div v-if="cameraSupported" class="qr-scanner-camera-box">
         <video
@@ -240,12 +276,12 @@ onUnmounted(stopCamera);
 
       <div class="qr-scanner-manual">
         <label class="qr-scanner-label">
-          <span>{{ t('qrPasteUriLabel') }}</span>
+          <span>{{ manualLabel }}</span>
           <textarea
             v-model="manualText"
             rows="2"
             class="qr-scanner-textarea"
-            :placeholder="t('qrPasteUriPlaceholder')"
+            :placeholder="manualPlaceholder"
             :disabled="busy"
             @keydown.enter.exact.prevent="submitManual"
           ></textarea>
@@ -256,7 +292,7 @@ onUnmounted(stopCamera);
           :disabled="busy || !manualText.trim()"
           @click="submitManual"
         >
-          {{ t('qrUseUriBtn') }}
+          {{ manualActionLabel }}
         </button>
       </div>
 
